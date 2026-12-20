@@ -6,15 +6,13 @@
 import type {
   CashMetricsSummary,
   ComputedPosition,
-  CreditCardRecord,
   CurrencyCode,
   FxRateRecord,
   LookthroughResult,
   Market,
   PortfolioRiskExposureResult,
   PortfolioXrayResult,
-  QuoteCacheRecord,
-  StatementRemainingInfo
+  QuoteCacheRecord
 } from '../types/domain'
 import type { ContradictionAuditReport } from './ledgerContradictionAuditor'
 
@@ -27,7 +25,6 @@ export interface BeginnerRiskItem {
     | 'cash_buffer'
     | 'missing_price_or_fx'
     | 'ledger_contradictions'
-    | 'credit_card_overdue'
   severity: 'high' | 'medium' | 'low'
   titleZh: string
   titleEn: string
@@ -69,20 +66,6 @@ export interface BeginnerUpcomingEarningsItem {
   noteEn: string
 }
 
-export interface BeginnerCreditCardBillItem {
-  cardId: string
-  cardLabel: string
-  statementId: string
-  dueDate: string
-  daysUntilDue: number
-  isOverdue: boolean
-  currency: CurrencyCode
-  /** Omitted when privacyRatioOnly is true */
-  remainingMinor?: number
-  noteZh: string
-  noteEn: string
-}
-
 export interface BeginnerRecommendedAction {
   priority: 1 | 2 | 3
   actionCode: string
@@ -113,8 +96,6 @@ export interface BeginnerBriefInput {
   lookthrough?: LookthroughResult | null
   contradictionReport?: ContradictionAuditReport | null
   upcomingEarnings?: readonly BeginnerEarningsScheduleSample[]
-  statementsWithRemaining?: readonly StatementRemainingInfo[]
-  creditCards?: readonly CreditCardRecord[]
   portfolioXray?: PortfolioXrayResult | null
   sensitiveLabels?: readonly string[]
   nowIso?: string
@@ -136,7 +117,6 @@ export interface BeginnerPortfolioBrief {
   topMovers: BeginnerMoverItem[]
   quoteFreshnessWarnings: BeginnerQuoteWarningItem[]
   upcomingEarnings7d: BeginnerUpcomingEarningsItem[]
-  creditCardBillsDueSoon: BeginnerCreditCardBillItem[]
   contradictionSummary: {
     totalFindings: number
     errorCount: number
@@ -194,7 +174,6 @@ export function buildBeginnerPortfolioBrief(input: BeginnerBriefInput): Beginner
     (p) => !p.asset.archived && (p.quantityScaled > 0 || (p.marketValueBaseMinor ?? 0) > 0)
   )
   const quoteByAssetId = new Map((input.quotes ?? []).map((q) => [q.assetId, q]))
-  const cardById = new Map((input.creditCards ?? []).map((c) => [c.id, c]))
 
   // Aggregate value & weights by canonical symbol
   const valueBySymbol = new Map<string, { symbol: string; market: Market; name: string; mv: number; pnl: number; cost: number; dailyChangePct: number | null }>()
@@ -334,44 +313,7 @@ export function buildBeginnerPortfolioBrief(input: BeginnerBriefInput): Beginner
   }
   upcomingEarnings7d.sort((a, b) => a.daysUntil - b.daysUntil || b.heldWeightBps - a.heldWeightBps)
 
-  // 4. Credit Card Bills Due Soon (<= 7 days or overdue)
-  const creditCardBillsDueSoon: BeginnerCreditCardBillItem[] = []
-  for (const st of input.statementsWithRemaining ?? []) {
-    if (st.remainingMinor <= 0) continue
-    const d = diffDays(input.asOfDate, st.dueDate)
-    if (d === null) continue
-    const isOverdue = st.isOverdue || d < 0
-    if (!isOverdue && d > 7) continue
-    const card = cardById.get(st.cardId)
-    const cardLabel = privacyRatioOnly
-      ? 'Credit Card'
-      : card
-        ? `${card.cardName}${card.last4 ? ` (${card.last4})` : ''}`
-        : st.cardId
-    creditCardBillsDueSoon.push({
-      cardId: st.cardId,
-      cardLabel,
-      statementId: st.statementId,
-      dueDate: st.dueDate,
-      daysUntilDue: d,
-      isOverdue,
-      currency: st.currency,
-      ...(privacyRatioOnly ? {} : { remainingMinor: st.remainingMinor }),
-      noteZh: isOverdue
-        ? `有一笔信用卡账单（到期日 ${st.dueDate}）已逾期 ${Math.abs(d)} 天，请优先核对还款。`
-        : d === 0
-          ? `有一笔信用卡账单今日（${st.dueDate}）到期，请注意按时还款。`
-          : `有一笔信用卡账单将在 ${d} 天后（${st.dueDate}）到期，请确认还款账户余额充足。`,
-      noteEn: isOverdue
-        ? `A credit card bill due ${st.dueDate} is ${Math.abs(d)} day(s) overdue — verify or record payment promptly.`
-        : d === 0
-          ? `A credit card bill is due today (${st.dueDate}) — confirm repayment.`
-          : `A credit card bill is due in ${d} day(s) on ${st.dueDate} — verify linked cash balance.`
-    })
-  }
-  creditCardBillsDueSoon.sort((a, b) => a.daysUntilDue - b.daysUntilDue)
-
-  // 5. Plain-Language Top Risks
+  // 4. Plain-Language Top Risks
   const topRisks: BeginnerRiskItem[] = []
   const nextRecommendedActions: BeginnerRecommendedAction[] = []
 
@@ -440,38 +382,24 @@ export function buildBeginnerPortfolioBrief(input: BeginnerBriefInput): Beginner
     topRisks.push({
       code: 'cash_buffer',
       severity: 'high',
-      titleZh: '近期必付账单现金预留不足',
-      titleEn: 'Cash buffer shortfall for upcoming mandatory bills',
-      detailZh: `有 ${shortfallCount} 个扣款账户的可用现金不足以覆盖窗口期内的信用卡或固定支出，建议优先留足备付金再考虑加仓。`,
+      titleZh: '近期必付支出现金预留不足',
+      titleEn: 'Cash buffer shortfall for upcoming mandatory obligations',
+      detailZh: `有 ${shortfallCount} 个扣款账户的可用现金不足以覆盖窗口期内的固定必付支出，建议优先留足备付金再考虑加仓。`,
       detailEn: `${shortfallCount} linked cash account(s) have insufficient liquidity to cover upcoming mandatory obligations — top up cash before adding risk assets.`,
       count: shortfallCount
     })
     nextRecommendedActions.push({
       priority: 1,
       actionCode: 'cover_cash_shortfall',
-      titleZh: '优先补足账单扣款账户备付金',
-      titleEn: 'Top up cash buffer for upcoming bills',
-      detailZh: '打开「账单与现金流」核对扣款账户缺口，避免自动扣款失败或逾期。',
+      titleZh: '优先补足必付支出扣款账户备付金',
+      titleEn: 'Top up cash buffer for upcoming obligations',
+      detailZh: '打开「周期计划与现金流」核对扣款账户缺口，避免自动扣款失败或逾期。',
       detailEn: 'Open Obligations to inspect cash reserve gaps and ensure upcoming auto-debits clear smoothly.',
       suggestedView: 'obligations'
     })
   }
 
-  // 5d. Overdue credit cards
-  const overdueCards = creditCardBillsDueSoon.filter((c) => c.isOverdue)
-  if (overdueCards.length > 0) {
-    topRisks.push({
-      code: 'credit_card_overdue',
-      severity: 'high',
-      titleZh: `存在 ${overdueCards.length} 笔逾期未还信用卡账单`,
-      titleEn: `${overdueCards.length} overdue credit card statement(s)`,
-      detailZh: '请尽快确认是否已实际还款但尚未记账，或在账单中心补录还款记录。',
-      detailEn: 'Confirm whether repayment was already made outside the app, or record the repayment in Obligations.',
-      count: overdueCards.length
-    })
-  }
-
-  // 5e. Missing prices / stale quotes / missing FX
+  // 5d. Missing prices / stale quotes / missing FX
   if (quoteFreshnessWarnings.length > 0) {
     topRisks.push({
       code: 'missing_price_or_fx',
@@ -576,7 +504,7 @@ export function buildBeginnerPortfolioBrief(input: BeginnerBriefInput): Beginner
         ? `组合健康度 ${healthScore} 分（良好）：整体可控，有 ${topRisks.length} 项小细节可顺手优化。`
         : healthGrade === 'attention'
           ? `组合健康度 ${healthScore} 分（需留意）：发现 ${topRisks.length} 项风险或账本问题，建议按优先级处理。`
-          : `组合健康度 ${healthScore} 分（建议优先处理）：存在高优先级现金、账单或账本异常，建议先核查再操作。`
+          : `组合健康度 ${healthScore} 分（建议优先处理）：存在高优先级现金或账本异常，建议先核查再操作。`
 
   const headlineEn =
     healthGrade === 'excellent'
@@ -585,26 +513,20 @@ export function buildBeginnerPortfolioBrief(input: BeginnerBriefInput): Beginner
         ? `Portfolio health ${healthScore}/100 (Good): broadly healthy with ${topRisks.length} minor item(s) to tidy up.`
         : healthGrade === 'attention'
           ? `Portfolio health ${healthScore}/100 (Needs Attention): ${topRisks.length} risk or ledger item(s) worth addressing.`
-          : `Portfolio health ${healthScore}/100 (Action Needed): high-priority cash, bill, or ledger issues should be resolved first.`
+          : `Portfolio health ${healthScore}/100 (Action Needed): high-priority cash or ledger issues should be resolved first.`
 
   const summaryBulletsZh: string[] = [
     `当前跟踪 ${symbolList.length} 个活跃持仓标的，待处理账本异常 ${contradictionSummary.totalFindings} 项。`,
     upcomingEarnings7d.length > 0
       ? `未来 7 天内有 ${upcomingEarnings7d.length} 只持仓标的将发布财报（${upcomingEarnings7d.map((e) => e.symbol).join('、')}）。`
-      : '未来 7 天内暂无已知的美股 Top-50 持仓财报发布。',
-    creditCardBillsDueSoon.length > 0
-      ? `未来 7 天内有 ${creditCardBillsDueSoon.length} 笔信用卡账单即将到期或已逾期。`
-      : '未来 7 天内暂无即将到期或逾期的未还信用卡账单。'
+      : '未来 7 天内暂无已知的美股 Top-50 持仓财报发布。'
   ]
 
   const summaryBulletsEn: string[] = [
     `Tracking ${symbolList.length} active holding symbol(s) with ${contradictionSummary.totalFindings} ledger audit finding(s).`,
     upcomingEarnings7d.length > 0
       ? `${upcomingEarnings7d.length} held symbol(s) report earnings within 7 days (${upcomingEarnings7d.map((e) => e.symbol).join(', ')}).`
-      : 'No known Top-50 earnings touching your held symbols in the next 7 days.',
-    creditCardBillsDueSoon.length > 0
-      ? `${creditCardBillsDueSoon.length} unpaid credit card bill(s) are overdue or due within 7 days.`
-      : 'No unpaid credit card bills due or overdue in the next 7 days.'
+      : 'No known Top-50 earnings touching your held symbols in the next 7 days.'
   ]
 
   const brief: BeginnerPortfolioBrief = {
@@ -623,7 +545,6 @@ export function buildBeginnerPortfolioBrief(input: BeginnerBriefInput): Beginner
     topMovers,
     quoteFreshnessWarnings,
     upcomingEarnings7d,
-    creditCardBillsDueSoon,
     contradictionSummary,
     nextRecommendedActions,
     disclaimerZh: '仅用于个人账本整理与风险科普辅助，不构成投资建议或收益承诺。',
@@ -675,15 +596,6 @@ export function redactBeginnerBriefForPrivacy(
       noteZh: clean(e.noteZh),
       noteEn: clean(e.noteEn)
     })),
-    creditCardBillsDueSoon: brief.creditCardBillsDueSoon.map((c) => {
-      const { remainingMinor: _rem, ...rest } = c
-      return {
-        ...rest,
-        cardLabel: 'Credit Card',
-        noteZh: clean(c.noteZh),
-        noteEn: clean(c.noteEn)
-      }
-    }),
     nextRecommendedActions: brief.nextRecommendedActions.map((a) => ({
       ...a,
       titleZh: clean(a.titleZh),

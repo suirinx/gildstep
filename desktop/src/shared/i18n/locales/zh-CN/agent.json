@@ -167,7 +167,7 @@
   },
   "audit": {
     "title": "一键查错并修复历史账单",
-    "subtitle": "本地确定性 12 项账本规则体检，无需外网即可排查重复记账、漏拆股、汇率缺失与金额矛盾。",
+    "subtitle": "本地确定性 11 项账本规则体检，无需外网即可排查重复记账、漏拆股、汇率缺失与金额矛盾。",
     "runBtn": "一键扫描账本",
     "rescanBtn": "重新扫描",
     "scanning": "扫描中…",
@@ -177,7 +177,7 @@
     "warnCount": "{{count}} 项提醒",
     "infoCount": "{{count}} 项提示",
     "cleanTitle": "账本非常干净，未发现矛盾记录",
-    "cleanDesc": "12 项历史账单规则全部通过，金额、持仓顺序与汇率核对一致。",
+    "cleanDesc": "11 项历史账单规则全部通过，金额、持仓顺序与汇率核对一致。",
     "emptyTitle": "尚未运行账本查错",
     "emptyDesc": "点击上方「一键扫描账本」，快速排查历史账单中的异常记录并生成安全修复方案。",
     "repairAllBtn": "一键全权修复全部可修项 ({{count}})",
@@ -217,14 +217,13 @@
       "orphan_or_dangling_records": "孤立记录或在途基金超时",
       "missing_or_stale_tx_fx": "交易日汇率缺失或过期",
       "abnormal_fee_or_tax_ratio": "手续费或税费占比异常",
-      "credit_card_statement_drift": "信用卡账单或还款对账偏差",
       "snapshot_vs_replay_drift": "净值快照与账本重放偏差",
       "reconciliation_lock_breach": "已锁定期账本核对异常"
     }
   },
   "coach": {
     "title": "小白持仓体检与实时行情建议",
-    "subtitle": "基于真实持仓、实时行情、近 7 日重仓财报与信用卡账单生成通俗中文建议，无需配置大模型即可使用。",
+    "subtitle": "基于真实持仓、实时行情、近 7 日重仓财报与周期账单预留生成通俗中文建议，无需配置大模型即可使用。",
     "runBtn": "开始持仓体检",
     "refreshBtn": "刷新体检",
     "loading": "体检生成中…",
@@ -247,13 +246,9 @@
     "sectionRisks": "主要风险提示",
     "sectionMovers": "持仓异动与行情新鲜度",
     "sectionEarnings": "未来 7 天重仓财报提醒",
-    "sectionBills": "近期与逾期信用卡账单",
     "sectionActions": "推荐下一步（一键直达）",
     "noRisks": "暂未发现显著仓位集中、现金缺口或数据缺失风险。",
     "noEarnings": "未来 7 天内暂无已持仓龙头标的财报安排。",
-    "noBills": "近期无临期或逾期信用卡账单。",
-    "billOverdue": "已逾期 {{days}} 天",
-    "billDueSoon": "距还款日 {{days}} 天",
     "earningsInDays": "{{days}} 天后发布",
     "earningsToday": "今日发布",
     "weightLabel": "占比 {{pct}}%",
@@ -273,8 +268,7 @@
       "etf_overlap": "基金穿透成分重叠偏高",
       "cash_buffer": "应急现金垫偏紧",
       "missing_price_or_fx": "部分标的行情或汇率缺失",
-      "ledger_contradictions": "历史账本存在矛盾记录",
-      "credit_card_overdue": "存在逾期信用卡账单"
+      "ledger_contradictions": "历史账本存在矛盾记录"
     },
     "quoteReasons": {
       "missing_price": "缺少最新行情价",
@@ -319,8 +313,8 @@
   },
   "settingsMcp": {
     "v2CapabilitiesTitle": "智能体实时协作与可逆托管能力",
-    "v2CapabilitiesBadge": "64 项工具 · 4 项实时资源 · SSE 实时监控",
-    "v2CapabilitiesHint": "支持 38 项只读诊断工具与 26 项护栏写入工具，内置实时健康流、账本查错资源与 15 步快照撤销栈。",
+    "v2CapabilitiesBadge": "63 项工具 · 4 项实时资源 · SSE 实时监控",
+    "v2CapabilitiesHint": "支持 38 项只读诊断工具与 25 项护栏写入工具，内置实时健康流、账本查错资源与 15 步快照撤销栈。",
     "autonomyTitle": "默认托管执行策略",
     "autonomyDesc": "统一控制内置管家与全权扩展模式下的自动修改节奏，随时可一键切换或暂停。",
     "modeFullDelegation": "全权托管 + 一键撤销",

@@ -90,7 +90,6 @@ import {
   type UpdateIbkrGatewayConfigInput,
   type BuyAndHoldComparisonResult,
   type CapitalFlowSnapshot,
-  type CardStatementRecord,
   type CashAccountBalance,
   type CashMetricsSummary,
   type ChipDistributionResult,
@@ -102,7 +101,6 @@ import {
   type CreateTaxonomyDimensionInput,
   type CreateTaxonomyNodeInput,
   type CreateWatchlistItemInput,
-  type CreditCardRecord,
   type CsvCommitImportInput,
   type CurrencyCode,
   type CustomStrategyBacktestResult,
@@ -216,7 +214,6 @@ import {
   type ShortTermSentimentSnapshot,
   type StartSchwabOAuthCallbackListenerInput,
   type StartSchwabOAuthCallbackListenerResult,
-  type StatementRemainingInfo,
   type StrategyCalibrationAndReassessmentResult,
   type StressAndCorrelationBundle,
   type SymbolCatalystResponse,
@@ -900,7 +897,7 @@ export type ActiveModalType =
   | 'quick_transaction'
   | 'calibration'
   | 'quick_checkin'
-  | 'credit_card'
+  | 'recurring_obligation'
   | 'repayment'
   | 'csv_import'
   | 'backup'
@@ -1010,10 +1007,6 @@ export interface SensitiveDataSlice {
   pendingFundSubscriptions: PendingFundSubscriptionItem[]
   cashBalances: CashAccountBalance[]
   cashMetrics: CashMetricsSummary | null
-  cards: CreditCardRecord[]
-  statements: CardStatementRecord[]
-  statementsWithRemaining: StatementRemainingInfo[]
-  statementsRemainingStatus: 'idle' | 'loading' | 'ready' | 'error'
   recurringObligations: RecurringObligationRecord[]
   obligationInstances: ObligationInstanceRecord[]
   quotes: QuoteCacheRecord[]
@@ -1216,10 +1209,6 @@ export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
   pendingFundSubscriptions: [],
   cashBalances: [],
   cashMetrics: null,
-  cards: [],
-  statements: [],
-  statementsWithRemaining: [],
-  statementsRemainingStatus: 'idle',
   recurringObligations: [],
   obligationInstances: [],
   quotes: [],

@@ -904,9 +904,9 @@ describe('v1.9.0 Zero-Amount Redacted Webhook Push', () => {
 describe('v1.9.0 MCP Fine-Grained Domain Permissions, Kill Switch & 3 New Tools', () => {
   it('exposes 38 tools, enforces MCP_KILL_SWITCH_ACTIVE, per-domain toggles, locked liveTradeApproval, and 3 new tools', async () => {
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
     expect(getMcpToolDomain('parse_nl_bookkeeping_drafts')).toBe('ledgerRead')
     expect(getMcpToolDomain('get_portfolio_xray')).toBe('wealthPlanning')
     expect(getMcpToolDomain('manage_wealth_goals_or_sip')).toBe('wealthPlanning')

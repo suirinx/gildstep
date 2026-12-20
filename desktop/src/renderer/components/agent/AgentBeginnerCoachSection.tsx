@@ -5,7 +5,6 @@ import {
   ArrowUpRight,
   CalendarClock,
   CheckCircle2,
-  CreditCard,
   HeartPulse,
   RefreshCw,
   ShieldAlert,
@@ -14,10 +13,8 @@ import {
   TrendingDown,
   TrendingUp
 } from 'lucide-react'
-import { formatMoney } from '../../i18n'
 import { useAppStore, type NavViewId } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
-import { MaskedValue } from '../common/MaskedValue'
 import {
   buildBeginnerBriefDisplay,
   MASKED_PLACEHOLDER,
@@ -138,7 +135,7 @@ export function AgentBeginnerCoachSection({
         return
       }
     }
-    if (code.includes('bill') || code.includes('card') || code.includes('obligation')) {
+    if (code.includes('bill') || code.includes('obligation') || code.includes('shortfall')) {
       setActiveView('obligations')
       return
     }
@@ -559,83 +556,6 @@ export function AgentBeginnerCoachSection({
                           {item.daysUntil === 0
                             ? t('coach.earningsToday')
                             : t('coach.earningsInDays', { days: item.daysUntil })}
-                        </Badge>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Upcoming / Overdue Credit Card Bills */}
-          <section
-            data-testid="agent-coach-bills"
-            className="space-y-1.5 rounded-[8px] border p-3"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)'
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                <CreditCard size={13} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
-                <span>{t('coach.sectionBills')}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveView('obligations')}
-                className="text-[10.5px] font-medium hover:underline"
-                style={{ color: 'var(--accent)' }}
-              >
-                {t('coach.actionOpenObligations')}
-              </button>
-            </div>
-            {display.creditCardBills.length === 0 ? (
-              <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                {t('coach.noBills')}
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {display.creditCardBills.map((bill) => (
-                  <div
-                    key={bill.statementId}
-                    className="flex flex-wrap items-center justify-between gap-1.5 rounded-[6px] border px-2.5 py-1.5 text-[11px]"
-                    style={{
-                      backgroundColor: bill.isOverdue
-                        ? 'var(--status-danger-soft)'
-                        : 'var(--bg-subtle)',
-                      borderColor: bill.isOverdue
-                        ? 'var(--status-danger-border)'
-                        : 'var(--border-hairline)'
-                    }}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                        {bill.cardLabelText}
-                      </div>
-                      <div className="font-mono text-[10.5px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                        {bill.dueDateText}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {bill.remainingMinor !== null ? (
-                        <MaskedValue
-                          value={formatMoney(bill.remainingMinor, bill.currency, {
-                            showSymbol: true
-                          })}
-                          className="font-mono text-[11px] font-semibold"
-                        />
-                      ) : (
-                        <span className="font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          {MASKED_PLACEHOLDER}
-                        </span>
-                      )}
-                      {bill.daysUntilDue !== null ? (
-                        <Badge tone={bill.isOverdue ? 'danger' : 'warn'}>
-                          {bill.isOverdue
-                            ? t('coach.billOverdue', { days: Math.abs(bill.daysUntilDue) })
-                            : t('coach.billDueSoon', { days: bill.daysUntilDue })}
                         </Badge>
                       ) : null}
                     </div>

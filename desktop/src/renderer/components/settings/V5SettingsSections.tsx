@@ -48,7 +48,7 @@ import { MaskedValue } from '../common/MaskedValue'
 import { McpAutonomyParityCard } from '../agent/McpAutonomyParityCard'
 
 const MCP_READ_ONLY_TOOL_COUNT = 38
-const MCP_TOTAL_TOOL_COUNT = 64
+const MCP_TOTAL_TOOL_COUNT = 63
 
 function normalizeByokEndpointForCompare(rawUrl: string): string {
   const trimmed = rawUrl.trim()
@@ -228,7 +228,6 @@ export function V5SettingsSections({
   const [instructionsDraft, setHandlingInstructions] = useState<string | null>(null)
   const handlingInstructions = instructionsDraft ?? t('kit.instructions')
   const [includeHoldingsSummary, setIncludeHoldingsSummary] = useState(true)
-  const [includeCreditCards, setIncludeCreditCards] = useState(true)
   const [kitPassphrase, setKitPassphrase] = useState('')
   const [kitConfirmPassphrase, setKitConfirmPassphrase] = useState('')
   const [exportingKit, setExportingKit] = useState(false)
@@ -688,7 +687,7 @@ export function V5SettingsSections({
         contacts: cleanedContacts,
         handlingInstructions: handlingInstructions.trim(),
         includeHoldingsSummary,
-        includeCreditCards
+        includeCreditCards: false
       })
       if (!res) return
       if (!res.ok) {
@@ -1260,7 +1259,7 @@ export function V5SettingsSections({
             ) : null}
           </div>
 
-          {/* Unified Agent Autonomy Policy, 64 Tools / Resources / SSE Status, Pause/Resume & Recent Undo Journal */}
+          {/* Unified Agent Autonomy Policy, 63 Tools / Resources / SSE Status, Pause/Resume & Recent Undo Journal */}
           <McpAutonomyParityCard />
 
           {/* v1.9.0 Fine-Grained MCP Domain Permission Matrix + Permanently Locked Live Broker Approval */}
@@ -2220,14 +2219,6 @@ export function V5SettingsSections({
                   />
                   <span>{t('kit.holdings')}</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--ink-primary)' }}>
-                  <input
-                    type="checkbox"
-                    checked={includeCreditCards}
-                    onChange={(e) => setIncludeCreditCards(e.target.checked)}
-                  />
-                  <span>{t('kit.cards')}</span>
-                </label>
               </div>
             </div>
 
@@ -2363,7 +2354,7 @@ export function V5SettingsSections({
                 <div className="flex items-center gap-2 text-[11.5px]" style={{ color: 'var(--status-ok)' }}>
                   <CheckCircle2 size={13.5} strokeWidth={1.85} />
                   <span>
-                    {t('kit.counts', { accounts: lastExportResult.accountCount, holdings: lastExportResult.holdingCount, cards: lastExportResult.cardCount })}
+                    {t('kit.counts', { accounts: lastExportResult.accountCount, holdings: lastExportResult.holdingCount })}
                     {' · SHA-256 '}
                     <code className="font-mono-num">{lastExportResult.sha256Hex.slice(0, 12)}…</code>
                   </span>
@@ -2417,7 +2408,7 @@ export function V5SettingsSections({
               }}
             >
               {verifyResult.valid
-                ? t('kit.result', { owner: verifyResult.ownerDisplayName ?? '--', date: verifyResult.generatedAt ?? '--', accounts: verifyResult.accountCount, holdings: verifyResult.holdingCount, cards: verifyResult.cardCount })
+                ? t('kit.result', { owner: verifyResult.ownerDisplayName ?? '--', date: verifyResult.generatedAt ?? '--', accounts: verifyResult.accountCount, holdings: verifyResult.holdingCount })
                 : t('kit.invalid', { message: systemText(verifyResult.message) })}
             </div>
           ) : null}

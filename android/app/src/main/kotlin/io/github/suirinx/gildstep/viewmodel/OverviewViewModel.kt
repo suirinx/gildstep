@@ -3,8 +3,6 @@ package io.github.suirinx.gildstep.viewmodel
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.suirinx.gildstep.domain.analytics.CreditCardCycleSnapshot
-import io.github.suirinx.gildstep.domain.analytics.CreditCardReminderEngine
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
@@ -57,9 +55,6 @@ data class OverviewUiState(
     val baseCurrency: String = "CNY",
     val summary: PortfolioValuationSummary? = null,
     val accounts: List<AccountRecord> = emptyList(),
-    val creditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
-    val urgentCreditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
-    val creditCardFeatureEnabled: Boolean = true,
     val obligations: List<ObligationRecord> = emptyList(),
     val allHoldings: List<ComputedHolding> = emptyList(),
     val topHoldings: List<ComputedHolding> = emptyList(),
@@ -95,7 +90,7 @@ data class OverviewUiState(
  * - B12: Subscribes to split `ledgerRevision`, `marketRevision`, `preferencesRevision` cleanly.
  * - P0-12: Passes canonical `instruments` into `LedgerEngine` so quotes match holdings accurately.
  * - A15/A16: Integrates `MarketQuoteCoordinator` + pull-to-refresh + freshness indicator.
- * - A19: Surfaces itemized True Investable Cash (`liquidAvailableCash`, `reservedObligations`, `unpaidCreditCard`).
+ * - A19: Surfaces itemized True Investable Cash (`liquidAvailableCash`, `reservedObligations`).
  * - B09/C15: Progressive 4-stage layout + customizable overview sections.
  */
 class OverviewViewModel(
@@ -175,36 +170,6 @@ class OverviewViewModel(
         }
     }
 
-    fun updateCreditCardAccount(
-        accountId: String,
-        name: String,
-        institution: String,
-        currency: String,
-        encodedNotes: String,
-    ) {
-        viewModelScope.launch {
-            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
-            runCatching {
-                container.accountRepo.updateAccount(
-                    accountId = accountId,
-                    name = name.trim(),
-                    institution = institution.trim(),
-                    defaultCurrency = currency.trim().uppercase(),
-                    notes = encodedNotes,
-                )
-            }
-        }
-    }
-
-    fun dismissCreditCardDueBanners(snapshots: List<CreditCardCycleSnapshot>) {
-        val keys = snapshots.mapNotNull { CreditCardReminderEngine.bannerDismissKey(it) }
-        if (keys.isEmpty()) return
-        viewModelScope.launch {
-            if (container.recoveryGuard.isWriteBlocked) return@launch
-            runCatching { container.preferencesRepo.dismissCreditCardBannerKeys(keys) }
-        }
-    }
-
     fun refresh() {
         manualTrigger.value += 1L
     }
@@ -235,39 +200,12 @@ class OverviewViewModel(
             val todayLocal = LocalDate.now()
             val today = todayLocal.toString()
 
-            // Round 7 Wave 2: Compute REAL unpaid credit card debt (negative CREDIT_CARD cash balances + credit_card_bill obligations)
-            // and separate non-credit-card 30d mandatory obligations so `trueInvestableCashBaseMinor` is strictly accurate!
             val activeEventById = events
                 .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
                 .associateBy { it.id }
-            val creditCardAccountIds = accounts
-                .filter { it.accountType == AccountType.CREDIT_CARD }
-                .map { it.id }
-                .toSet()
-            val creditCardBalancesByKey = linkedMapOf<Pair<String, String>, Long>()
-            for (ce in cash) {
-                if (ce.accountId !in creditCardAccountIds) continue
-                val ev = activeEventById[ce.eventId] ?: continue
-                if (ev.businessDate > today) continue
-                val key = ce.accountId to ce.currency
-                creditCardBalancesByKey[key] = (creditCardBalancesByKey[key] ?: 0L) + ce.amountDeltaMinor
-            }
-            val creditCardLedgerDebtBase = creditCardBalancesByKey.entries.sumOf { (key, balNative) ->
-                if (balNative < 0L) {
-                    ReturnsViewModel.convertMinorToBase(kotlin.math.abs(balNative), key.second, baseCurrency, fx) ?: 0L
-                } else {
-                    0L
-                }
-            }
-            val creditCardBillObligationsBase = obligations
-                .filter { it.kind == "credit_card_bill" }
-                .sumOf { ob ->
-                    ReturnsViewModel.convertMinorToBase(ob.amountMinor, ob.currency, baseCurrency, fx) ?: 0L
-                }
-            val unpaidCreditCardBase = creditCardLedgerDebtBase + creditCardBillObligationsBase
 
+            // All obligations (any kind) count toward the 30-day mandatory reserve used by True Investable Cash.
             val mandatoryBase = obligations
-                .filter { it.kind != "credit_card_bill" }
                 .sumOf { ob ->
                     ReturnsViewModel.convertMinorToBase(ob.amountMinor, ob.currency, baseCurrency, fx) ?: 0L
                 }
@@ -283,7 +221,6 @@ class OverviewViewModel(
                 cashEntries = cash,
                 quoteSnapshots = quotes,
                 fxSnapshots = fx,
-                unpaidCreditCardBaseMinor = unpaidCreditCardBase,
                 mandatory30dObligationsBaseMinor = mandatoryBase,
                 instruments = instruments,
             )
@@ -353,26 +290,6 @@ class OverviewViewModel(
                 .sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: 0L }
             val topHoldings = sortedHoldings.take(5)
 
-            val usedByCard = CreditCardReminderEngine.computeCardUsedBalancesMinor(
-                accounts = accounts,
-                events = events,
-                cashEntries = cash,
-                todayIso = today,
-                fxSnapshots = fx,
-            )
-            val creditCardSnapshots = CreditCardReminderEngine.evaluateSnapshots(
-                accounts = accounts,
-                usedBalanceByAccountId = usedByCard,
-                today = todayLocal,
-            )
-            val dismissedBannerKeys = container.preferencesRepo.loadDismissedCreditCardBannerKeys()
-            val urgentCreditCardSnapshots = CreditCardReminderEngine.filterUrgentBanners(
-                snapshots = creditCardSnapshots,
-                featureEnabled = prefs.creditCardFeatureEnabled,
-                remindersEnabled = prefs.creditCardRemindersEnabled,
-                dismissedBannerKeys = dismissedBannerKeys,
-            )
-
             OverviewUiState(
                 isLoading = false,
                 isRefreshingQuotes = cur.isRefreshingQuotes,
@@ -383,9 +300,6 @@ class OverviewViewModel(
                 baseCurrency = baseCurrency,
                 summary = summary,
                 accounts = accounts,
-                creditCardSnapshots = creditCardSnapshots,
-                urgentCreditCardSnapshots = urgentCreditCardSnapshots,
-                creditCardFeatureEnabled = prefs.creditCardFeatureEnabled,
                 obligations = obligations,
                 allHoldings = sortedHoldings,
                 topHoldings = topHoldings,

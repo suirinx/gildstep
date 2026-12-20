@@ -199,7 +199,6 @@ export function generateMonthlyMarkdownReport(input: MonthlyReportInput, locale:
   lines.push(`| ${tShared(locale, 'backend:reportLiabilities')} | ${formatDisplayMoney(locale, summary.totalLiabilitiesBaseMinor, summary, privacyBlur)} |`)
   lines.push(`| ${tShared(locale, 'backend:reportCashAvailable')} | ${formatDisplayMoney(locale, summary.cashAvailableBaseMinor, summary, privacyBlur)} |`)
   lines.push(`| ${tShared(locale, 'backend:reportFrozen')} | ${formatDisplayMoney(locale, summary.cashFrozenBaseMinor, summary, privacyBlur)} |`)
-  lines.push(`| ${tShared(locale, 'backend:reportCards')} | ${formatDisplayMoney(locale, summary.creditCardDebtBaseMinor, summary, privacyBlur)} |`)
   const dailyChangeCell = `${formatDisplayMoney(locale, summary.dailyChangeBaseMinor, summary, privacyBlur, true)} (${formatRatioPct(locale, summary.dailyChangeRatio, true)})`
   lines.push(`| ${tShared(locale, 'backend:reportDaily')} | ${dailyChangeCell} |`)
   lines.push(`| ${tShared(locale, 'backend:reportXirr')} | ${formatXirrText(locale, summary.xirr)} |`)

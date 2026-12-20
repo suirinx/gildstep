@@ -36,8 +36,6 @@ import {
   DECISION_SIGNAL_STATUSES,
   DISPLAY_CURRENCIES,
   DIVIDEND_TAX_PRESET_IDS,
-  DUE_DAY_TYPES,
-  DUE_MONTH_OFFSETS,
   FUND_WEIGHT_DENOMINATORS,
   IMPORT_FEE_HANDLINGS,
   IMPORT_PRESET_IDS,
@@ -73,7 +71,6 @@ import {
   REDACTED_WEBHOOK_PROVIDERS,
   RECURRING_OBLIGATION_KINDS,
   REPAY_MODES,
-  REPAYMENT_TARGET_KINDS,
   SCREENING_FUNNEL_TIERS,
   STRATEGY_LENS_IDS,
   STRESS_SCENARIO_IDS,
@@ -207,9 +204,7 @@ export const updateSettingsSchema = z.object({
   valuationTimezone: z.string().min(1).max(64).optional(),
   realtimeTranslationEnabled: z.boolean().optional(),
   usMarketDataSource: z.enum(US_MARKET_DATA_SOURCES).optional(),
-  brokerReadOnlyLock: z.boolean().optional(),
-  creditCardFeatureEnabled: z.boolean().optional(),
-  creditCardRemindersEnabled: z.boolean().optional()
+  brokerReadOnlyLock: z.boolean().optional()
 })
 
 export const localePreferenceSchema = z.enum(['system', 'en', 'zh-CN'])
@@ -580,52 +575,8 @@ export const reverseEventSchema = z.object({
 })
 
 // ---------------------------------------------------------------------------
-// 3-Layer Credit Cards & Recurring Obligations (Spec V2.2: dca | fixed_maturity | other_mandatory)
+// Recurring Obligations (Spec V2.2: dca | fixed_maturity | other_mandatory)
 // ---------------------------------------------------------------------------
-
-export const upsertCardSchema = z.object({
-  id: idSchema.optional(),
-  accountId: idSchema,
-  cardName: z.string().trim().min(1).max(80),
-  issuer: z.string().trim().min(1).max(80),
-  last4: z.string().regex(/^\d{4}$/, 'Card last4 must be exactly 4 digits'),
-  creditLimitMinor: posIntSchema,
-  currency: currencySchema,
-  calendarTz: z.string().min(1).max(64).optional().default('Asia/Shanghai'),
-  statementDay: z.number().int().min(1).max(31),
-  dueDayType: z.enum(DUE_DAY_TYPES),
-  dueDayValue: z.number().int().min(1).max(60),
-  dueMonthOffset: z.enum(DUE_MONTH_OFFSETS),
-  defaultCashAccountId: idSchema,
-  repayMode: z.enum(REPAY_MODES),
-  remindDays: z.array(z.number().int().min(0).max(30)).max(10),
-  remindTimeHhmm: hhmmSchema,
-  active: z.boolean().optional().default(true),
-  notes: z.string().trim().max(500).nullable().optional()
-})
-
-export const upsertCreditCardSchema = upsertCardSchema
-
-export const listStatementsWithRemainingSchema = z
-  .object({
-    cardId: idSchema.optional(),
-    asOfDate: isoDateSchema.optional()
-  })
-  .optional()
-
-export const upsertStatementSchema = z.object({
-  id: idSchema.optional(),
-  cardId: idSchema,
-  cycleKey: cycleKeySchema,
-  statementDate: isoDateSchema,
-  dueDate: isoDateSchema,
-  currency: currencySchema,
-  linkedCashAccountIdSnapshot: idSchema,
-  priorBalanceCarriedMinor: nonNegIntSchema,
-  newChargesMinor: nonNegIntSchema,
-  adjustmentsMinor: safeIntSchema.optional().default(0),
-  unbilledAmountMinor: nonNegIntSchema.optional().default(0)
-})
 
 export const upsertRecurringObligationSchema = z.object({
   id: idSchema.optional(),
@@ -652,10 +603,10 @@ export const updateObligationInstanceSchema = z.object({
 
 export const recordRepaymentSchema = z
   .object({
-    targetKind: z.enum(REPAYMENT_TARGET_KINDS),
+    targetKind: z.literal('obligation_instance'),
     cardId: idSchema.nullable().optional(),
     statementId: idSchema.nullable().optional(),
-    obligationInstanceId: idSchema.nullable().optional(),
+    obligationInstanceId: idSchema,
     cashAccountId: idSchema,
     billCurrency: currencySchema,
     billOffsetMinor: posIntSchema,
@@ -676,30 +627,6 @@ export const recordRepaymentSchema = z
     note: z.string().max(500).nullable().optional()
   })
   .superRefine((val, ctx) => {
-    if (val.targetKind === 'card_statement' && !val.statementId && !val.cardId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['statementId'],
-        message: 'Card repayment requires statementId or cardId'
-      })
-    }
-    if (val.targetKind === 'obligation_instance' && !val.obligationInstanceId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['obligationInstanceId'],
-        message: 'Obligation repayment requires obligationInstanceId'
-      })
-    }
-    if (val.manualAllocations && val.manualAllocations.length > 0) {
-      const sum = val.manualAllocations.reduce((acc, item) => acc + item.allocatedMinor, 0)
-      if (sum !== val.billOffsetMinor) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['manualAllocations'],
-          message: `Manual allocations sum (${sum}) must equal billOffsetMinor (${val.billOffsetMinor})`
-        })
-      }
-    }
     const conservation = validateRepaymentConservation({
       billCurrency: val.billCurrency,
       billOffsetMinor: val.billOffsetMinor,
@@ -1729,7 +1656,7 @@ export const exportEmergencyKitSchema = z.object({
   contacts: z.array(emergencyKitContactSchema).max(20).optional(),
   handlingInstructions: z.string().max(2000).optional(),
   includeHoldingsSummary: z.boolean().optional().default(true),
-  includeCreditCards: z.boolean().optional().default(true)
+  includeCreditCards: z.boolean().optional().default(false)
 }).refine(
   ({ passphrase, ...fields }) => !containsEmergencyKitSecret(fields, passphrase),
   'Remove sensitive content from emergency kit fields'
@@ -3465,19 +3392,6 @@ export const saveManualQuoteOverrideSchema = z
     currency: currencySchema,
     asOfDate: isoDateSchema.optional(),
     priceUnit: priceUnitSchema.optional()
-  })
-  .strict()
-
-export const recordCreditCardActivitySchema = z
-  .object({
-    accountId: idSchema,
-    kind: z.enum(['charge', 'repayment']),
-    amountMinor: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
-    currency: currencySchema,
-    fromCashAccountId: idSchema.optional(),
-    date: isoDateSchema,
-    note: z.string().trim().max(400).optional(),
-    statementId: idSchema.optional()
   })
   .strict()
 

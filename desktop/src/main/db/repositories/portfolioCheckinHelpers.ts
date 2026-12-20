@@ -11,7 +11,6 @@ import type {
   FxRateRecord,
   PortfolioSnapshotRecord,
   QuickCheckinCalibrationItem,
-  QuickCheckinCardItem,
   QuickCheckinCashItem,
   QuickCheckinCommitInput,
   QuickCheckinCommitResult,
@@ -29,7 +28,7 @@ import {
   effectiveAssetIncludeInInvestment,
   type LedgerWritePlan
 } from '../../../shared/engine/ledger'
-import { computeStatementDates, parseIsoDate } from '../../../shared/engine/obligations'
+import { parseIsoDate } from '../../../shared/engine/obligations'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import { computeQuickCheckinPreview } from '../../../shared/engine/checkin'
 import { DbEngineError, type SqliteEngine } from '../engine'
@@ -38,10 +37,8 @@ import {
   mapCalibrationRow,
   translateEngineError,
   type CalibrationEntryRow,
-  type CardRow,
   type CheckinBatchRow,
-  type LedgerDataSnapshot,
-  type StatementRow
+  type LedgerDataSnapshot
 } from './portfolioRowMappers'
 
 export interface PortfolioCheckinDeps {
@@ -123,7 +120,7 @@ export function getQuickCheckinDraftHelper(
 
   const cashTargetKeys = new Map<string, { account: AccountRecord; currency: CurrencyCode }>()
   for (const acc of data.accounts) {
-    if (acc.archived || acc.accountType === 'credit_card') continue
+    if (acc.archived) continue
     if (acc.isLiquidCash) {
       cashTargetKeys.set(`${acc.id}:${acc.defaultCurrency}`, {
         account: acc,
@@ -133,7 +130,7 @@ export function getQuickCheckinDraftHelper(
   }
   for (const bal of cashBalances) {
     const acc = accountsById.get(bal.accountId)
-    if (!acc || acc.archived || acc.accountType === 'credit_card') continue
+    if (!acc || acc.archived) continue
     cashTargetKeys.set(`${bal.accountId}:${bal.currency}`, {
       account: acc,
       currency: bal.currency
@@ -222,67 +219,13 @@ export function getQuickCheckinDraftHelper(
       return a.assetId.localeCompare(b.assetId)
     })
 
-  // 3. Credit card items (all active credit cards for current cycle of asOfDate)
-  const { year, month } = parseIsoDate(asOfDate)
-  const cycleKey = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`
-  const cardRows = deps.engine.all<CardRow>(
-    'SELECT * FROM credit_cards WHERE active = 1 ORDER BY issuer ASC, card_name ASC, id ASC'
-  )
-  const stmtByCardId = new Map<string, StatementRow>()
-  for (const st of deps.engine.all<StatementRow>(
-    'SELECT * FROM credit_card_statements WHERE cycle_key = ?',
-    cycleKey
-  )) {
-    stmtByCardId.set(st.card_id, st)
-  }
-
-  const cardItems: QuickCheckinCardItem[] = cardRows.map((c): QuickCheckinCardItem => {
-    const stmt = stmtByCardId.get(c.id) ?? null
-    const cycleDates = computeStatementDates(
-      {
-        statementDay: c.statement_day,
-        dueDayType: c.due_day_type,
-        dueDayValue: c.due_day_value,
-        dueMonthOffset: c.due_month_offset,
-        calendarTz: c.calendar_tz
-      },
-      year,
-      month
-    )
-    const hasFormalStatement =
-      stmt !== null &&
-      (stmt.status !== 'open' ||
-        stmt.new_charges_minor > 0 ||
-        stmt.prior_balance_carried_minor > 0 ||
-        stmt.statement_total_minor > 0)
-    return {
-      cardId: c.id,
-      cardName: c.card_name,
-      issuer: c.issuer,
-      last4: c.last4,
-      currency: c.currency,
-      cycleKey,
-      statementId: stmt?.id ?? null,
-      statementStatus: stmt?.status ?? null,
-      statementDate: stmt?.statement_date ?? cycleDates.statementDate,
-      dueDate: stmt?.due_date ?? cycleDates.dueDate,
-      priorBalanceCarriedMinor: stmt?.prior_balance_carried_minor ?? 0,
-      // Include adjustments_minor inside newChargesMinor so priorBalanceCarried + newCharges === statementTotal
-      newChargesMinor: stmt ? stmt.new_charges_minor + stmt.adjustments_minor : 0,
-      statementTotalMinor: stmt?.statement_total_minor ?? 0,
-      currentUnbilledMinor: stmt?.unbilled_amount_minor ?? 0,
-      unbilledObservedAt: stmt?.unbilled_observed_at ?? null,
-      unbilledIncludesPrepayment: Number(stmt?.unbilled_includes_prepayment ?? 0) === 1,
-      hasFormalStatement
-    }
-  })
-
+  // 3. v1.3.0: Credit cards removed from live Quick Check-in (legacy SQLite tables untouched)
   return {
     asOfDate,
     baseGeneration,
     cashItems,
     calibrationItems,
-    cardItems
+    cardItems: []
   }
 }
 
@@ -606,69 +549,12 @@ export function commitQuickCheckinBatchHelper(
         cashUpdatedCount += 1
       }
 
-      // 3c. Execute credit card unbilled observations (creating 'open' placeholder cycle row if none exists)
-      const observedAtIso = `${input.asOfDate}T23:59:59.000Z`
-      for (const update of input.cardUpdates) {
-        if (update.unchanged) continue
-
-        const cardRow = deps.engine.get<CardRow>(
-          'SELECT * FROM credit_cards WHERE id = ?',
-          update.cardId
+      // 3c. v1.3.0: Credit card check-in updates are disabled (never mutate credit_card_statements)
+      if (input.cardUpdates.some((u) => !u.unchanged)) {
+        throw new DbEngineError(
+          'VALIDATION_ERROR',
+          'Credit card check-in updates are no longer supported in Gildstep v1.3.0'
         )
-        if (!cardRow) {
-          throw new DbEngineError('NOT_FOUND', `Credit card not found: ${update.cardId}`)
-        }
-
-        const existingStmt = deps.engine.get<StatementRow>(
-          'SELECT * FROM credit_card_statements WHERE card_id = ? AND cycle_key = ?',
-          update.cardId,
-          update.cycleKey
-        )
-        if (existingStmt) {
-          deps.engine.run(
-            `UPDATE credit_card_statements
-             SET unbilled_amount_minor = ?,
-                 unbilled_observed_at = ?,
-                 unbilled_includes_prepayment = ?
-             WHERE id = ?`,
-            update.unbilledAmountMinor,
-            observedAtIso,
-            update.unbilledIncludesPrepayment ? 1 : 0,
-            existingStmt.id
-          )
-        } else {
-          const [yStr, mStr] = update.cycleKey.split('-')
-          const cycleDates = computeStatementDates(
-            {
-              statementDay: cardRow.statement_day,
-              dueDayType: cardRow.due_day_type,
-              dueDayValue: cardRow.due_day_value,
-              dueMonthOffset: cardRow.due_month_offset,
-              calendarTz: cardRow.calendar_tz
-            },
-            Number.parseInt(yStr, 10),
-            Number.parseInt(mStr, 10)
-          )
-          deps.engine.run(
-            `INSERT INTO credit_card_statements (
-              id, card_id, cycle_key, statement_date, due_date, currency,
-              linked_cash_account_id_snapshot, prior_balance_carried_minor,
-              new_charges_minor, adjustments_minor, statement_total_minor,
-              unbilled_amount_minor, unbilled_observed_at, unbilled_includes_prepayment, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, 'open')`,
-            deps.idGenerator(),
-            cardRow.id,
-            update.cycleKey,
-            cycleDates.statementDate,
-            cycleDates.dueDate,
-            cardRow.currency,
-            cardRow.default_cash_account_id,
-            update.unbilledAmountMinor,
-            observedAtIso,
-            update.unbilledIncludesPrepayment ? 1 : 0
-          )
-        }
-        cardUpdatedCount += 1
       }
 
       // 4. Mark affected snapshots dirty & optionally record daily snapshot inside the SAME atomic tx

@@ -853,7 +853,7 @@ describe('v0.13.0 ShortTermDataService (MarketCacheDb + EastMoney Public Parsing
 
 describe('v0.13.0 Guarded Read-Only MCP Server (20 Tools, Privacy Canary 8362517 & Lock Revocation)', () => {
   it('registers all 20 read-only tools, enforces privacy canary 8362517 zero-leakage, strips CYQ raw prices, enforces lock/mid-flight revocation, and exposes 20 tools via HTTP JSON-RPC', async () => {
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
     expect(MCP_SUPPORTED_TOOLS).toContain('get_chip_distribution')
     expect(MCP_SUPPORTED_TOOLS).toContain('get_short_term_sentiment')
 
@@ -1249,7 +1249,7 @@ describe('v0.13.0 Guarded Read-Only MCP Server (20 Tools, Privacy Canary 8362517
     const parsedList = JSON.parse(okList.text) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(parsedList.result?.tools).toHaveLength(64)
+    expect(parsedList.result?.tools).toHaveLength(63)
     expect(parsedList.result?.tools?.map((t) => t.name)).toContain('get_chip_distribution')
     expect(parsedList.result?.tools?.map((t) => t.name)).toContain('get_short_term_sentiment')
     for (const def of parsedList.result?.tools ?? []) {

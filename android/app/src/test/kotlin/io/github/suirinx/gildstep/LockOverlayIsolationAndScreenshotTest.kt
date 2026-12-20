@@ -36,7 +36,6 @@ import io.github.suirinx.gildstep.security.PinUnlockResult
 import io.github.suirinx.gildstep.ui.GildstepApp
 import io.github.suirinx.gildstep.ui.RetainedAuthScopeViewModel
 import io.github.suirinx.gildstep.ui.components.ClearAllLedgerHistoryDialog
-import io.github.suirinx.gildstep.ui.components.CreditCardEditorDialog
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.FailClosedLockDialog
@@ -379,14 +378,6 @@ class LockOverlayIsolationAndScreenshotTest {
                                 onDismiss = {},
                                 onConfirmClear = {},
                             )
-                            "card" -> CreditCardEditorDialog(
-                                title = "Edit Card",
-                                initialAccount = null,
-                                isZh = false,
-                                privacyMasked = false,
-                                onDismiss = {},
-                                onSave = { _, _, _, _ -> },
-                            )
                             "sheet" -> FindFundWizardSheet(
                                 searchQuery = "",
                                 searchResults = emptyList(),
@@ -401,7 +392,7 @@ class LockOverlayIsolationAndScreenshotTest {
                 }
             },
         ) { _, pumpUi ->
-            for (modalKey in listOf("edit", "delete", "clear", "card", "sheet")) {
+            for (modalKey in listOf("edit", "delete", "clear", "sheet")) {
                 activeModal = modalKey
                 isLocked = false
                 pumpUi()

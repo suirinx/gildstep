@@ -177,7 +177,7 @@
     <!-- 计划、健康中心、同步与设置 -->
     <string name="plan_title">计划与再平衡</string>
     <string name="plan_goals_section">财富目标</string>
-    <string name="plan_obligations_section">信用卡与待付账单</string>
+    <string name="plan_obligations_section">待付账单与刚性支出</string>
     <string name="plan_rebalance_section">目标配置与再平衡</string>
     <string name="health_title">数据健康中心</string>
     <plurals name="health_score_summary">

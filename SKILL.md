@@ -1,6 +1,6 @@
 ---
 name: gildstep-analyst
-description: Use Gildstep's guarded local MCP v2 server (64 tools: 38 read-only + 22 opt-in full-control with snapshot Undo Journal + 2 destructive + 2 Plan A human-confirmed broker tools, 4 gildstep:// resources, Loopback SSE live telemetry) or a copied prompt to audit ledger contradictions, coach beginners, manage ledgers/watchlists/rebalance/bills when authorized, compare strategy lenses, and prepare importable Decision Dashboard JSON.
+description: Use Gildstep's guarded local MCP v2 server (63 tools: 38 read-only + 21 opt-in full-control with snapshot Undo Journal + 2 destructive + 2 Plan A human-confirmed broker tools, 4 gildstep:// resources, Loopback SSE live telemetry) or a copied prompt to audit ledger contradictions, coach beginners, manage ledgers/watchlists/rebalance when authorized, compare strategy lenses, and prepare importable Decision Dashboard JSON.
 ---
 
 # 星阶 · Gildstep Analyst Skill
@@ -15,7 +15,7 @@ Use this skill to review a portfolio, audit historical ledger contradictions, co
 
 There are two supported data paths. Always respect the user's chosen privacy mode.
 
-### Path A: Guarded Local MCP v2 Server (Live Session, 64 Tools + 4 Resources + Loopback SSE)
+### Path A: Guarded Local MCP v2 Server (Live Session, 63 Tools + 4 Resources + Loopback SSE)
 In **Settings & Backup**, enable Local MCP and the local HTTP endpoint, choose an access mode (`privacy_ratio_only` default, `full_amounts`, or explicit opt-in `full_control`), configure domain permissions, save the settings, and verify the listener is running. Rotate the bearer token and configure it privately in the client. Both HTTP and stdio require this loopback listener on `127.0.0.1`. It is off by default. Never ask the user to paste their token into chat.
 
 1. **Loopback HTTP JSON-RPC**:
@@ -59,9 +59,9 @@ Choose the analysis target and privacy mode first. **Copy prompt** copies the co
 Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphrases, master keys, or WebDAV/OCR/broker credentials.
 
 ### 4-Tier Autonomy Model
-- **Tier 0 — Read, Audit & Coaching (38 Read-Only Tools + 4 MCP Resources)**: Available whenever MCP is enabled (`privacy_ratio_only`, `full_amounts`, or `full_control`). Strictly redacts monetary amounts, raw quantities, and account/card names in `privacy_ratio_only`.
+- **Tier 0 — Read, Audit & Coaching (38 Read-Only Tools + 4 MCP Resources)**: Available whenever MCP is enabled (`privacy_ratio_only`, `full_amounts`, or `full_control`). Strictly redacts monetary amounts, raw quantities, and account names in `privacy_ratio_only`.
 - **Tier 1 — UI Control & Self-Healing (`navigate_desktop_ui`, `switch_quote_source`, plus read-only `run_system_doctor`)**: Guides the Desktop UI through allowlisted navigation/focus/highlight actions and recovers degraded quote providers.
-- **Tier 2 — Full-Delegation Ledger Repair & Operations (22 Write Tools in `full_control` with Instant Undo)**:
+- **Tier 2 — Full-Delegation Ledger Repair & Operations (21 Write Tools in `full_control` with Instant Undo)**:
   - Requires explicit `full_control` opt-in plus the matching domain permission (`ledgerWrite`, `marketSync`, `wealthPlanning`).
   - Before any ledger mutation, Gildstep automatically captures a verified SQLite snapshot (`VACUUM INTO`) in the bounded **15-entry Agent Session Undo Journal** and emits `event:ledgerMutated` so the Desktop UI refreshes immediately.
   - Prefer `batch_repair_ledger` with `dryRun: true` first to preview multi-step fixes; revert any recent agent mutation cleanly via `undo_last_agent_action` (which verifies database integrity, drains active writes, atomically restores the pre-mutation snapshot, and broadcasts live refresh).
@@ -82,12 +82,12 @@ Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphras
 | --- | --- | --- |
 | `gildstep://runtime/health-feed` | Runtime Health Feed | Privacy-sanitized ring buffer (cap 200) of runtime errors, quote degradations, sync issues, broker pending checks, and self-heal actions |
 | `gildstep://runtime/ui-state` | Desktop UI Runtime State | Sanitized renderer view/modal/symbol/scope snapshot plus live agent takeover status and autonomy mode |
-| `gildstep://audit/ledger-contradictions` | 12-Rule Ledger Contradiction Audit | Deterministic 12-rule historical contradiction report with beginner explanations and repair suggestions (strictly redacted in `privacy_ratio_only`) |
+| `gildstep://audit/ledger-contradictions` | 11-Rule Ledger Contradiction Audit | Deterministic 11-rule historical contradiction report with beginner explanations and repair suggestions (strictly redacted in `privacy_ratio_only`) |
 | `gildstep://agent/undo-journal` | Agent Session Rollback Journal | Bounded 15-entry snapshot rollback journal of recent agent ledger mutations (zero filesystem paths, privacy-safe summaries) |
 
 ---
 
-## 4. Guarded Local MCP v2 Tools (All 64: 38 Read + 22 Write + 2 Destructive + 2 Broker Plan A)
+## 4. Guarded Local MCP v2 Tools (All 63: 38 Read + 21 Write + 2 Destructive + 2 Broker Plan A)
 
 ### A. Read-Only Tools (1–38, Available in All Enabled Modes)
 
@@ -96,7 +96,7 @@ Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphras
 | 1 | `get_portfolio_ratios` | Returns, drawdown, combined equity/fund weight, combined fixed-income/cash weight, and asset class count | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
 | 2 | `get_allocation_breakdown` | `byAssetClass` and `byCurrency` weights (use `get_risk_exposure` for market breakdown) | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
 | 3 | `get_risk_and_performance` | Drawdown, volatility, Sharpe/Sortino/Calmar ratios, and monthly win/loss counts | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
-| 4 | `get_cashflow_status` | Shortfall, overdue, active card and recurring obligation counts (full mode adds FX coverage and reserve/investable amounts) | `{}` |
+| 4 | `get_cashflow_status` | Shortfall, overdue, and active recurring obligation counts (full mode adds FX coverage and reserve/investable amounts) | `{}` |
 | 5 | `get_anonymized_journals` | Journal/review counts plus strategy & emotion tag frequencies (no free-text notes returned) | `{}` |
 | 6 | `get_watchlist_status` | Severity counts and watchlist items with change, status, next action, target distance, drawdown, and active signal | `{}` |
 | 7 | `get_risk_exposure` | 6-Flag portfolio risk dashboard plus non-zero market & currency exposure | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
@@ -126,13 +126,13 @@ Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphras
 | 31 | `preview_broker_order_whatif` | Read-only broker what-if margin/commission preview (zero order placement) | `provider`, `accountId`, `action`, `symbol`, `quantity`, `orderType`, `limitPrice?` |
 | 32 | `trigger_broker_sync_preview` | Read-only broker reconciliation preview comparing remote holdings vs local ledger (zero writes) | `providers?`, `forceRefresh?` |
 | 33 | `list_ledger_events` | Paginated query of historical ledger events with optional date/type/account/asset/search filters (strictly redacted in `privacy_ratio_only`) | `fromDate?`, `toDate?`, `eventTypes?`, `accountId?`, `assetId?`, `search?`, `includeReversed?`, `limit?`, `offset?` |
-| 34 | `audit_ledger_contradictions` | Runs the **12-Rule Historical Order Contradiction Engine** and returns bilingual beginner explanations, severity, evidence, and dry-run-capable repair suggestions | `asOfDate?`, `rulesFilter?` |
-| 35 | `get_beginner_portfolio_brief` | Plain-language beginner coaching pack: health score, top risks (concentration, ETF overlap, cash buffer, missing prices/FX, contradictions), top movers/freshness warnings, 7-day Top-50 held earnings, upcoming credit card bills, and prioritized next actions | `scope?`, `groupScopeKey?`, `asOfDate?` |
+| 34 | `audit_ledger_contradictions` | Runs the **11-Rule Historical Order Contradiction Engine** and returns bilingual beginner explanations, severity, evidence, and dry-run-capable repair suggestions | `asOfDate?`, `rulesFilter?` |
+| 35 | `get_beginner_portfolio_brief` | Plain-language beginner coaching pack: health score, top risks (concentration, ETF overlap, cash buffer, missing prices/FX, contradictions), top movers/freshness warnings, 7-day Top-50 held earnings, and prioritized next actions | `scope?`, `groupScopeKey?`, `asOfDate?` |
 | 36 | `get_runtime_health_feed` | Queries the privacy-sanitized runtime telemetry ring buffer (filtered by severity/kind) | `limit?`, `severity?`, `kind?`, `since?` |
 | 37 | `get_ui_runtime_state` | Reads sanitized Desktop renderer UI snapshot (`activeView`, `activeModal`, `selectedSymbol`, `viewScope`, `displayCurrency`) and live takeover state | `{}` |
 | 38 | `run_system_doctor` | Read-only comprehensive self-diagnostics across DB integrity, quote/FX freshness, proxy sanity, and local CLI capability (zero local paths or secrets) | `includeProxyProbe?` |
 
-### B. Standard Write, UI Control & Snapshot-Backed Repair Tools (39–60, Require `full_control`)
+### B. Standard Write, UI Control & Snapshot-Backed Repair Tools (39–59, Require `full_control`)
 
 All ledger-mutating tools below automatically capture a pre-write SQLite snapshot in the **Agent Undo Journal** and push `event:ledgerMutated` to refresh the Desktop UI immediately.
 
@@ -158,40 +158,38 @@ All ledger-mutating tools below automatically capture a pre-write SQLite snapsho
 | 56 | `confirm_pending_fund` | Confirm or cancel a pending OTC/QDII fund subscription with official NAV/units | `pendingEventId`, `confirmDate`, `officialNavScaled`, `confirmedUnitsScaled`, `status: "confirmed" \| "cancelled"`, `feeMinor?`, `note?` |
 | 57 | `set_manual_price_or_fx` | Set manual price override for an asset or manual FX rate for a currency pair | `kind: "price" \| "fx"`, `assetId?`, `priceScaled?`, `pair?`, `rateMicros?` |
 | 58 | `manage_rebalance_targets` | Save or update portfolio rebalance target allocation templates | `groupScopeKey`, `targetLevel`, `targetWeightsBps`, `driftThresholdBps`, `minTradeMinor`, `templateName?` |
-| 59 | `manage_credit_cards_or_bills` | Create/update credit cards, record statements, repayments, or card activity | `action: "upsert_card" \| "upsert_statement" \| "record_repayment" \| "record_card_activity"`, `payload` |
-| 60 | `undo_last_agent_action` | Atomically roll back the latest (or specified `entryId`) agent mutation from the verified SQLite Undo Journal and refresh UI | `entryId?: string` |
+| 59 | `undo_last_agent_action` | Atomically roll back the latest (or specified `entryId`) agent mutation from the verified SQLite Undo Journal and refresh UI | `entryId?: string` |
 
-### C. High-Risk Destructive Tools (61–62, Require `full_control` + Explicit Desktop Modal Approval)
-
-| # | Tool Name | Purpose | Common Arguments |
-| --- | --- | --- | --- |
-| 61 | `destructive_delete_entity` | Archive account/asset, delete research report/session, or reset paper account — blocks until human approves in Desktop modal (60s timeout) | `entityKind`, `id?`, `reason` |
-| 62 | `destructive_restore_or_reset` | Critical action: reset demo profile or restore verified SQLite backup — blocks until human approves in Desktop modal with mandatory pre-write backup | `action: "reset_demo_profile" \| "restore_verified_backup"`, `backupPath?`, `reason` |
-
-### D. Plan A Human-Confirmed Broker Live Trade Tools (63–64, Require Beta Opt-In + Human Modal Confirmation)
+### C. High-Risk Destructive Tools (60–61, Require `full_control` + Explicit Desktop Modal Approval)
 
 | # | Tool Name | Purpose | Common Arguments |
 | --- | --- | --- | --- |
-| 63 | `request_broker_live_order` | Submit a Plan A live broker order intent to the Desktop human-confirmation modal (one-time nonce; NEVER auto-executes) | `provider`, `accountId`, `action`, `symbol`, `quantity`, `orderType`, `limitPrice?`, `tif?` |
-| 64 | `request_broker_cancel_order` | Submit a Plan A cancel-order intent to the Desktop human-confirmation modal (one-time nonce; NEVER auto-executes) | `provider`, `accountId`, `orderId`, `symbol` |
+| 60 | `destructive_delete_entity` | Archive account/asset, delete research report/session, or reset paper account — blocks until human approves in Desktop modal (60s timeout) | `entityKind`, `id?`, `reason` |
+| 61 | `destructive_restore_or_reset` | Critical action: reset demo profile or restore verified SQLite backup — blocks until human approves in Desktop modal with mandatory pre-write backup | `action: "reset_demo_profile" \| "restore_verified_backup"`, `backupPath?`, `reason` |
+
+### D. Plan A Human-Confirmed Broker Live Trade Tools (62–63, Require Beta Opt-In + Human Modal Confirmation)
+
+| # | Tool Name | Purpose | Common Arguments |
+| --- | --- | --- | --- |
+| 62 | `request_broker_live_order` | Submit a Plan A live broker order intent to the Desktop human-confirmation modal (one-time nonce; NEVER auto-executes) | `provider`, `accountId`, `action`, `symbol`, `quantity`, `orderType`, `limitPrice?`, `tif?` |
+| 63 | `request_broker_cancel_order` | Submit a Plan A cancel-order intent to the Desktop human-confirmation modal (one-time nonce; NEVER auto-executes) | `provider`, `accountId`, `orderId`, `symbol` |
 
 ---
 
-## 5. 12-Rule Historical Order Contradiction Engine
+## 5. 11-Rule Historical Order Contradiction Engine
 
-`audit_ledger_contradictions` (and `gildstep://audit/ledger-contradictions`) checks 12 deterministic rules:
+`audit_ledger_contradictions` (and `gildstep://audit/ledger-contradictions`) checks 11 deterministic rules:
 1. `amount_formula_mismatch` — `|qty × unitPrice ± fee/tax - grossAmount|` mismatch (catches 100x scale / wrong unit errors)
 2. `price_vs_ohlcv_outlier` — trade `unitPrice` far outside historical OHLCV `[low, high]` or adjacent trade cluster
 3. `split_unadjusted_ledger_jump` — unadjusted pre/post-split price & share discontinuity
 4. `broad_and_near_duplicates` — exact and ±1 day near-duplicate ledger entries across trade/cash/income events
 5. `chronological_oversell_or_same_day_order` — intermediate oversell or same-day SELL sequenced before BUY
-6. `intermediate_negative_cash` — intermediate-date negative non-credit cash spikes or missing trade cash leg
+6. `intermediate_negative_cash` — intermediate-date negative cash spikes or missing trade cash leg
 7. `orphan_or_dangling_records` — zero-leg events, dangling/double `REVERSAL`, stuck `FUND_SUBSCRIBE_PENDING` (> 7 trading days), or duplicate active assets for the same `(account, canonical instrument)`
 8. `missing_or_stale_tx_fx` — foreign-currency events with default `1.0` FX and zero `baseAmountMinor`, or extreme FX deviation
 9. `abnormal_fee_or_tax_ratio` — fee + tax > 10% of gross trade amount, or zero unit price on non-gift BUY/SELL
-10. `credit_card_statement_drift` — statement totals drifting from card events, unallocated repayments, or overdue unpaid statements
-11. `snapshot_vs_replay_drift` — non-dirty `portfolio_snapshots` net worth materially diverging from historical replay
-12. `reconciliation_lock_breach` — events created/updated after a reconciliation seal targeting `eventDate <= lockedThroughDate`
+10. `snapshot_vs_replay_drift` — non-dirty `portfolio_snapshots` net worth materially diverging from historical replay
+11. `reconciliation_lock_breach` — events created/updated after a reconciliation seal targeting `eventDate <= lockedThroughDate`
 
 ### Privacy & Data-Integrity Rules
 - **Respect `privacy_ratio_only`**: When monetary amounts are stripped, analyze strictly using weights, ratios, percentages, and risk flags — set `entryPriceScaled`, `targetPriceScaled`, and `stopLossPriceScaled` to `null`, and never guess or fabricate currency amounts.

@@ -500,15 +500,12 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       todayIso,
       settings.obligationReserveWindowDays
     )
-    const upcomingStatements = repos.obligations
-      .listStatementsWithRemaining({ asOfDate: todayIso })
-      .filter((s) => s.remainingMinor > 0)
 
     const renderMarkdown = (privacyBlur: boolean): string =>
       generateMonthlyMarkdownReport({
         summary,
         positions,
-        upcomingObligations: upcomingStatements,
+        upcomingObligations: [],
         accountShortfalls: cashMetrics.accountShortfalls,
         periodLabel: parsed.periodLabel,
         privacyBlur

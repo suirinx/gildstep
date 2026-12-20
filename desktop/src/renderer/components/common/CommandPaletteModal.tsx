@@ -9,7 +9,6 @@ import {
   Building2,
   ClipboardCheck,
   Cpu,
-  CreditCard,
   Eye,
   EyeOff,
   FileSearch,
@@ -24,6 +23,7 @@ import {
   PieChart,
   Plus,
   RefreshCw,
+  Repeat,
   Scale,
   Search,
   Settings,
@@ -197,7 +197,7 @@ export function CommandPaletteModal() {
         group: t('commands.navigation'),
         label: t('commands.obligations'),
         keywords: t('commands.obligationsKeywords'),
-        icon: CreditCard,
+        icon: Repeat,
         run: () => setActiveView('obligations')
       },
       {
@@ -306,7 +306,7 @@ export function CommandPaletteModal() {
         group: t('commands.entry'),
         label: t('commands.repay'),
         keywords: t('commands.repayKeywords'),
-        icon: CreditCard,
+        icon: Wallet,
         run: () => openModal('repayment')
       },
       {

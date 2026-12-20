@@ -54,7 +54,6 @@ fun BookHubScreen(
     hideTrendCharts: Boolean,
     onSelectHolding: (ComputedHolding) -> Unit,
     onOpenAddHolding: () -> Unit,
-    onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { _, _ -> },
     onOpenBrokerConnect: () -> Unit = {},
     onOpenBrokerOrders: (broker: String) -> Unit = { onOpenBrokerConnect() },
 ) {
@@ -125,7 +124,6 @@ fun BookHubScreen(
                     privacyMasked = privacyMasked,
                     onSelectHolding = onSelectHolding,
                     onOpenAddHolding = onOpenAddHolding,
-                    onOpenQuickRecordForCard = onOpenQuickRecordForCard,
                     onOpenBrokerConnect = onOpenBrokerConnect,
                     onOpenBrokerOrders = onOpenBrokerOrders,
                     listState = holdingsListState,

@@ -257,7 +257,7 @@ class AndroidSlimmingAndFailClosedGuardsTest {
     @Test
     fun backgroundBootPreservesActiveManualPrivacyEyeMask(): Unit = runBlocking {
         // P1 #10: Boot healthy vault (`privacyDefaultMasked = false`) -> user manually enables Privacy Eye ->
-        // subsequent background `boot()` (AlertBriefWorker / CreditCardReminderReceiver) MUST keep `privacyMasked == true`!
+        // subsequent background `boot()` (AlertBriefWorker / sync workers) MUST keep `privacyMasked == true`!
         val container = newContainer("priv_boot")
         container.ledgerDbHelper.writableDatabase
         container.preferencesRepo.update { it.copy(privacyDefaultMasked = false, onboardingCompleted = true) }

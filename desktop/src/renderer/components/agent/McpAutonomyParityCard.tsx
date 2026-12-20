@@ -113,7 +113,7 @@ export function McpAutonomyParityCard() {
         borderColor: 'var(--border-hairline)'
       }}
     >
-      {/* 64 Tools + 4 Resources + SSE Live Monitor Capability Strip */}
+      {/* 63 Tools + 4 Resources + SSE Live Monitor Capability Strip */}
       <div
         data-testid="mcp-v2-capabilities-strip"
         className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5"

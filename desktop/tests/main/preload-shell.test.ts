@@ -125,12 +125,7 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
       ['recordCashCheckpoint', IPC_CHANNELS.LEDGER_RECORD_CASH_CHECKPOINT, [{ accountId: 'acc1' }]],
       ['confirmPendingFund', IPC_CHANNELS.LEDGER_CONFIRM_PENDING_FUND, [{ pendingEventId: 'e1' }]],
       ['reverseEvent', IPC_CHANNELS.LEDGER_REVERSE_EVENT, [{ eventId: 'e1' }]],
-      // Obligations & Credit Cards
-      ['listCards', IPC_CHANNELS.OBLIGATIONS_LIST_CARDS, []],
-      ['upsertCard', IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, [{ cardName: 'CMB' }]],
-      ['listStatements', IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS, [{ cardId: 'c1' }]],
-      ['listStatementsWithRemaining', IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS_WITH_REMAINING, [{ cardId: 'c1' }]],
-      ['upsertStatement', IPC_CHANNELS.OBLIGATIONS_UPSERT_STATEMENT, [{ cardId: 'c1' }]],
+      // Obligations (non-card recurring)
       ['listRecurringObligations', IPC_CHANNELS.OBLIGATIONS_LIST_RECURRING, []],
       ['upsertRecurringObligation', IPC_CHANNELS.OBLIGATIONS_UPSERT_RECURRING, [{ name: 'DCA' }]],
       ['listObligationInstances', IPC_CHANNELS.OBLIGATIONS_LIST_INSTANCES, [{ cycleKey: '2026-12' }]],
@@ -937,11 +932,6 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
         'setManualPriceBySymbol',
         IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE,
         [{ symbol: 'NVDA', priceScaled: 145000000, currency: 'USD' }]
-      ],
-      [
-        'recordCreditCardActivity',
-        IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY,
-        [{ accountId: 'acc-cc', kind: 'charge', amountMinor: 5000, currency: 'CNY', date: '2026-12-16' }]
       ],
       // Round 7: EXE Agent Onboarding + 9 Feature Toggles & Opt-In Handlers
       ['getAgentFeatureConfig', IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG, []],

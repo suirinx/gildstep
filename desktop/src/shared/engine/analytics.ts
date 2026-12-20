@@ -1791,8 +1791,6 @@ export function computeAccountToClassSankey(
   }
 
   for (const cb of cashBalances) {
-    const acc = accountById.get(cb.accountId)
-    if (acc?.accountType === 'credit_card') continue
     if (cb.totalMinor <= 0) continue
     const cashBaseMinor = resolveCashBalanceBaseMinor(cb, baseCurrency, options?.fxRates)
     if (cashBaseMinor > 0) {
@@ -1999,7 +1997,6 @@ export function computeStaticXrayAndFeeDrag(input: ComputeStaticXrayAndFeeDragIn
   let computedLiquidAvailableBaseMinor = 0
   for (const cb of input.cashBalances) {
     const acc = accountById.get(cb.accountId)
-    if (acc?.accountType === 'credit_card') continue
     if (cb.totalMinor <= 0) continue
 
     const cashBaseMinor = resolveCashBalanceBaseMinor(cb, baseCurrency, input.fxRates)

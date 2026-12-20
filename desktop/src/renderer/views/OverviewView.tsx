@@ -10,13 +10,13 @@ import {
   AlertTriangle,
   ArrowRight,
   Bell,
+  CalendarClock,
   Camera,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ClipboardCheck,
-  CreditCard,
   Eye,
   EyeOff,
   ImageDown,
@@ -31,8 +31,7 @@ import {
   TrendingDown,
   TrendingUp,
   Upload,
-  Wallet,
-  X
+  Wallet
 } from 'lucide-react'
 import {
   Area,
@@ -64,14 +63,6 @@ import { Badge } from '../components/common/Badge'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedValue, maskAmountText } from '../components/common/MaskedValue'
 import { TodayFocusPanel } from '../components/overview/TodayFocusPanel'
-import {
-  CC_DUE_DISMISSED_EVENT,
-  buildCardDueDismissKey,
-  computeCardDueReminderItems,
-  filterVisibleDueReminderItems,
-  loadDismissedCardDueKeys,
-  persistDismissedCardDueKeys
-} from '../components/modals/creditCardUiHelpers'
 import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
 import { DEFAULT_OVERVIEW_MODULE_ORDER } from '../stores/slices/sharedTypes'
@@ -440,10 +431,6 @@ export function OverviewView({
   const positions = useAppStore((s) => s.positions)
   const cashBalances = useAppStore((s) => s.cashBalances)
   const fxRates = useAppStore((s) => s.fxRates)
-  const cards = useAppStore((s) => s.cards)
-  const statements = useAppStore((s) => s.statements)
-  const statementsWithRemaining = useAppStore((s) => s.statementsWithRemaining)
-  const statementsRemainingStatus = useAppStore((s) => s.statementsRemainingStatus)
   const obligationInstances = useAppStore((s) => s.obligationInstances)
   const recurringObligations = useAppStore((s) => s.recurringObligations)
   const cashMetrics = useAppStore((s) => s.cashMetrics)
@@ -659,38 +646,6 @@ export function OverviewView({
     [cashMetrics?.accountShortfalls]
   )
 
-  const creditCardFeatureEnabled = settings?.creditCardFeatureEnabled ?? true
-  const creditCardRemindersEnabled =
-    creditCardFeatureEnabled && (settings?.creditCardRemindersEnabled ?? true)
-  const [dismissedCardDueKeys, setDismissedCardDueKeys] = useState<Set<string>>(() =>
-    loadDismissedCardDueKeys()
-  )
-  useEffect(() => {
-    const syncDismissed = () => setDismissedCardDueKeys(loadDismissedCardDueKeys())
-    if (typeof window === 'undefined') return
-    window.addEventListener(CC_DUE_DISMISSED_EVENT, syncDismissed)
-    return () => window.removeEventListener(CC_DUE_DISMISSED_EVENT, syncDismissed)
-  }, [])
-
-  const dueCreditCardReminders = useMemo(() => {
-    if (!creditCardRemindersEnabled) return []
-    const todayIso = getTodayIsoInTimezone(new Date(), 'Asia/Shanghai')
-    const eligible = computeCardDueReminderItems({
-      cards,
-      statements,
-      statementsRemaining: statementsWithRemaining,
-      todayIso
-    }).filter((item) => item.hasOverdueStatement || item.cycle.daysUntilDue <= 3 || item.isDueWithinWindow)
-    return filterVisibleDueReminderItems(eligible, dismissedCardDueKeys)
-  }, [cards, creditCardRemindersEnabled, dismissedCardDueKeys, statements, statementsWithRemaining])
-
-  const handleDismissOverviewCardBanner = () => {
-    const keys = dueCreditCardReminders.map((item) =>
-      buildCardDueDismissKey(item.card.id, item.cycle.dueDate)
-    )
-    setDismissedCardDueKeys(persistDismissedCardDueKeys(keys))
-  }
-
   const accountNameById = useMemo(() => {
     const m = new Map<string, string>()
     accounts.forEach((acc, idx) => {
@@ -699,27 +654,16 @@ export function OverviewView({
     return m
   }, [accounts, ledgerText, privacyBlur])
 
-  const cardNameById = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const c of cards) m.set(c.id, `${ledgerText(c.cardName)} (${c.last4})`)
-    return m
-  }, [cards, ledgerText])
-
   const obligationNameById = useMemo(() => {
     const m = new Map<string, string>()
-    for (const r of recurringObligations) m.set(r.id, ledgerText(r.name))
+    for (const r of recurringObligations) m.set(r.id, privacyBlur ? '••••••' : ledgerText(r.name))
     return m
-  }, [recurringObligations, ledgerText])
-
-  const cardBillsAwaitingAuthoritative =
-    statements.some((st) => st.status !== 'paid') &&
-    statementsWithRemaining.length === 0 &&
-    statementsRemainingStatus !== 'ready'
+  }, [recurringObligations, ledgerText, privacyBlur])
 
   const upcomingBills = useMemo(() => {
     const list: Array<{
       id: string
-      kind: 'card' | 'obligation'
+      kind: 'obligation'
       label: string
       dueDate: string
       amountMinor: number
@@ -727,36 +671,6 @@ export function OverviewView({
       isOverdue: boolean
       statusLabel: string
     }> = []
-
-    // Hardening: Strictly use authoritative statementsWithRemaining (NEVER fall back to raw statementTotalMinor)
-    if (statementsRemainingStatus === 'ready' || statementsWithRemaining.length > 0) {
-      const openUnbilledMap = new Map(statements.map((s) => [s.id, s.unbilledAmountMinor]))
-      for (const st of statementsWithRemaining) {
-        if (st.status === 'paid') continue
-        const billAmountMinor =
-          st.status === 'open'
-            ? (openUnbilledMap.get(st.statementId) ?? st.remainingMinor)
-            : st.remainingMinor
-        if (billAmountMinor <= 0) continue
-        list.push({
-          id: st.statementId,
-          kind: 'card',
-          label: `${cardNameById.get(st.cardId) ?? t('ov.cardBill')} · ${st.cycleKey}`,
-          dueDate: st.dueDate,
-          amountMinor: billAmountMinor,
-          currency: st.currency,
-          isOverdue: st.isOverdue || st.status === 'overdue',
-          statusLabel:
-            st.status === 'overdue'
-              ? t('ov.overdue')
-              : st.status === 'partial'
-                ? t('ov.cardPartial')
-                : st.status === 'open'
-                  ? t('ov.unbilled')
-                  : t('ov.cardDue')
-        })
-      }
-    }
 
     for (const inst of obligationInstances) {
       if (inst.status === 'paid' || inst.status === 'skipped') continue
@@ -783,15 +697,7 @@ export function OverviewView({
     }
 
     return list.sort((a, b) => a.dueDate.localeCompare(b.dueDate)).slice(0, 6)
-  }, [
-    cardNameById,
-    obligationInstances,
-    obligationNameById,
-    statements,
-    statementsRemainingStatus,
-    statementsWithRemaining,
-    t
-  ])
+  }, [obligationInstances, obligationNameById, t])
 
   const fxRateMap = useMemo(() => {
     const map = new Map<string, FxRateRecord>()
@@ -834,21 +740,6 @@ export function OverviewView({
       frozenCashBaseMinor = overview.cashFrozenBaseMinor
     }
 
-    let unpaidCardStatementsBaseMinor = 0
-    for (const stmt of statementsWithRemaining) {
-      if (stmt.remainingMinor <= 0) continue
-      const isOverdue = stmt.isOverdue || stmt.dueDate < asOfDate
-      if (!isOverdue && stmt.dueDate > windowEndDate) continue
-      const rate = resolveFxRateMicros(stmt.currency, baseCurrency, fxRateMap)
-      if (stmt.currency !== baseCurrency && rate === null) continue
-      unpaidCardStatementsBaseMinor += convertMinorCurrency(
-        stmt.remainingMinor,
-        stmt.currency,
-        baseCurrency,
-        rate ?? FX_SCALE
-      )
-    }
-
     const obligationById = new Map(recurringObligations.map((r) => [r.id, r]))
     let otherMandatoryBaseMinor = 0
     for (const inst of obligationInstances) {
@@ -877,20 +768,15 @@ export function OverviewView({
     // Fallback for partial/mock states where cashMetrics is populated without detailed bill lists
     if (
       totalReservedBaseMinor > 0 &&
-      unpaidCardStatementsBaseMinor === 0 &&
       otherMandatoryBaseMinor === 0 &&
-      statementsWithRemaining.length === 0 &&
       obligationInstances.length === 0
     ) {
-      const cardCap = Math.max(0, overview?.creditCardDebtBaseMinor ?? 0)
-      unpaidCardStatementsBaseMinor = Math.min(totalReservedBaseMinor, cardCap)
-      otherMandatoryBaseMinor = Math.max(0, totalReservedBaseMinor - unpaidCardStatementsBaseMinor)
+      otherMandatoryBaseMinor = totalReservedBaseMinor
     }
 
     return {
       totalCashBaseMinor,
       frozenCashBaseMinor,
-      unpaidCardStatementsBaseMinor,
       otherMandatoryBaseMinor
     }
   }, [
@@ -902,8 +788,7 @@ export function OverviewView({
     obligationInstances,
     overview,
     recurringObligations,
-    reserveWindowDays,
-    statementsWithRemaining
+    reserveWindowDays
   ])
 
   const unreadAlerts = useMemo(
@@ -2451,23 +2336,6 @@ export function OverviewView({
                 </dd>
               </div>
               <div
-                data-testid="investable-cash-row-cards"
-                className="flex items-center justify-between gap-2"
-              >
-                <dt style={{ color: 'var(--ink-muted)' }}>{t('ov.cashBreakdownCards')}</dt>
-                <dd className="m-0" style={{ color: 'var(--ink-secondary)' }}>
-                  <MaskedValue
-                    value={formatConvertedMoney(
-                      investableCashBreakdown.unpaidCardStatementsBaseMinor,
-                      baseCurrency,
-                      requestedDisplayCurrency,
-                      displayFxMicros,
-                      { displayFxMissing }
-                    )}
-                  />
-                </dd>
-              </div>
-              <div
                 data-testid="investable-cash-row-obligations"
                 className="flex items-center justify-between gap-2"
               >
@@ -3763,7 +3631,7 @@ export function OverviewView({
           <section className="fv-panel px-5 py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <CreditCard size={14} strokeWidth={1.75} style={{ color: 'var(--ink-muted)' }} />
+                <CalendarClock size={14} strokeWidth={1.75} style={{ color: 'var(--ink-muted)' }} />
                 <h2 className="m-0 text-[13.5px] font-semibold">{t('ov.bills')}</h2>
               </div>
               <button
@@ -3776,36 +3644,10 @@ export function OverviewView({
               </button>
             </div>
 
-            {cardBillsAwaitingAuthoritative ? (
-              <div
-                className="mt-2.5 rounded-[6px] border px-3 py-2 text-[12px]"
-                style={{
-                  backgroundColor:
-                    statementsRemainingStatus === 'error'
-                      ? 'var(--status-danger-soft)'
-                      : 'var(--bg-subtle)',
-                  borderColor:
-                    statementsRemainingStatus === 'error'
-                      ? 'var(--status-danger-border)'
-                      : 'var(--border-hairline)',
-                  color:
-                    statementsRemainingStatus === 'error'
-                      ? 'var(--status-danger)'
-                      : 'var(--ink-muted)'
-                }}
-              >
-                {statementsRemainingStatus === 'error'
-                  ? t('ov.billsError')
-                  : t('ov.billsLoading')}
-              </div>
-            ) : null}
-
             {upcomingBills.length === 0 ? (
-              !cardBillsAwaitingAuthoritative ? (
-                <div className="mt-3 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                  {t('ov.billsEmpty')}
-                </div>
-              ) : null
+              <div className="mt-3 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('ov.billsEmpty')}
+              </div>
             ) : (
               <div
                 className="mt-2.5 divide-y"
@@ -3817,7 +3659,9 @@ export function OverviewView({
                     className="flex items-center justify-between gap-2 py-2 text-[12.5px]"
                   >
                     <div className="min-w-0">
-                      <div className="font-medium [overflow-wrap:anywhere]">{bill.label}</div>
+                      <div className="font-medium [overflow-wrap:anywhere]">
+                        <MaskedValue value={bill.label} />
+                      </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] tabular-nums">
                         <span style={{ color: 'var(--ink-muted)' }}>
                           {t('ov.dueDate', { date: formatDate(locale, bill.dueDate) })}
@@ -3980,92 +3824,6 @@ export function OverviewView({
             <span>{t('ov.reviewShortfalls')}</span>
             <ArrowRight size={12.5} strokeWidth={1.85} />
           </button>
-        </section>
-      ) : null}
-
-      {/* Round 7.2: Sleek In-App Credit Card Due-Date Reminder Strip (strictly privacy-safe) */}
-      {dueCreditCardReminders.length > 0 ? (
-        <section
-          role="status"
-          data-testid="overview-cc-due-banner"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border px-4 py-2 text-[12px]"
-          style={{
-            backgroundColor: dueCreditCardReminders.some(
-              (item) => item.hasOverdueStatement || item.cycle.daysUntilDue === 0
-            )
-              ? 'var(--status-danger-soft)'
-              : 'var(--status-warn-soft)',
-            borderColor: dueCreditCardReminders.some(
-              (item) => item.hasOverdueStatement || item.cycle.daysUntilDue === 0
-            )
-              ? 'var(--status-danger-border)'
-              : 'var(--status-warn-border)',
-            color: 'var(--ink-primary)'
-          }}
-        >
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <CreditCard
-              size={14}
-              strokeWidth={1.9}
-              style={{
-                color: dueCreditCardReminders.some(
-                  (item) => item.hasOverdueStatement || item.cycle.daysUntilDue === 0
-                )
-                  ? 'var(--status-danger)'
-                  : 'var(--status-warn)'
-              }}
-            />
-            <span className="font-semibold">
-              {t('v1:r72.creditCard.dueBannerTitle', { count: dueCreditCardReminders.length })}
-            </span>
-            {dueCreditCardReminders.slice(0, 3).map((item) => (
-              <span
-                key={item.card.id}
-                data-testid={`overview-cc-due-pill-${item.card.id}`}
-                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-hairline)'
-                }}
-              >
-                <MaskedValue value={ledgerText(item.card.cardName)} />
-                <Badge
-                  tone={
-                    item.hasOverdueStatement || item.cycle.daysUntilDue === 0
-                      ? 'danger'
-                      : 'warn'
-                  }
-                >
-                  {item.hasOverdueStatement
-                    ? t('v1:r72.creditCard.dueOverdueBadge')
-                    : item.cycle.daysUntilDue === 0
-                      ? t('v1:r72.creditCard.dueTodayBadge')
-                      : t('v1:r72.creditCard.dueInDaysBadge', { days: item.cycle.daysUntilDue })}
-                </Badge>
-              </span>
-            ))}
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="overview-cc-due-jump-btn"
-              onClick={() => navigateToViewTab('plan', 'obligations')}
-              className="fv-btn !h-7 shrink-0 !px-2.5 !text-[11.5px]"
-            >
-              <span>{t('v1:r72.creditCard.overviewJumpObligationsBtn')}</span>
-              <ArrowRight size={12} strokeWidth={1.85} />
-            </button>
-            <button
-              type="button"
-              data-testid="overview-cc-due-dismiss-btn"
-              onClick={handleDismissOverviewCardBanner}
-              aria-label={t('v1:r72.creditCard.dismissBannerAria')}
-              title={t('v1:r72.creditCard.dismissBannerTooltip')}
-              className="fv-icon-btn !h-7 !w-7 shrink-0"
-            >
-              <X size={13} strokeWidth={2} />
-            </button>
-          </div>
         </section>
       ) : null}
 

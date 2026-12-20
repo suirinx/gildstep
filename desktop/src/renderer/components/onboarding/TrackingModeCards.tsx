@@ -46,7 +46,6 @@ export function recommendTrackingModeForAccountType(accountType: AccountType): A
   switch (accountType) {
     case 'bank':
     case 'cash_wallet':
-    case 'credit_card':
       return 'balance_only'
     case 'fund_platform':
       return 'holdings_snapshot'

@@ -30,7 +30,7 @@ export const ALL_RENDERER_NAMESPACES = [
   'csvImport',
   'entryDialogs',
   'checkin',
-  'cardDialogs',
+  'obligationDialogs',
   'shareCard',
   'shortTerm'
 ] as const

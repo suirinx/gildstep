@@ -42,7 +42,6 @@ fun localizedAccountType(type: AccountType, isZh: Boolean): String = when (type)
     AccountType.FUND_PLATFORM -> if (isZh) "基金平台" else "Fund"
     AccountType.BANK -> if (isZh) "银行" else "Bank"
     AccountType.CRYPTO_EXCHANGE -> if (isZh) "加密账户" else "Crypto"
-    AccountType.CREDIT_CARD -> if (isZh) "信用卡" else "Credit Card"
     AccountType.CASH_WALLET -> if (isZh) "现金钱包" else "Cash"
     AccountType.OTHER -> if (isZh) "其他" else "Other"
 }
@@ -66,8 +65,6 @@ fun localizedEventType(eventType: String, isZh: Boolean): String = when (eventTy
     "FUND_SUBSCRIBE_PENDING" -> if (isZh) "基金申购待确认" else "Pending Subscription"
     "FUND_SUBSCRIBE_CONFIRM" -> if (isZh) "基金份额确认" else "Fund Confirmed"
     "REPAYMENT" -> if (isZh) "还款" else "Repayment"
-    "CREDIT_CARD_SPEND" -> if (isZh) "信用卡消费" else "Card Spend"
-    "CREDIT_CARD_REPAY" -> if (isZh) "信用卡还款" else "Card Repay"
     "CALIBRATION" -> if (isZh) "期初校准" else "Calibration"
     "ADJUSTMENT" -> if (isZh) "调整" else "Adjustment"
     else -> if (isZh) "其他记录" else "Other Entry"

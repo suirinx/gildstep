@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { auditUi } from './uiAudit'
 import { formatMoney, formatPrice, formatQuantity, resources, type AppLocale } from '../../src/shared/i18n'
 import {
-  ALERT_RULE_KINDS, CARD_STATEMENT_STATUSES, IMPORT_PRESET_IDS, INCOME_CALENDAR_STATUSES,
+  ALERT_RULE_KINDS, IMPORT_PRESET_IDS, INCOME_CALENDAR_STATUSES,
   LEDGER_EVENT_TYPES, OBLIGATION_INSTANCE_STATUSES, OCR_ENGINE_MODES, RECURRING_OBLIGATION_KINDS
 } from '../../src/shared/types/domain'
 import type { FolioApi } from '../../src/shared/types/ipc'
@@ -24,7 +24,7 @@ import { IncomeCalendarPanel } from '../../src/renderer/components/income/Income
 import { CsvImportModal } from '../../src/renderer/components/modals/CsvImportModal'
 import { TransactionModal } from '../../src/renderer/components/modals/TransactionModal'
 import { QuickCheckinModal } from '../../src/renderer/components/modals/QuickCheckinModal'
-import { CreditCardModal } from '../../src/renderer/components/modals/CreditCardModal'
+import { RecurringObligationModal } from '../../src/renderer/components/modals/RecurringObligationModal'
 import { CalibrationModal } from '../../src/renderer/components/modals/CalibrationModal'
 import { RepaymentModal } from '../../src/renderer/components/modals/RepaymentModal'
 import { AssetReviewDrawer } from '../../src/renderer/components/modals/AssetReviewDrawer'
@@ -58,7 +58,6 @@ describe('Full renderer and offline catalog', () => {
     for (const catalog of Object.values(resources)) {
       for (const kind of ALERT_RULE_KINDS) expect(catalog.alertRules.kind[kind]).toBeTruthy()
       for (const kind of RECURRING_OBLIGATION_KINDS) expect(catalog.obligations.kind[kind]).toBeTruthy()
-      for (const status of CARD_STATEMENT_STATUSES) expect(catalog.obligations.statementStatus[status]).toBeTruthy()
       for (const status of OBLIGATION_INSTANCE_STATUSES) expect(catalog.obligations.instanceStatus[status]).toBeTruthy()
       for (const status of INCOME_CALENDAR_STATUSES) expect(catalog.income.status[status]).toBeTruthy()
       for (const mode of OCR_ENGINE_MODES) expect(catalog.csvImport.ocr.mode[mode]).toBeTruthy()
@@ -75,7 +74,7 @@ describe('Full renderer and offline catalog', () => {
       expect(html, expected).not.toMatch(/\{\{[^}]*\}\}/)
       if (locale === 'en') expect(html, expected).not.toMatch(han)
     }
-    check(createElement(ObligationsView, props), c.obligations.statement.empty)
+    check(createElement(ObligationsView, props), c.obligations.recurring.empty)
     check(createElement(RebalanceView, props), c.rebalance.empty.title)
     check(createElement(AlertsView, props), c.alertRules.rules.empty)
     check(createElement(JournalView, { ...props, initialSubView: 'journals' }), c.journal.empty.title)
@@ -83,9 +82,9 @@ describe('Full renderer and offline catalog', () => {
     check(createElement(CsvImportModal, { open: true }), c.csvImport.title)
     check(createElement(TransactionModal, { open: true }), c.entryDialogs.trade.title)
     check(createElement(QuickCheckinModal, { open: true }), c.checkin.title)
-    check(createElement(CreditCardModal, { open: true }), c.cardDialogs.card.title)
-    check(createElement(CalibrationModal, { open: true }), c.cardDialogs.calibration.title)
-    check(createElement(RepaymentModal, { open: true }), c.cardDialogs.payment.title)
+    check(createElement(RecurringObligationModal, { open: true }), c.obligationDialogs.recurring.title)
+    check(createElement(CalibrationModal, { open: true }), c.obligationDialogs.calibration.title)
+    check(createElement(RepaymentModal, { open: true }), c.obligationDialogs.payment.title)
     initial.assetReviewAssetId = 'sample'
     check(createElement(AssetReviewDrawer), c.entryDialogs.review.title)
     check(createElement(ShareCardModal, { open: true }), c.backend.shareTitle)

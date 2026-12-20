@@ -181,10 +181,10 @@
   },
   "plan": {
     "title": "财富计划",
-    "subtitle": "管理长期目标、定期定投、信用卡与待付账单，随时进入高级再平衡。",
+    "subtitle": "管理长期目标、定期定投、周期账单与预留，随时进入高级再平衡。",
     "openRebalance": "高级：资产再平衡",
     "tabGoals": "目标、定投与额度",
-    "tabObligations": "信用卡与待付账单",
+    "tabObligations": "周期账单与预留",
     "tabDcaBacktest": "定投历史回测",
     "tabQdiiQuota": "QDII 申购额度"
   },
@@ -320,7 +320,6 @@
       "fund_platform": "基金平台",
       "crypto_exchange": "加密交易账户",
       "cash_wallet": "现金钱包",
-      "credit_card": "信用卡",
       "other": "其他账户"
     },
     "skipForNow": "稍后再添加",
@@ -1102,7 +1101,7 @@
       "itemShareCardDesc": "生成隐藏真实金额的脱敏战绩卡片",
       "itemGoals": "财富目标与定投计划",
       "itemGoalsDesc": "设置阶段目标并追踪定投执行进度",
-      "itemObligations": "账单、信用卡与负债",
+      "itemObligations": "周期账单与现金预留",
       "itemObligationsDesc": "追踪应还账单与真实可投现金",
       "itemBackup": "本地加密备份与还原",
       "itemBackupDesc": "导出 .gsbackup 加密归档或随时演练恢复",
@@ -1110,7 +1109,7 @@
       "itemSyncDesc": "桌面与移动设备端到端加密同步设置",
       "itemAboutBrand": "星阶 · 本地优先多市场资产工作台",
       "itemAboutDesc": "零演示账本、零云端强制托管、真实口径核算与隐私脱敏保护。",
-      "itemAboutVersion": "桌面端版本 v1.0.0"
+      "itemAboutVersion": "桌面端版本 v1.3.0"
     },
     "overviewR5": {
       "valuationHeroTitle": "今日参考估值",
@@ -1897,7 +1896,7 @@
       "clearingBtn": "正在备份并清空…",
       "dangerZoneDesc": "重置全部测试或旧账本流水，支持保留账户结构；操作前自动创建本机恢复备份。",
       "dangerZoneTitle": "危险操作区 · 清空账本数据",
-      "keepAccountsHint": "勾选后仅清空持仓、流水与净值快照，保留券商/银行/信用卡账户配置。",
+      "keepAccountsHint": "勾选后仅清空持仓、流水与净值快照，保留券商/银行等账户配置。",
       "keepAccountsLabel": "保留现有账户列表（推荐）",
       "statAccounts": "账户数",
       "statAssets": "资产数",
@@ -1937,37 +1936,9 @@
       "destructiveTwoStepDesc": "为防止误删，删除操作需要两步确认。",
       "cancelBtn": "取消"
     },
-    "creditCard": {
-      "tabCharge": "信用卡消费",
-      "tabRepayment": "信用卡还款",
-      "selectCardLabel": "选择信用卡",
-      "fromCashAccountLabel": "扣款现金账户",
-      "amountLabel": "金额",
-      "dateLabel": "日期",
-      "noteLabel": "备注",
-      "submitChargeBtn": "记录信用卡消费",
-      "submitRepaymentBtn": "记录信用卡还款",
-      "noCreditCardsHint": "尚未创建信用卡账户，请先在「计划与账单 → 信用卡」或账户管理中添加信用卡。",
-      "recordedSuccess": "信用卡账目已记账并同步更新账单",
+    "nlBookkeeping": {
       "agentFallbackBtn": "智能助手长句解析",
-      "agentParsing": "AI 解析中…",
-      "bridgeUnavailable": "当前环境不支持信用卡记账通道。",
-      "cardAccountLabel": "信用卡账户",
-      "chargeSaved": "已记录信用卡消费并更新本期账单",
-      "fromCashLabel": "扣款资金账户（可选）",
-      "invalidAmountErr": "请输入大于 0 的有效金额。",
-      "kindAria": "信用卡记录类型",
-      "kindCharge": "信用卡消费",
-      "kindChargeDesc": "增加负债并计入对应信用卡账单",
-      "kindRepayment": "信用卡还款",
-      "kindRepaymentDesc": "扣减资金账户并冲减信用卡欠款",
-      "noAccountErr": "请先创建一个信用卡或负债账户。",
-      "noLinkedCashOption": "不关联本机现金账户（仅冲减欠款）",
-      "notePlaceholder": "例如：超市消费 / 招行自动还款",
-      "repaymentSaved": "已记录信用卡还款并更新欠款余额",
-      "statementAutoOption": "自动归属当期账单",
-      "statementLabel": "关联账单期次（可选）",
-      "tabLabel": "信用卡记账"
+      "agentParsing": "AI 解析中…"
     },
     "rebalance": {
       "addUnheldBtn": "添加目标标的（含未持有）",
@@ -1995,7 +1966,7 @@
       "replayOnboardingBtn": "重新查看新手引导",
       "noMatch": "未找到匹配的说明书章节，请尝试其他关键词",
       "ch1Title": "1. 快速上手与账本记账",
-      "ch1Body": "星阶坚持 100% 本地优先，冷启动零外网请求。您可以在「总览」或顶部「+ 记一笔」中录入买卖、分红、现金存取及信用卡消费/还款；也支持券商 CSV 对账单与离线截图 OCR 批量建仓。在「持仓」中点击任意标的右侧菜单即可直接编辑份额/均价或两步确认删除。",
+      "ch1Body": "星阶坚持 100% 本地优先，冷启动零外网请求。您可以在「总览」或顶部「+ 记一笔」中录入买卖、分红与现金存取；也支持券商 CSV 对账单与离线截图 OCR 批量建仓。在「持仓」中点击任意标的右侧菜单即可直接编辑份额/均价或两步确认删除。",
       "ch2Title": "2. 市场雷达与多源行情切换",
       "ch2Body": "「市场」页汇总全球核心指数、8 维度美股市场情绪驾驶舱、Top 30 涨跌幅/市值热力图、48 小时实时财经快讯、美股 Top 50 财报日历以及 13F / Form 4 / 美国国会 PTR 官方公开披露。如遇网络波动，可在「设置 → 数据源切换与连通性测速」手动切换自动容灾、腾讯、Yahoo 或东方财富并一键测速。",
       "ch3Title": "3. 360 日专业 K 线与技术指标",
@@ -2007,7 +1978,7 @@
       "ch6Title": "6. 隐私保护、多端同步与可选 Agent 增强",
       "ch6Body": "点击顶部眼睛图标即可全局遮蔽全部金额与输入框。多端同步采用零知识端到端加密，支持 Tailscale 局域直连（6 位安全确认码）与自带密钥 Google Drive。本地智能助手完全可选且按功能细粒度开关，默认严格遵守公网文本隔离与脱敏占比红线，绝不自动替您提交交易或修改账本。",
       "ch1Summary": "新建本机账本、选择基准货币与记账模式，零示例污染。",
-      "ch2Summary": "日常记一笔、批量 OCR 导入、编辑/清仓持仓与信用卡消费还款。",
+      "ch2Summary": "日常记一笔、批量 OCR 导入、编辑/清仓持仓与现金余额校准。",
       "ch3Summary": "多币种真汇率换算、QDII 穿透估值隔离、历史持仓回看时光机。",
       "ch4Summary": "8 维情绪仪表盘、3 模式 Top30 热力图、48h 快讯、Top50 财报与实时披露。",
       "ch5Summary": "Tailscale / Google Drive 加密同步、自动本地快照与只读损坏恢复。",
@@ -2119,37 +2090,6 @@
         "morningBriefSynthesisTitle": "每日盘前组合简报润色",
         "morningBriefSynthesisDesc": "汇总持仓变动与日程生成可读简报。"
       }
-    }
-  },
-  "r72": {
-    "creditCard": {
-      "notesLabel": "手打备注（可选）",
-      "notesPlaceholder": "如：主刷海外消费、免年费需年刷 6 次、绑定储蓄卡自动扣款…",
-      "dueOverdueBadge": "已逾期",
-      "duePaidBadge": "本期已还",
-      "dueTodayBadge": "今日还款日！",
-      "dueInDaysBadge": "距还款日 {{days}} 天",
-      "dueBannerTitle": "{{count}} 张信用卡临近或已到还款日",
-      "dueBannerRepayBtn": "去记还款",
-      "dueBannerViewCardsBtn": "查看卡片",
-      "nextDueLabel": "下个还款日 {{date}}",
-      "usedLabel": "已用额度",
-      "availableLabel": "可用额度",
-      "recordActivityBtn": "记消费 / 还款",
-      "overviewJumpObligationsBtn": "查看账单",
-      "missingProfileHint": "该账户尚未配置账单日、还款日、信用额度与到期提醒。",
-      "configureCardProfileBtn": "配置卡片信息",
-      "memoLabel": "手打备注（可选）",
-      "accountProfileHint": "信用卡账户支持配置账单日、还款日、信用额度、到期提醒与手打备注。",
-      "dismissBannerAria": "关闭信用卡还款提醒横幅",
-      "dismissBannerTooltip": "本账期不再提醒",
-      "settingsSectionTitle": "信用卡功能与到期提醒",
-      "settingsFeatureLabel": "启用信用卡功能",
-      "settingsFeatureDesc": "关闭后隐藏信用卡账单、卡片管理、记账入口与还款提醒；不会删除任何已有账本数据，重新开启立即恢复。",
-      "settingsRemindersLabel": "开启信用卡还款日提醒",
-      "settingsRemindersDesc": "关闭后保留全部信用卡管理与记账功能，但停止展示应用内到期横幅及系统到期通知。",
-      "settingsFeatureSaved": "信用卡功能显示偏好已保存",
-      "settingsRemindersSaved": "信用卡还款日提醒设置已保存"
     }
   },
   "r73": {

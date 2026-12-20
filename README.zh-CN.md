@@ -4,7 +4,7 @@
 
 # 星阶 · Gildstep
 
-把分散在不同账户里的投资、现金和账单放在一起看。
+把分散在不同账户里的投资、现金和周期计划放在一起看。
 
 [![版本](https://img.shields.io/github/v/release/suirinx/gildstep?style=flat-square&color=d6b872&label=%E7%89%88%E6%9C%AC)](https://github.com/suirinx/gildstep/releases/latest)
 [![Windows CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/ci.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/suirinx/gildstep/actions/workflows/ci.yml)
@@ -20,7 +20,9 @@
 
 ## 这个月多出来的钱，有多少是赚的？
 
-月初转进一笔钱，月底又收到分红。打开星阶，你能把存入的本金、投资收益和汇率变化分开看。信用卡快到还款日时，还可以看看留足账单之后，手上有多少钱可以安排。
+月初转进一笔钱，月底又收到分红。打开星阶，你能把存入的本金、投资收益和汇率变化分开看。每月固定支出快到期时，还可以看看留足预留之后，手上有多少钱可以安排。
+
+> 如需专门管理多张信用卡账单与还款日提醒，原信用卡功能已独立拆分为姊妹应用 **卡阶 · CardStep**，让星阶更专注于投资组合、现金预留与个人净资产。
 
 ### 从一笔持仓开始
 

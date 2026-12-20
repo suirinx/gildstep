@@ -248,7 +248,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc = portfolio.upsertAccount({
       name: '招行信用卡账户',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -353,14 +353,15 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     expect(remBefore[0].remainingMinor).toBe(70000)
     expect(portfolio.listCashBalances()[0].totalMinor).toBe(970000)
 
-    // Net worth overview: cash 9,700 - card debt 700 = 9,000; investment view: cash 9,700 (card debt excluded!)
+    // v1.3.0+: Live net_worth & investment overviews ignore legacy credit card debt (always 0),
+    // while underlying cash ledger (¥9,700) & backup/restore still reconcile identically.
     const nwOverview = portfolio.getOverview({
       scope: 'net_worth',
       groupScopeKey: ALL_GROUP_SCOPE_KEY,
       asOfDate: '2026-01-15'
     })
-    expect(nwOverview.creditCardDebtBaseMinor).toBe(70000)
-    expect(nwOverview.netWorthBaseMinor).toBe(900000)
+    expect(nwOverview.creditCardDebtBaseMinor).toBe(0)
+    expect(nwOverview.netWorthBaseMinor).toBe(970000)
 
     const invOverview = portfolio.getOverview({
       scope: 'investment',
@@ -411,7 +412,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
         groupScopeKey: ALL_GROUP_SCOPE_KEY,
         asOfDate: '2026-01-15'
       }).netWorthBaseMinor
-    ).toBe(900000)
+    ).toBe(970000)
   })
 
   it('Vertical Spine #3: Rollover statement anti-double-count (600 + 500 = 1,100 -> pay 700 FIFO => unpaid 400) & shared-account cumulative shortfall (1,600 - 600 frozen vs 700 + 600 => shortfall 300) & frozen recurring instances', () => {
@@ -430,7 +431,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc1 = portfolio.upsertAccount({
       name: '卡A账户',
       institution: 'ICBC',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -439,7 +440,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc2 = portfolio.upsertAccount({
       name: '卡B账户',
       institution: 'CCB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -531,58 +532,29 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
       frozenBalanceMinor: toMinorUnits(600, 'CNY')
     })
 
-    const card2 = obligations.upsertCard({
-      accountId: cardAcc2.id,
-      cardName: '建行龙卡',
-      issuer: 'CCB',
-      last4: '2222',
-      creditLimitMinor: toMinorUnits(20000, 'CNY'),
+    const ob2 = obligations.upsertRecurringObligation({
+      name: '固定扣款项A',
+      kind: 'other_mandatory',
+      linkedCashAccountId: bank2.id,
+      amountMinor: toMinorUnits(700, 'CNY'),
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: bank2.id,
+      dayOfMonth: 25,
       repayMode: 'auto_debit',
       remindDays: [3, 1, 0],
       remindTimeHhmm: '09:00'
     })
-    const card3 = obligations.upsertCard({
-      accountId: cardAcc2.id,
-      cardName: '建行副卡',
-      issuer: 'CCB',
-      last4: '3333',
-      creditLimitMinor: toMinorUnits(20000, 'CNY'),
+    const ob3 = obligations.upsertRecurringObligation({
+      name: '固定扣款项B',
+      kind: 'other_mandatory',
+      linkedCashAccountId: bank2.id,
+      amountMinor: toMinorUnits(600, 'CNY'),
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: bank2.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1, 0],
       remindTimeHhmm: '09:00'
     })
-    obligations.upsertStatement({
-      cardId: card2.id,
-      cycleKey: '2026-01',
-      statementDate: '2026-01-05',
-      dueDate: '2026-01-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: bank2.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(700, 'CNY')
-    })
-    obligations.upsertStatement({
-      cardId: card3.id,
-      cycleKey: '2026-01',
-      statementDate: '2026-01-05',
-      dueDate: '2026-01-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: bank2.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(600, 'CNY')
-    })
+    obligations.ensureMonthlyInstances('2026-01-15', 0)
 
     const metrics = obligations.getCashMetrics('2026-01-15', 30)
     const bank2Shortfall = metrics.accountShortfalls.find((s) => s.accountId === bank2.id)
@@ -616,8 +588,16 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
       remindTimeHhmm: '09:00'
     })
 
-    // Freeze Dec 2025 instances
+    // Freeze Dec 2025 instances (skip Dec instances of ob2/ob3 so Part B stays Jan-only)
     obligations.ensureMonthlyInstances('2025-12-10', 0)
+    for (const obId of [ob2.id, ob3.id]) {
+      const decInst = obligations
+        .listObligationInstances({ obligationId: obId })
+        .find((i) => i.cycleKey === '2025-12')
+      if (decInst) {
+        obligations.updateObligationInstance({ instanceId: decInst.id, status: 'skipped' })
+      }
+    }
     // Update template to 1,200 starting Jan 2026
     obligations.upsertRecurringObligation({
       id: rent.id,
@@ -639,8 +619,9 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     expect(obligations.listObligationInstances({ obligationId: dca.id }).length).toBeGreaterThanOrEqual(1)
 
     const metricsWithObl = obligations.getCashMetrics('2026-01-15', 30)
-    // bank2 has 700 + 600 (cards) + 1,000 (Dec overdue rent) + 1,200 (Jan rent) = 3,500 (DCA 500 excluded!)
+    // bank2 has 700 + 600 (Jan mandatory obligations) + 1,000 (Dec overdue rent) + 1,200 (Jan rent) = 3,500 (DCA 500 excluded!)
     expect(metricsWithObl.reservedByAccountCurrency[`${bank2.id}:CNY`]).toBe(350000)
+    expect(cardAcc2.id).toBeTruthy()
   })
 
   it('Vertical Spine #4: Rebalance portfolio_cash vs external_cash boundary (8,000 sec + 2,000 cash with 1,000 bill reserve => deploy max 1,000, post total stays 10,000) + immutable baseCurrency + real_estate guard + WriteGate', () => {
@@ -667,7 +648,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc = portfolio.upsertAccount({
       name: '信用卡',
       institution: 'Bank',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -744,33 +725,20 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
       }
     ])
 
-    // Reserve 1,000 on acc for upcoming credit card statement
-    const card = obligations.upsertCard({
-      accountId: cardAcc.id,
-      cardName: '主力卡',
-      issuer: 'Bank',
-      last4: '9999',
-      creditLimitMinor: toMinorUnits(20000, 'CNY'),
+    // Reserve 1,000 on acc for upcoming mandatory recurring obligation
+    obligations.upsertRecurringObligation({
+      name: '月度预留刚性支出',
+      kind: 'other_mandatory',
+      linkedCashAccountId: acc.id,
+      amountMinor: toMinorUnits(1000, 'CNY'),
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: acc.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 0],
       remindTimeHhmm: '09:00'
     })
-    obligations.upsertStatement({
-      cardId: card.id,
-      cycleKey: '2026-01',
-      statementDate: '2026-01-05',
-      dueDate: '2026-01-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: acc.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(1000, 'CNY')
-    })
+    obligations.ensureMonthlyInstances('2026-01-15', 0)
+    expect(cardAcc.id).toBeTruthy()
 
     portfolio.saveRebalanceTarget({
       groupScopeKey: investGroup.id,
@@ -989,7 +957,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const usdCardAcc = portfolio.upsertAccount({
       name: '美元卡账户',
       institution: 'Visa',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'USD',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -1230,7 +1198,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cnyCardAcc = portfolio.upsertAccount({
       name: '人民币信用卡账户',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -1986,7 +1954,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc = portfolio.upsertAccount({
       name: '多币种卡户',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -2009,33 +1977,40 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
       '2026-01-01'
     )
 
-    // Invariant: Unpaid EUR credit card statement with missing EUR/CNY FX propagates to overview, snapshot, and cashMetrics
-    const eurCard = obligations.upsertCard({
-      accountId: cardAcc.id,
-      cardName: '欧元卡',
-      issuer: 'BOC',
-      last4: '3333',
-      creditLimitMinor: toMinorUnits(10000, 'EUR'),
+    // Invariant: Missing EUR/CNY FX on EUR non-card liability + EUR recurring obligation propagates to overview, snapshot, and cashMetrics
+    const eurLoan = portfolio.upsertAsset({
+      symbol: 'EUR-LOAN-01',
+      market: 'NON_STANDARD',
+      assetClass: 'liability',
+      name: '欧元分期负债',
       currency: 'EUR',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: cnyBank.id,
+      priceUnit: 'fiat',
+      quoteMode: 'manual',
+      trackingMode: 'calibration',
+      includeInInvestment: false,
+      accountId: cardAcc.id,
+      groupId: investGroup.id
+    })
+    portfolio.recordCalibration({
+      assetId: eurLoan.id,
+      entryKind: 'CONTRIBUTION',
+      observedDate: '2026-01-05',
+      observedBalanceMinor: toMinorUnits(200, 'EUR'),
+      principalCostMinor: toMinorUnits(200, 'EUR'),
+      txFxRateMicros: toFxMicros(7.8)
+    })
+    obligations.upsertRecurringObligation({
+      name: '欧元月度刚性支出',
+      kind: 'other_mandatory',
+      linkedCashAccountId: cnyBank.id,
+      amountMinor: toMinorUnits(200, 'EUR'),
+      currency: 'EUR',
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 0],
       remindTimeHhmm: '09:00'
     })
-    obligations.upsertStatement({
-      cardId: eurCard.id,
-      cycleKey: '2026-01',
-      statementDate: '2026-01-05',
-      dueDate: '2026-01-25',
-      currency: 'EUR',
-      linkedCashAccountIdSnapshot: cnyBank.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(200, 'EUR')
-    })
+    obligations.ensureMonthlyInstances('2026-01-15', 0)
 
     const overviewMissingEur = portfolio.getOverview({
       scope: 'net_worth',
@@ -2266,7 +2241,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc = portfolio.upsertAccount({
       name: '信用卡户',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -2663,7 +2638,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc = portfolio.upsertAccount({
       name: '卡账户',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -2819,7 +2794,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc15 = env15.portfolio.upsertAccount({
       name: '个人信用卡户',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -2876,15 +2851,15 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     )
     expect(dirty15Total?.cnt).toBe(6)
 
-    // Re-snapshot today (2026-01-15) -> rebuilds Jan 10 & Jan 12 to ¥50 matching getOverview & 0% TWR (no fake -50% drop!)
+    // Re-snapshot today (2026-01-15) -> v1.3.0+ ignores legacy card statements so Jan 10/12/15 stay ¥100 with 0% TWR!
     env15.portfolio.recordDailySnapshot('2026-01-15')
     const nwTwr15 = env15.portfolio.getTwrSeries({
       scope: 'net_worth',
       groupScopeKey: ALL_GROUP_SCOPE_KEY
     })
-    expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-10')!.netWorthBaseMinor).toBe(5000)
-    expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-12')!.netWorthBaseMinor).toBe(5000)
-    expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-15')!.netWorthBaseMinor).toBe(5000)
+    expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-10')!.netWorthBaseMinor).toBe(10000)
+    expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-12')!.netWorthBaseMinor).toBe(10000)
+    expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-15')!.netWorthBaseMinor).toBe(10000)
     expect(nwTwr15.points.find((p) => p.snapshotDate === '2026-01-15')!.dailyReturn).toBeCloseTo(0, 10)
     expect(
       env15.portfolio.getOverview({
@@ -2892,7 +2867,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
         groupScopeKey: ALL_GROUP_SCOPE_KEY,
         asOfDate: '2026-01-10'
       }).netWorthBaseMinor
-    ).toBe(5000)
+    ).toBe(10000)
     expect(accB.id).toBeTruthy()
     expect(cardAcc.id).toBeTruthy()
   })
@@ -3021,7 +2996,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
     const cardAcc = portfolio.upsertAccount({
       name: '卡户',
       institution: 'ICBC',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -3119,6 +3094,34 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
       asOfDate: '2026-01-15'
     })
     expect(remJan15[0].remainingMinor).toBe(10000)
+    // Verify recurring obligation historical asOfDate cutoff in getCashMetrics while legacy card debt is excluded from overview
+    const cutoffOb = obligations.upsertRecurringObligation({
+      name: '历史截止测试固定支出',
+      kind: 'other_mandatory',
+      linkedCashAccountId: cnyBank.id,
+      amountMinor: toMinorUnits(100, 'CNY'),
+      currency: 'CNY',
+      dayOfMonth: 25,
+      repayMode: 'manual',
+      remindDays: [3, 0],
+      remindTimeHhmm: '09:00'
+    })
+    obligations.ensureMonthlyInstances('2026-01-15', 0)
+    const cutoffInst = obligations
+      .listObligationInstances({ obligationId: cutoffOb.id })
+      .find((i) => i.cycleKey === '2026-01')!
+    obligations.recordRepayment({
+      targetKind: 'obligation_instance',
+      obligationInstanceId: cutoffInst.id,
+      cashAccountId: cnyBank.id,
+      billCurrency: 'CNY',
+      billOffsetMinor: 10000,
+      cashCurrency: 'CNY',
+      cashDeductedMinor: 10000,
+      fxRateMicros: 1_000_000,
+      paidDate: '2026-01-20',
+      idempotencyKey: 'r2-22-ob-jan20-pay'
+    })
     const metricsJan15 = obligations.getCashMetrics('2026-01-15', 30)
     expect(metricsJan15.reservedByAccountCurrency[`${cnyBank.id}:CNY`]).toBe(10000)
     const nwJan15 = portfolio.getOverview({
@@ -3126,7 +3129,7 @@ describe('SQLite Domain Repositories — Vertical Spine Integration Tests (Task 
       groupScopeKey: ALL_GROUP_SCOPE_KEY,
       asOfDate: '2026-01-15'
     })
-    expect(nwJan15.creditCardDebtBaseMinor).toBe(10000)
+    expect(nwJan15.creditCardDebtBaseMinor).toBe(0)
 
     // Write-tx cap STILL rejects backdating a 2nd payment on 2026-01-15 because Jan 20 already settled it!
     try {
@@ -3796,7 +3799,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     const cardAcc = portfolio.upsertAccount({
       name: '招行信用卡',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -3854,7 +3857,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     const draft0 = portfolio.getQuickCheckinDraft('2026-01-15')
     expect(draft0.cashItems.some((c) => c.accountId === bankAcc.id)).toBe(true)
     expect(draft0.calibrationItems.some((a) => a.assetId === depositAsset.id)).toBe(true)
-    expect(draft0.cardItems.some((c) => c.cardId === card.id)).toBe(true)
+    expect(draft0.cardItems).toEqual([]) // v1.3.0+: credit cards are completely removed from Quick Check-in
 
     const countRows = () => ({
       events: engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM ledger_events')!.c,
@@ -3865,10 +3868,10 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     })
     const countsBefore = countRows()
 
-    // 1A. Atomic rollback when LAST item fails validation (stale expectedPriorUnbilledMinor on card)
+    // 1A. Submitting non-empty credit card updates in v1.3.0 MUST fail VALIDATION_ERROR & roll back cash update too!
     expect(() =>
       portfolio.commitQuickCheckinBatch({
-        idempotencyKey: 'checkin-fail-stale-card',
+        idempotencyKey: 'checkin-fail-removed-card',
         asOfDate: '2026-01-15',
         expectedGeneration: draft0.baseGeneration,
         takeSnapshotAfter: false,
@@ -3890,7 +3893,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
             cycleKey: '2026-01',
             unbilledAmountMinor: 30000,
             unbilledIncludesPrepayment: false,
-            expectedPriorUnbilledMinor: 99999, // STALE -> must fail & roll back cash update too!
+            expectedPriorUnbilledMinor: 0,
             unchanged: false
           }
         ]
@@ -3932,8 +3935,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     ).toThrowError(DbEngineError)
     expect(countRows()).toEqual(countsBefore)
 
-    // 2. Deposit maturity (principal -100_000 + matured interest +2_650 -> linked bank cash +102_650) +
-    //    Frozen cash single-deduction check + Card unbilled 30_000 + Snapshot
+    // 2. Deposit maturity (principal -100_000 + matured interest +2_650 -> linked bank cash +102_650) + Snapshot
     //    First verify deposit principal vs interest separation cleanly (keeping cash unchanged in this batch so we can assert bank delta = +102_650!)
     const maturityBatch = portfolio.commitQuickCheckinBatch({
       idempotencyKey: 'checkin-2026-01-maturity',
@@ -3953,20 +3955,11 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
           note: '定存到期本息回款'
         }
       ],
-      cardUpdates: [
-        {
-          cardId: card.id,
-          cycleKey: '2026-01',
-          unbilledAmountMinor: 30000, // ¥300.00 unbilled on open cycle
-          unbilledIncludesPrepayment: false,
-          expectedPriorUnbilledMinor: 0,
-          unchanged: false
-        }
-      ]
+      cardUpdates: []
     })
     expect(maturityBatch.idempotentReplay).toBe(false)
     expect(maturityBatch.calibrationUpdatedCount).toBe(1)
-    expect(maturityBatch.cardUpdatedCount).toBe(1)
+    expect(maturityBatch.cardUpdatedCount).toBe(0)
     expect(maturityBatch.snapshotTaken).toBe(true)
 
     // Bank cash received exact principal (100_000) + matured interest (2_650) = 202_650!
@@ -4018,17 +4011,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     expect(bankAfterFrozen.frozenMinor).toBe(20000)
     expect(bankAfterFrozen.availableMinor).toBe(80000)
 
-    // 5. Credit card unbilled -> formal statement NON-DOUBLE-DROP!
-    // Right now: bank cash = 100_000, card open-cycle unbilled = 30_000 -> personal netWorth = 70_000!
-    const overviewWithUnbilled = portfolio.getOverview({
-      scope: 'net_worth',
-      groupScopeKey: ALL_GROUP_SCOPE_KEY,
-      asOfDate: '2026-01-15'
-    })
-    expect(overviewWithUnbilled.creditCardDebtBaseMinor).toBe(30000)
-    expect(overviewWithUnbilled.netWorthBaseMinor).toBe(70000)
-
-    // Now statement date arrives and formal billed statement of 30_000 is recorded for cycle 2026-01!
+    // 5. Legacy credit card statements remain isolated from live net worth (always 0 creditCardDebtBaseMinor!)
     const formalStmt = obligations.upsertStatement({
       cardId: card.id,
       cycleKey: '2026-01',
@@ -4040,15 +4023,15 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
       newChargesMinor: 30000
     })
     expect(formalStmt.status).toBe('billed')
-    expect(formalStmt.unbilledAmountMinor).toBe(0) // Reset automatically to prevent double-drop!
+    expect(formalStmt.unbilledAmountMinor).toBe(0)
 
     const overviewAfterStatement = portfolio.getOverview({
       scope: 'net_worth',
       groupScopeKey: ALL_GROUP_SCOPE_KEY,
       asOfDate: '2026-01-16'
     })
-    expect(overviewAfterStatement.creditCardDebtBaseMinor).toBe(30000)
-    expect(overviewAfterStatement.netWorthBaseMinor).toBe(70000) // IDENTICAL — zero double-drop!
+    expect(overviewAfterStatement.creditCardDebtBaseMinor).toBe(0)
+    expect(overviewAfterStatement.netWorthBaseMinor).toBe(100000)
   })
 
   it('v0.3 Analytics Repository: benchmarks CRUD/blends, Buy-and-Hold shadow across sold-out securities, Carino contributions reconciliation, Sankey conservation & X-Ray, and Asset Review Drawer', () => {
@@ -4500,13 +4483,44 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
       expect(contrib.reconciliationDeltaBps).toBe(0)
       expect(contrib.sumContributionBps).toBe(contrib.totalTwrBps)
 
+      // Legacy credit cards in fixture are excluded from Sankey liabilities; add a non-card mortgage liability to verify non-card liability rollup
+      const sxLegacyOnly = demoPortfolio.getSankeyAndXray({
+        scope: 'net_worth',
+        groupScopeKey: ALL_GROUP_SCOPE_KEY,
+        asOfDate: '2026-12-11'
+      })
+      expect(sxLegacyOnly.sankey.totalLiabilitiesBaseMinor).toBe(0)
+      const nwGroup =
+        demoPortfolio.listGroups().find((g) => g.scope === 'net_worth_only') ??
+        demoPortfolio.listGroups()[0]
+      const mortgageAsset = demoPortfolio.upsertAsset({
+        symbol: 'MORTGAGE-01',
+        market: 'NON_STANDARD',
+        assetClass: 'liability',
+        name: 'Primary Mortgage',
+        currency: 'CNY',
+        priceUnit: 'fiat',
+        quoteMode: 'manual',
+        trackingMode: 'calibration',
+        includeInInvestment: false,
+        accountId: seeded.bankAccountId,
+        groupId: nwGroup.id
+      })
+      demoPortfolio.recordCalibration({
+        assetId: mortgageAsset.id,
+        entryKind: 'CONTRIBUTION',
+        observedDate: '2026-12-01',
+        observedBalanceMinor: toMinorUnits(500_000, 'CNY'),
+        principalCostMinor: toMinorUnits(500_000, 'CNY')
+      })
+
       const sx = demoPortfolio.getSankeyAndXray({
         scope: 'net_worth',
         groupScopeKey: ALL_GROUP_SCOPE_KEY,
         asOfDate: '2026-12-11'
       })
       expect(sx.sankey.totalAssetsBaseMinor).toBeGreaterThan(0)
-      expect(sx.sankey.totalLiabilitiesBaseMinor).toBeGreaterThan(0)
+      expect(sx.sankey.totalLiabilitiesBaseMinor).toBe(toMinorUnits(500_000, 'CNY'))
       expect(sx.xrayChecks).toHaveLength(6)
 
       const drawer = demoPortfolio.getAssetReviewDrawer({ assetId: seeded.hs300AssetId })
@@ -4646,7 +4660,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     const cardAcc = portfolio.upsertAccount({
       name: '招行信用卡',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -4814,32 +4828,19 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
       dimensionId: customDim.id,
       assignments: [{ nodeId: lowNode.id, weightBps: 10000 }]
     })
-    const card = obligations.upsertCard({
-      accountId: cardAcc.id,
-      cardName: '招行白金卡',
-      issuer: 'CMB',
-      last4: '1234',
-      creditLimitMinor: 5_000_000,
+    obligations.upsertRecurringObligation({
+      name: '月度固定支出预留',
+      kind: 'other_mandatory',
+      linkedCashAccountId: bankAcc.id,
+      amountMinor: 800_000, // ¥8,000 mandatory reserve!
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: bankAcc.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1, 0],
       remindTimeHhmm: '09:00'
     })
-    obligations.upsertStatement({
-      cardId: card.id,
-      cycleKey: '2026-01',
-      statementDate: '2026-01-05',
-      dueDate: '2026-01-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: bankAcc.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: 800_000 // ¥8,000 bill reserved!
-    })
+    obligations.ensureMonthlyInstances('2026-01-15', 0)
+    expect(cardAcc.id).toBeTruthy()
 
     const reb = portfolio.simulateTaxonomyRebalance({
       dimensionId: customDim.id,

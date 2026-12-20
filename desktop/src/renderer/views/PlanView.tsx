@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Activity, ArrowRight, CreditCard, LineChart, Repeat, Scale, Target } from 'lucide-react'
+import { Activity, ArrowRight, CalendarClock, LineChart, Repeat, Scale, Target } from 'lucide-react'
 import { useAppStore } from '../stores/useAppStore'
 import type { ViewSlotProps } from '../App'
 import { GoalsAndLimitsPanel } from '../components/v19/GoalsAndLimitsPanel'
@@ -114,7 +114,7 @@ export function PlanView({
           onClick={() => setActiveTab('obligations')}
           className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
         >
-          <CreditCard size={13} strokeWidth={1.85} />
+          <CalendarClock size={13} strokeWidth={1.85} />
           <span>{t('plan.tabObligations')}</span>
         </button>
         <button

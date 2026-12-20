@@ -199,34 +199,20 @@ describe('v1.7.1 Public Pure-Synthetic Golden Financial Verification Suite (10 S
       includeInInvestment: true,
       groupId: invGroup.id
     })
-    const cardAcc = portfolio.upsertAccount({
-      name: 'Credit Card Account',
-      institution: 'Synthetic Bank',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: invGroup.id
-    })
-
-    const card = obligations.upsertCard({
-      accountId: cardAcc.id,
-      cardName: 'Synthetic Platinum',
-      issuer: 'Synthetic Bank',
-      last4: '1710',
-      creditLimitMinor: toMinorUnits(20_000, 'CNY'),
+    const mandatoryOb = obligations.upsertRecurringObligation({
+      name: 'Synthetic Property Fee',
+      kind: 'other_mandatory',
+      linkedCashAccountId: invCashAcc.id,
+      amountMinor: toMinorUnits(50, 'CNY'),
       currency: 'CNY',
-      statementDay: 1,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: invCashAcc.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1, 0],
-      remindTimeHhmm: '09:00'
+      remindTimeHhmm: '09:00',
+      active: true
     })
 
-    // Day 1 (2026-01-01): ¥1,000 opening cash + ¥50 card statement billed on 2026-01-01
+    // Day 1 (2026-01-01): ¥1,000 opening cash + ¥50 mandatory obligation scheduled for 2026-01-25
     portfolio.recordTrade({
       eventType: 'DEPOSIT',
       eventDate: '2026-01-01',
@@ -235,16 +221,10 @@ describe('v1.7.1 Public Pure-Synthetic Golden Financial Verification Suite (10 S
       grossAmountMinor: toMinorUnits(1_000, 'CNY'),
       currency: 'CNY'
     })
-    const stmt = obligations.upsertStatement({
-      cardId: card.id,
-      cycleKey: '2026-01',
-      statementDate: '2026-01-01',
-      dueDate: '2026-01-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: invCashAcc.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(50, 'CNY')
-    })
+    obligations.ensureMonthlyInstances('2026-01-01', 0)
+    const janInst = obligations
+      .listObligationInstances({ obligationId: mandatoryOb.id })
+      .find((i) => i.cycleKey === '2026-01')!
     portfolio.recordDailySnapshot('2026-01-01')
 
     // Day 15 (2026-01-15): Deposit +¥100 into investment cash account
@@ -259,12 +239,11 @@ describe('v1.7.1 Public Pure-Synthetic Golden Financial Verification Suite (10 S
     })
     portfolio.recordDailySnapshot('2026-01-15')
 
-    // Day 20 (2026-01-20): Credit card repayment -¥50 paid from investment cash account
+    // Day 20 (2026-01-20): Recurring obligation repayment -¥50 paid from investment cash account
     setDate('2026-01-20')
     obligations.recordRepayment({
-      targetKind: 'card_statement',
-      cardId: card.id,
-      statementId: stmt.id,
+      targetKind: 'obligation_instance',
+      obligationInstanceId: janInst.id,
       cashAccountId: invCashAcc.id,
       billCurrency: 'CNY',
       billOffsetMinor: toMinorUnits(50, 'CNY'),
@@ -301,17 +280,17 @@ describe('v1.7.1 Public Pure-Synthetic Golden Financial Verification Suite (10 S
     expect(invReport.valuationIncomplete).toBe(false)
     expect(invReport.reconcilesExactly).toBe(true)
 
-    // B) Full net_worth scope: REPAYMENT reduces cash & card debt equally -> internal transfer (0 external flow!)
-    // Start NW = ¥1,000 cash - ¥50 debt = ¥950; Deposit = +¥100; End NW = ¥1,050 cash - ¥0 debt = ¥1,050; Gain = 0!
+    // B) Full net_worth scope (v1.3.0+): recurring obligation repayment reduces cash without offsetting
+    // a balance-sheet liability -> external outflow (-¥50), net flow = +¥100 - ¥50 = +¥50, Gain = 0!
     const nwReport = portfolio.getAnnualAttribution({
       period: 2026,
       scope: 'net_worth',
       groupScopeKey: ALL_GROUP_SCOPE_KEY,
       asOfDate: '2026-01-31'
     })
-    expect(nwReport.startNetWorthMinor).toBe(95_000)
+    expect(nwReport.startNetWorthMinor).toBe(100_000)
     expect(nwReport.endNetWorthMinor).toBe(105_000)
-    expect(nwReport.netExternalFlowMinor).toBe(10_000)
+    expect(nwReport.netExternalFlowMinor).toBe(5_000)
     expect(nwReport.totalGainMinor).toBe(0)
     expect(nwReport.reconciliationResidualMinor).toBe(0)
     expect(nwReport.twrBps).toBe(0)

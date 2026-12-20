@@ -10,75 +10,7 @@ import type {
 } from '../../../shared/types/domain'
 import type { UpsertAlertRuleInput, UpsertJournalInput } from '../../../shared/types/ipc'
 import type { ReminderDedupeStore } from '../../services/scheduler'
-import { META_KEYS } from '../schema'
 import { DbEngineError, type SqliteEngine, type WriteGateLike } from '../engine'
-
-export interface CreditCardToggleSettings {
-  creditCardFeatureEnabled: boolean
-  creditCardRemindersEnabled: boolean
-}
-
-function readAppMetaBoolean(
-  engine: SqliteEngine | null | undefined,
-  key: string,
-  defaultValue: boolean
-): boolean {
-  if (!engine || !engine.isOpen()) return defaultValue
-  try {
-    const row = engine.get<{ value_json: string }>(
-      'SELECT value_json FROM app_meta WHERE key = ?',
-      key
-    )
-    if (!row?.value_json) return defaultValue
-    const parsed: unknown = JSON.parse(row.value_json)
-    return typeof parsed === 'boolean' ? parsed : defaultValue
-  } catch {
-    return defaultValue
-  }
-}
-
-export function readCreditCardToggleSettings(
-  engine: SqliteEngine | null | undefined
-): CreditCardToggleSettings {
-  return {
-    creditCardFeatureEnabled: readAppMetaBoolean(
-      engine,
-      META_KEYS.CREDIT_CARD_FEATURE_ENABLED,
-      true
-    ),
-    creditCardRemindersEnabled: readAppMetaBoolean(
-      engine,
-      META_KEYS.CREDIT_CARD_REMINDERS_ENABLED,
-      true
-    )
-  }
-}
-
-export function writeCreditCardToggleSettings(
-  engine: SqliteEngine | null | undefined,
-  patch: Partial<CreditCardToggleSettings>,
-  nowIso: string = new Date().toISOString()
-): CreditCardToggleSettings {
-  if (engine && engine.isOpen() && !engine.isFrozenReadOnly()) {
-    const upsert = (key: string, value: boolean): void => {
-      engine.run(
-        `INSERT INTO app_meta (key, value_json, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-        key,
-        JSON.stringify(value),
-        nowIso
-      )
-    }
-    if (patch.creditCardFeatureEnabled !== undefined) {
-      upsert(META_KEYS.CREDIT_CARD_FEATURE_ENABLED, patch.creditCardFeatureEnabled)
-    }
-    if (patch.creditCardRemindersEnabled !== undefined) {
-      upsert(META_KEYS.CREDIT_CARD_REMINDERS_ENABLED, patch.creditCardRemindersEnabled)
-    }
-  }
-  return readCreditCardToggleSettings(engine)
-}
 
 export interface RepositoryWriteGate extends WriteGateLike {
   acquireWriteLease?: () => () => void
@@ -665,17 +597,5 @@ export class SettingsAlertsRepository implements ReminderDedupeStore {
     dispatchedAtIso: string
   ): void {
     this.markReminderDispatched(targetKey, triggerKey, channel, dispatchedAtIso)
-  }
-
-  public getCreditCardToggleSettings(): CreditCardToggleSettings {
-    return readCreditCardToggleSettings(this.engine)
-  }
-
-  public setCreditCardToggleSettings(
-    patch: Partial<CreditCardToggleSettings>
-  ): CreditCardToggleSettings {
-    return runAtomicWrite(this.engine, this.writeGate, () =>
-      writeCreditCardToggleSettings(this.engine, patch, this.nowProvider().toISOString())
-    )
   }
 }

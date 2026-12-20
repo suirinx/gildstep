@@ -109,13 +109,13 @@ export function Sidebar() {
   const colorConvention = useAppStore((s) => s.colorConvention)
   const toggleColorConvention = useAppStore((s) => s.toggleColorConvention)
   const alertEvents = useAppStore((s) => s.alertEvents)
-  const statements = useAppStore((s) => s.statements)
+  const obligationInstances = useAppStore((s) => s.obligationInstances)
   const cashMetrics = useAppStore((s) => s.cashMetrics)
   const autoExecutionState = useAppStore((s) => s.autoExecutionState)
 
   const unreadAlertsCount = alertEvents.filter((e) => e.status === 'unread').length
   const overdueOrShortfallCount =
-    statements.filter((st) => st.status === 'overdue').length +
+    obligationInstances.filter((inst) => inst.status === 'overdue').length +
     (cashMetrics?.accountShortfalls.filter((s) => s.shortfallMinor > 0).length ?? 0)
   const pendingConfirmCount = autoExecutionState?.riskStatus.pendingConfirmCount ?? 0
 

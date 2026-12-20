@@ -389,9 +389,9 @@ afterEach(async () => {
 describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom Lines, Approval Gate & Audit Trail)', () => {
   it('1. exposes exactly 32 tools (21 read + 9 write + 2 destructive) with valid JSON schemas over HTTP tools/list', async () => {
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
 
     for (const t of MCP_READ_ONLY_TOOLS) expect(getMcpToolCategory(t)).toBe('read')
     for (const t of MCP_WRITE_TOOLS) expect(getMcpToolCategory(t)).toBe('write')
@@ -412,7 +412,7 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
     const parsed = JSON.parse(listRes.body) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(parsed.result?.tools).toHaveLength(64)
+    expect(parsed.result?.tools).toHaveLength(63)
     for (const toolDef of parsed.result?.tools ?? []) {
       expect(toolDef.inputSchema?.type).toBe('object')
     }
@@ -488,7 +488,7 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
     await mcp.updateSettings({ enabled: true, accessMode: 'full_amounts' })
 
     const writeAndDestructive = [...MCP_WRITE_TOOLS, ...MCP_DESTRUCTIVE_TOOLS]
-    expect(writeAndDestructive).toHaveLength(24)
+    expect(writeAndDestructive).toHaveLength(23)
 
     for (const tool of writeAndDestructive) {
       const res = await mcp.handleToolCall(
@@ -505,7 +505,7 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
 
     expect(createPreWriteBackup).not.toHaveBeenCalled()
     const audit = mcp.listActionAudit({ limit: 50 })
-    expect(audit).toHaveLength(24)
+    expect(audit).toHaveLength(23)
     expect(audit.every((a) => a.outcome === 'blocked' && a.accessMode === 'full_amounts')).toBe(true)
   })
 

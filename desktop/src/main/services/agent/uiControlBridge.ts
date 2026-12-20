@@ -41,7 +41,7 @@ export const ALLOWED_AGENT_UI_MODALS = [
   'quick_transaction',
   'calibration',
   'quick_checkin',
-  'credit_card',
+  'recurring_obligation',
   'repayment',
   'csv_import',
   'backup',

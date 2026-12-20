@@ -1065,7 +1065,7 @@ export function createResearchSlice(ctx: StoreSliceContext): ResearchSliceAction
         'quick_transaction',
         'calibration',
         'quick_checkin',
-        'credit_card',
+        'recurring_obligation',
         'repayment',
         'csv_import',
         'backup',

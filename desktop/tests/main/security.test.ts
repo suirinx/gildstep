@@ -22,7 +22,7 @@ import {
   InMemoryReminderDedupeStore,
   scanDueObligationRemindersPure
 } from '../../src/main/services/scheduler'
-import type { CreditCardRecord, ProfileId, StatementRemainingInfo } from '../../src/shared/types/domain'
+import type { ProfileId } from '../../src/shared/types/domain'
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'gildstep-sec-test-'))
@@ -727,7 +727,7 @@ describe('BackgroundScheduler (deduplication, catch-up, and health/writeGate pau
     const refreshQuotes = vi.fn(async () => undefined)
     const ensureDailySnapshot = vi.fn(async () => undefined)
     const scanDueReminders = vi.fn(async () => [
-      { targetKey: 'card_statement:stmt-2026-12', triggerKey: '2026-12-11:T-1', category: 'obligation_due' as const }
+      { targetKey: 'obligation_instance:inst-2026-12', triggerKey: '2026-12-11:T-1', category: 'obligation_due' as const }
     ])
 
     const scheduler = new BackgroundScheduler({
@@ -783,75 +783,59 @@ describe('BackgroundScheduler (deduplication, catch-up, and health/writeGate pau
     expect(refreshQuotes).toHaveBeenCalledTimes(1)
   })
 
-  it('honors card calendarTz and remindTimeHhmm before dispatching or consuming dedupe keys (Invariant:)', () => {
-    const card: CreditCardRecord = {
-      id: 'card-1',
-      accountId: 'acc-card',
-      cardName: '招行经典白',
-      issuer: '招商银行',
-      last4: '8888',
-      creditLimitMinor: 10_000_000,
-      currency: 'CNY',
-      calendarTz: 'Asia/Shanghai',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 12,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: 'acc-cash',
-      repayMode: 'manual',
+  it('honors recurring obligation remindTimeHhmm before dispatching or consuming dedupe keys (Invariant:)', () => {
+    const recurring = {
+      id: 'rec-1',
+      name: '房租预留',
+      kind: 'other_mandatory' as const,
+      targetAssetId: null,
+      linkedCashAccountId: 'acc-cash',
+      amountMinor: 100_000,
+      currency: 'CNY' as const,
+      dayOfMonth: 12,
+      repayMode: 'manual' as const,
       remindDaysJson: '[1, 0]',
       remindTimeHhmm: '18:00',
       active: true
     }
 
-    const stmt: StatementRemainingInfo = {
-      statementId: 'stmt-1',
-      cardId: 'card-1',
+    const inst = {
+      id: 'inst-1',
+      obligationId: 'rec-1',
       cycleKey: '2026-12',
       dueDate: '2026-12-12',
-      currency: 'CNY',
-      linkedCashAccountId: 'acc-cash',
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: 100_000,
-      adjustmentsMinor: 0,
-      statementTotalMinor: 100_000,
-      allocatedPaidMinor: 0,
-      remainingMinor: 100_000,
-      isOverdue: false,
-      status: 'billed'
+      expectedAmountMinor: 100_000,
+      currency: 'CNY' as const,
+      linkedCashAccountIdSnapshot: 'acc-cash',
+      status: 'upcoming' as const,
+      remainingMinor: 100_000
     }
 
     // 08:00 Asia/Shanghai (00:00 UTC) on 2026-12-11 (T-1): BEFORE 18:00 -> MUST NOT fire!
     const earlyMorning = scanDueObligationRemindersPure({
-      cards: [card],
-      statementsWithRemaining: [stmt],
-      recurringObligations: [],
-      obligationInstances: [],
+      recurringObligations: [recurring],
+      obligationInstances: [inst],
       nowIso: '2026-12-11T00:00:00.000Z'
     })
     expect(earlyMorning).toHaveLength(0)
 
     // 17:59 Asia/Shanghai (09:59 UTC): still before 18:00 -> MUST NOT fire!
     const oneMinuteEarly = scanDueObligationRemindersPure({
-      cards: [card],
-      statementsWithRemaining: [stmt],
-      recurringObligations: [],
-      obligationInstances: [],
+      recurringObligations: [recurring],
+      obligationInstances: [inst],
       nowIso: '2026-12-11T09:59:00.000Z'
     })
     expect(oneMinuteEarly).toHaveLength(0)
 
     // 18:05 Asia/Shanghai (10:05 UTC): reached 18:00 -> fires T-1 reminder cleanly!
     const afterRemindTime = scanDueObligationRemindersPure({
-      cards: [card],
-      statementsWithRemaining: [stmt],
-      recurringObligations: [],
-      obligationInstances: [],
+      recurringObligations: [recurring],
+      obligationInstances: [inst],
       nowIso: '2026-12-11T10:05:00.000Z'
     })
     expect(afterRemindTime).toEqual([
       {
-        targetKey: 'card_statement:stmt-1',
+        targetKey: 'obligation_instance:inst-1',
         triggerKey: '2026-12-12:T-1',
         category: 'obligation_due'
       }

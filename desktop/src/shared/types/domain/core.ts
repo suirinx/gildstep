@@ -95,7 +95,6 @@ export const ACCOUNT_TYPES = [
   'broker',
   'fund_platform',
   'crypto_exchange',
-  'credit_card',
   'cash_wallet',
   'other'
 ] as const
@@ -204,10 +203,6 @@ export interface AppSettings {
   usMarketDataSource?: UsMarketDataSource
   /** Default Order Limit = 0 read-only lock blocking broker order submission/replace/cancel until explicitly unlocked (default true). */
   brokerReadOnlyLock?: boolean
-  /** Master toggle for credit card feature surfaces & reminders (default true; disabling never deletes data). */
-  creditCardFeatureEnabled?: boolean
-  /** Toggle for credit card due-date reminders & banners when credit card features are enabled (default true). */
-  creditCardRemindersEnabled?: boolean
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -240,9 +235,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   valuationTimezone: 'Asia/Shanghai',
   realtimeTranslationEnabled: true,
   usMarketDataSource: 'public',
-  brokerReadOnlyLock: true,
-  creditCardFeatureEnabled: true,
-  creditCardRemindersEnabled: true
+  brokerReadOnlyLock: true
 }
 
 export const TRAY_ACTION_TYPES = [

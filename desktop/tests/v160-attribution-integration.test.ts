@@ -630,10 +630,10 @@ describe('v1.6.0 Annual Portfolio Attribution, Tax P&L, Wash Sale & Rebalance Pr
 
   it('2. registers MCP tool #34 get_annual_attribution across all 3 access modes with strict privacy_ratio_only zero-amount canary and lock gate', async () => {
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
-    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
+    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(63)
     expect(getMcpToolCategory('get_annual_attribution')).toBe('read')
 
     const h = await createV160Harness()

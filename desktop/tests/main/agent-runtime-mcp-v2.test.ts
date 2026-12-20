@@ -2,7 +2,7 @@
 // - RuntimeTelemetryHub (ring buffer cap 200, pub/sub, aggressive privacy sanitization)
 // - AgentUndoJournal (VACUUM INTO snapshot, FIFO cap 15, verifyCandidateDatabase, atomic WriteGate rollback)
 // - UiControlBridge (sanitized UI snapshot, allowlisted commands, takeover state, lock reset)
-// - MCP v2 (64 tools, capabilities.resources, resources/list & resources/read, Loopback SSE auth & instant lock/killSwitch teardown,
+// - MCP v2 (63 tools, capabilities.resources, resources/list & resources/read, Loopback SSE auth & instant lock/killSwitch teardown,
 //   batch_repair_ledger dryRun + commit + undo_last_agent_action + event:ledgerMutated, Tier-3 approval enforcement, stdioBridge 95s timeout)
 
 import fs from 'node:fs'
@@ -551,7 +551,7 @@ describe('UiControlBridge — Sanitized UI State, Allowlisted Commands & Lock Re
   })
 })
 
-describe('MCP v2 — 64 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Rollback, Tier-3 Gate & 95s Stdio Timeout', () => {
+describe('MCP v2 — 63 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Rollback, Tier-3 Gate & 95s Stdio Timeout', () => {
   it('verifies stdioBridge default 95s timeout and GILDSTEP_MCP_TIMEOUT_MS env override', () => {
     expect(DEFAULT_STDIO_BRIDGE_TIMEOUT_MS).toBe(95_000)
     expect(resolveStdioBridgeTimeoutMs(undefined)).toBe(95_000)
@@ -572,14 +572,14 @@ describe('MCP v2 — 64 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Ro
     ).toEqual({ port: 19450, token: 'tok-abc', timeoutMs: 105_000 })
   })
 
-  it('exposes all 64 tools, capabilities.resources, 4 gildstep:// resources (privacy-redacted), and Loopback SSE with instant lock/killSwitch teardown', async () => {
+  it('exposes all 63 tools, capabilities.resources, 4 gildstep:// resources (privacy-redacted), and Loopback SSE with instant lock/killSwitch teardown', async () => {
     const h = await createRuntimeHarness()
 
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
     expect(MCP_BROKER_TRADE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
     expect(MCP_RESOURCES).toHaveLength(4)
 
     await h.mcp.updateSettings({
@@ -604,7 +604,7 @@ describe('MCP v2 — 64 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Ro
     }
     expect(initJson.result.capabilities.resources).toEqual({ subscribe: true, listChanged: true })
 
-    // 2. tools/list returns all 64 tools
+    // 2. tools/list returns all 63 tools
     const listToolsRes = await httpPostRaw({
       port,
       headers: authHeaders,
@@ -612,7 +612,7 @@ describe('MCP v2 — 64 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Ro
     })
     expect(listToolsRes.status).toBe(200)
     const toolsJson = JSON.parse(listToolsRes.body) as { result: { tools: Array<{ name: string }> } }
-    expect(toolsJson.result.tools).toHaveLength(64)
+    expect(toolsJson.result.tools).toHaveLength(63)
 
     // 3. resources/list returns all 4 gildstep:// URIs
     const listRes = await httpPostRaw({
@@ -843,7 +843,7 @@ describe('MCP v2 — 64 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Ro
     expect(undoCallRes.ok).toBe(true)
     expect(h.getRepos().portfolio.listEvents({ limit: 100 }).length).toBe(countBefore)
 
-    // 6. Exercise set_manual_price_or_fx & manage_rebalance_targets & manage_credit_cards_or_bills
+    // 6. Exercise set_manual_price_or_fx & manage_rebalance_targets (and verify manage_credit_cards_or_bills is removed)
     const fxRes = await h.mcp.handleToolCall(
       'set_manual_price_or_fx',
       { kind: 'fx', pair: 'USD/CNY', rateMicros: 7_250_000 },
@@ -851,40 +851,12 @@ describe('MCP v2 — 64 Tools, Resources, Loopback SSE, DryRun/Commit Repair, Ro
     )
     expect(fxRes.ok).toBe(true)
 
-    const cardAcc = h.getRepos().portfolio.upsertAccount({
-      name: 'Daily Credit Card Account',
-      institution: 'LocalBank',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: h.getRepos().portfolio.listGroups()[0].id
-    })
-    const cardRes = await h.mcp.handleToolCall(
+    const removedCardRes = await h.mcp.handleToolCall(
       'manage_credit_cards_or_bills',
-      {
-        action: 'upsert_card',
-        payload: {
-          accountId: cardAcc.id,
-          cardName: 'Daily Cashback Card',
-          issuer: 'LocalBank',
-          last4: '4321',
-          creditLimitMinor: 5_000_000,
-          currency: 'CNY',
-          statementDay: 1,
-          dueDayType: 'fixed_day',
-          dueDayValue: 20,
-          dueMonthOffset: 'same_month',
-          defaultCashAccountId: h.account.id,
-          repayMode: 'manual',
-          remindDays: [3, 1, 0],
-          remindTimeHhmm: '09:00',
-          active: true
-        }
-      },
+      { action: 'upsert_card', payload: {} },
       { callerAuthOk: true }
     )
-    expect(cardRes.ok).toBe(true)
+    expect(removedCardRes.ok).toBe(false)
 
     const rebalRes = await h.mcp.handleToolCall(
       'manage_rebalance_targets',
@@ -1495,7 +1467,7 @@ describe('Pre-Release Hardening — Pause Takeover, Auto-Repair Atomicity, Undo 
     expect(ipcRepos.portfolio.listEvents({ limit: 100 }).length).toBe(beforeIpcEvents)
   })
 
-  it('[P1-6] validates all 4 manage_credit_cards_or_bills actions with Zod schemas and fails cleanly with INVALID_ARGUMENT', async () => {
+  it('[v1.3.0] permanently removes manage_credit_cards_or_bills from MCP tool registry and rejects invocation cleanly without creating snapshots', async () => {
     const h = await createRuntimeHarness()
     await h.mcp.updateSettings({
       enabled: true,
@@ -1509,65 +1481,13 @@ describe('Pre-Release Hardening — Pause Takeover, Auto-Repair Atomicity, Undo 
       }
     })
 
-    const malformedCases: Array<{ action: string; payload: Record<string, unknown> }> = [
-      {
-        action: 'upsert_card',
-        payload: {
-          accountId: h.account.id,
-          cardName: 'Bad Card',
-          issuer: 'Bank',
-          last4: '12', // invalid: must be 4 digits
-          creditLimitMinor: -100
-        }
-      },
-      {
-        action: 'upsert_statement',
-        payload: {
-          cardId: 'card-1',
-          cycleKey: '2026-99', // invalid month
-          statementDate: 'not-a-date',
-          dueDate: '2026-12-20'
-        }
-      },
-      {
-        action: 'record_repayment',
-        payload: {
-          targetKind: 'card_statement',
-          cashAccountId: h.account.id,
-          billCurrency: 'CNY',
-          billOffsetMinor: 0, // invalid: must be positive int
-          cashCurrency: 'CNY',
-          cashDeductedMinor: 100,
-          fxRateMicros: 1_000_000,
-          paidDate: '2026-12-15',
-          idempotencyKey: '' // invalid: empty
-        }
-      },
-      {
-        action: 'record_card_activity',
-        payload: {
-          accountId: h.account.id,
-          kind: 'wire_transfer', // invalid enum
-          amountMinor: -50,
-          currency: 'CNY',
-          date: '2026-12-15',
-          extraUnexpectedField: true // strict schema rejects unknown keys
-        }
-      }
-    ]
-
-    for (const tc of malformedCases) {
-      const res = await h.mcp.handleToolCall(
-        'manage_credit_cards_or_bills',
-        tc,
-        { callerAuthOk: true }
-      )
-      expect(res.ok, `${tc.action} should fail validation`).toBe(false)
-      if (!res.ok) {
-        expect(res.code, `${tc.action} error code`).toBe('INVALID_ARGUMENT')
-      }
-    }
-    // Pre-validation rejected all 4 malformed payloads BEFORE creating any Undo Journal snapshots!
+    expect(MCP_SUPPORTED_TOOLS as readonly string[]).not.toContain('manage_credit_cards_or_bills')
+    const res = await h.mcp.handleToolCall(
+      'manage_credit_cards_or_bills',
+      { action: 'upsert_card', payload: {} },
+      { callerAuthOk: true }
+    )
+    expect(res.ok).toBe(false)
     expect(h.undoJournal.listEntries({ includeUndone: true })).toHaveLength(0)
   })
 

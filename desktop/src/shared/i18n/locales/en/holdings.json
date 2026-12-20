@@ -412,7 +412,6 @@
     "broker": "Brokerage",
     "fund_platform": "Fund platform",
     "crypto_exchange": "Crypto exchange",
-    "credit_card": "Credit card",
     "cash_wallet": "Cash wallet",
     "other": "Other"
   },

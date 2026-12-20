@@ -97,7 +97,6 @@ import type {
   CandlestickPatternId,
   CapitalFlowSnapshot,
   CapitalFlowStatus,
-  CardStatementRecord,
   CashAccountBalance,
   CashMetricsSummary,
   CatalystOverallTone,
@@ -110,7 +109,6 @@ import type {
   CreateTaxonomyDimensionInput,
   CreateTaxonomyNodeInput,
   CreateWatchlistItemInput,
-  CreditCardRecord,
   CrossAssetContextInput,
   CrossAssetContextResult,
   CrossAssetFactorDirection,
@@ -303,7 +301,6 @@ import type {
   SignalReassessmentItem,
   StartSchwabOAuthCallbackListenerInput,
   StartSchwabOAuthCallbackListenerResult,
-  StatementRemainingInfo,
   StrategyCalibrationAndReassessmentResult,
   StrategyCredibilityBucket,
   StrategyCredibilitySummary,
@@ -575,12 +572,7 @@ export const IPC_CHANNELS = {
   LEDGER_CONFIRM_PENDING_FUND: 'ledger:confirmPendingFund',
   LEDGER_REVERSE_EVENT: 'ledger:reverseEvent',
 
-  // 3-Layer Credit Cards & Recurring Obligations
-  OBLIGATIONS_LIST_CARDS: 'obligations:listCards',
-  OBLIGATIONS_UPSERT_CARD: 'obligations:upsertCard',
-  OBLIGATIONS_LIST_STATEMENTS: 'obligations:listStatements',
-  OBLIGATIONS_LIST_STATEMENTS_WITH_REMAINING: 'obligations:listStatementsWithRemaining',
-  OBLIGATIONS_UPSERT_STATEMENT: 'obligations:upsertStatement',
+  // Obligations (Recurring Cash Reserve & Repayments)
   OBLIGATIONS_LIST_RECURRING: 'obligations:listRecurring',
   OBLIGATIONS_UPSERT_RECURRING: 'obligations:upsertRecurring',
   OBLIGATIONS_LIST_INSTANCES: 'obligations:listObligationInstances',
@@ -928,13 +920,12 @@ export const IPC_CHANNELS = {
   DIAGNOSTICS_RESTORE_HEALTH_ISSUE: 'diagnostics:restoreHealthIssue',
   PORTFOLIO_GET_HOLDINGS_AS_OF_DATE: 'portfolio:getHoldingsAsOfDate',
 
-  // Round 7: Safe Maintenance Repo Operations (6 channels)
+  // Round 7: Safe Maintenance Repo Operations (5 channels)
   PORTFOLIO_EDIT_HOLDING: 'portfolio:editHolding',
   PORTFOLIO_DELETE_HOLDING: 'portfolio:deleteHolding',
   PORTFOLIO_CLEAR_ALL_HISTORY: 'portfolio:clearAllHistory',
   PORTFOLIO_DELETE_ACCOUNT_HARD: 'portfolio:deleteAccountHard',
   QUOTES_SET_MANUAL_PRICE: 'quotes:setManualPrice',
-  OBLIGATIONS_RECORD_CARD_ACTIVITY: 'obligations:recordCardActivity',
 
   // Round 7: EXE Agent Onboarding + 9 Granular Per-Feature Toggles & Opt-In Handlers (10 channels)
   AGENT_GET_FEATURE_CONFIG: 'agent:getFeatureConfig',
@@ -1022,8 +1013,6 @@ export interface UpdateSettingsInput {
   realtimeTranslationEnabled?: boolean
   usMarketDataSource?: AppSettings['usMarketDataSource']
   brokerReadOnlyLock?: boolean
-  creditCardFeatureEnabled?: boolean
-  creditCardRemindersEnabled?: boolean
 }
 
 export interface UpsertGroupInput {
@@ -1168,43 +1157,6 @@ export interface ConfirmPendingFundInput {
   feeMinor?: number
   status: 'confirmed' | 'cancelled'
   note?: string | null
-}
-
-export interface UpsertCardInput {
-  id?: string
-  accountId: string
-  cardName: string
-  issuer: string
-  last4: string
-  creditLimitMinor: number
-  currency: CurrencyCode
-  calendarTz?: string
-  statementDay: number
-  dueDayType: CreditCardRecord['dueDayType']
-  dueDayValue: number
-  dueMonthOffset: CreditCardRecord['dueMonthOffset']
-  defaultCashAccountId: string
-  repayMode: CreditCardRecord['repayMode']
-  remindDays: number[]
-  remindTimeHhmm: string
-  active?: boolean
-  notes?: string | null
-}
-
-export type UpsertCreditCardInput = UpsertCardInput
-
-export interface UpsertStatementInput {
-  id?: string
-  cardId: string
-  cycleKey: string
-  statementDate: string
-  dueDate: string
-  currency: CurrencyCode
-  linkedCashAccountIdSnapshot: string
-  priorBalanceCarriedMinor: number
-  newChargesMinor: number
-  adjustmentsMinor?: number
-  unbilledAmountMinor?: number
 }
 
 export interface UpsertRecurringObligationInput {
@@ -3112,10 +3064,6 @@ export interface IpcContractMap {
     request: SaveManualQuoteOverrideIpcInput
     response: SaveManualQuoteOverrideIpcResult
   }
-  [IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY]: {
-    request: RecordCreditCardActivityIpcInput
-    response: RecordCreditCardActivityIpcResult
-  }
 
   // Round 7 Opt-In Agent Feature Config & Handlers
   [IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG]: {
@@ -3251,32 +3199,6 @@ export interface SaveManualQuoteOverrideIpcResult {
   updatedAt: string
 }
 
-export interface RecordCreditCardActivityIpcInput {
-  accountId: string
-  kind: 'charge' | 'repayment'
-  amountMinor: number
-  currency: CurrencyCode
-  fromCashAccountId?: string
-  date: string
-  note?: string
-  statementId?: string
-}
-
-export interface RecordCreditCardActivityIpcResult {
-  ledgerEventId: string
-  cardId: string
-  statementId: string
-  kind: 'charge' | 'repayment'
-  amountMinor: number
-  currency: CurrencyCode
-  newChargesMinor: number
-  statementTotalMinor: number
-  paidAmountMinor: number
-  remainingDueMinor: number
-  statementStatus: 'open' | 'billed' | 'partial' | 'paid' | 'overdue'
-  recordedAt: string
-}
-
 export type IpcChannelMap = IpcContractMap
 
 // ---------------------------------------------------------------------------
@@ -3332,15 +3254,7 @@ export interface FolioApi {
   confirmPendingFund: (input: ConfirmPendingFundInput) => Promise<IpcResult<LedgerEventWithEntries>>
   reverseEvent: (input: { eventId: string; note?: string | null }) => Promise<IpcResult<LedgerEventWithEntries>>
 
-  // Obligations & Credit Cards
-  listCards: () => Promise<IpcResult<CreditCardRecord[]>>
-  upsertCard: (input: UpsertCardInput) => Promise<IpcResult<CreditCardRecord>>
-  listStatements: (input?: { cardId?: string }) => Promise<IpcResult<CardStatementRecord[]>>
-  listStatementsWithRemaining: (input?: {
-    cardId?: string
-    asOfDate?: string
-  }) => Promise<IpcResult<StatementRemainingInfo[]>>
-  upsertStatement: (input: UpsertStatementInput) => Promise<IpcResult<CardStatementRecord>>
+  // Recurring Obligations
   listRecurringObligations: () => Promise<IpcResult<RecurringObligationRecord[]>>
   upsertRecurringObligation: (
     input: UpsertRecurringObligationInput
@@ -4016,9 +3930,6 @@ export interface FolioApi {
   setManualPriceBySymbol: (
     input: SaveManualQuoteOverrideIpcInput
   ) => Promise<IpcResult<SaveManualQuoteOverrideIpcResult>>
-  recordCreditCardActivity: (
-    input: RecordCreditCardActivityIpcInput
-  ) => Promise<IpcResult<RecordCreditCardActivityIpcResult>>
 
   // Round 7: EXE Agent Onboarding + 9 Granular Per-Feature Toggles & Opt-In Handlers
   getAgentFeatureConfig: () => Promise<IpcResult<AgentFeatureEnhancementConfig>>

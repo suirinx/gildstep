@@ -590,15 +590,6 @@ describe('Gildstep v1.3.0 End-to-End IPC Integration: Market Breadth & Sectors, 
       includeInInvestment: false,
       groupId: group.id
     })
-    const cardAcc = h.repos.portfolio.upsertAccount({
-      name: 'CMB Credit',
-      institution: 'CMB',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: group.id
-    })
     const brokerAcc = h.repos.portfolio.upsertAccount({
       name: 'Broker Account',
       institution: 'Broker',
@@ -621,36 +612,19 @@ describe('Gildstep v1.3.0 End-to-End IPC Integration: Market Breadth & Sectors, 
       linkCashAccount: true
     })
 
-    const card = h.repos.obligations.upsertCard({
-      accountId: cardAcc.id,
-      cardName: 'CMB Visa',
-      issuer: 'CMB',
-      last4: '4321',
-      creditLimitMinor: toMinorUnits(50_000, 'CNY'),
+    h.repos.obligations.upsertRecurringObligation({
+      name: 'Monthly Reserve Obligation',
+      kind: 'other_mandatory',
+      linkedCashAccountId: cashAcc.id,
+      amountMinor: toMinorUnits(4_000, 'CNY'),
       currency: 'CNY',
-      calendarTz: 'Asia/Shanghai',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 24,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: cashAcc.id,
+      dayOfMonth: 24,
       repayMode: 'manual',
       remindDays: [3],
       remindTimeHhmm: '09:00',
       active: true
     })
-    h.repos.obligations.upsertStatement({
-      cardId: card.id,
-      cycleKey: '2026-12',
-      statementDate: '2026-12-05',
-      dueDate: '2026-12-24',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: cashAcc.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(4_000, 'CNY'),
-      adjustmentsMinor: 0,
-      unbilledAmountMinor: 0
-    })
+    h.repos.obligations.ensureMonthlyInstances('2026-12-14', 0)
 
     // Holdings: 600519 (40%) + 510300 ETF (60%) with disclosure holding 688981 (20% of ETF => 12% look-through!)
     const moutai = h.repos.portfolio.upsertAsset({

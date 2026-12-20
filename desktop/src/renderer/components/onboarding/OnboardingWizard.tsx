@@ -265,8 +265,7 @@ export function OnboardingWizard({
                 defaultCurrency: inlineAccCurrency,
                 defaultTrackingMode: inlineTrackingMode,
                 isLiquidCash: inlineAccType === 'bank' || inlineAccType === 'cash_wallet',
-                includeInInvestment:
-                  inlineAccType !== 'credit_card' && inlineAccType !== 'cash_wallet',
+                includeInInvestment: inlineAccType !== 'cash_wallet',
                 groupId: targetGroupId
               }),
             () => {}

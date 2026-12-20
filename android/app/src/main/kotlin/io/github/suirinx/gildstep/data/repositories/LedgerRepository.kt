@@ -2258,120 +2258,6 @@ class LedgerRepository(
     }
 
     /**
-     * Round 7 Wave 2: Records a credit card spend (increases unpaid credit card liability as a negative
-     * balance delta on the credit card account without polluting external investment inflows).
-     */
-    suspend fun recordCreditCardSpend(
-        creditCardAccountId: String,
-        amountMinor: Long,
-        currency: String,
-        businessDate: String,
-        note: String? = null,
-    ): CommittedOperationReceipt {
-        require(amountMinor > 0L) { "Credit card spend amount must be positive" }
-        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() } ?: "信用卡消费"
-        return writeOperationAndProject(
-            RecordEconomicEventInput(
-                accountId = creditCardAccountId,
-                eventType = "CREDIT_CARD_SPEND",
-                businessDate = businessDate,
-                currency = currency,
-                grossAmountMinor = kotlin.math.abs(amountMinor),
-                note = cleanNote,
-                source = "manual",
-            ),
-        )
-    }
-
-    /**
-     * Round 7 Wave 2: Records an atomic two-leg credit card repayment sharing one `batchId`:
-     * Leg 1 deducts `-amountMinor` from the source bank/debit account;
-     * Leg 2 adds `+amountMinor` to the credit card account, reducing unpaid card debt!
-     */
-    suspend fun recordCreditCardRepay(
-        fromAccountId: String,
-        creditCardAccountId: String,
-        amountMinor: Long,
-        currency: String,
-        businessDate: String,
-        note: String? = null,
-    ): String = withContext(Dispatchers.IO) {
-        recoveryGuard.ensureWritable()
-        require(amountMinor > 0L) { "Credit card repayment amount must be positive" }
-        require(fromAccountId != creditCardAccountId) { "Source bank account and credit card account must differ" }
-
-        val db = dbHelper.writableDatabase
-        val now = Instant.now().toString()
-        val identity = resolveIdentity()
-        val batchId = UUID.randomUUID().toString()
-        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() } ?: "信用卡还款"
-
-        db.beginTransaction()
-        try {
-            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
-            val keyManager = resolveKeyManager(ledgerId)
-            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
-            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
-                .coerceAtLeast(1)
-            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
-            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
-
-            // Leg 1: Deduct from source debit/bank account
-            writeOperationInTx(
-                db = db,
-                input = RecordEconomicEventInput(
-                    accountId = fromAccountId,
-                    eventType = "REPAYMENT",
-                    businessDate = businessDate,
-                    currency = currency,
-                    grossAmountMinor = -kotlin.math.abs(amountMinor),
-                    source = "repayment",
-                    note = cleanNote,
-                    batchId = batchId,
-                    batchSize = 2,
-                    batchIndex = 0,
-                ),
-                ledgerId = ledgerId,
-                identity = identity,
-                keyManager = keyManager,
-                actorEpoch = actorEpoch,
-                keyEpoch = keyEpoch,
-                now = now,
-            )
-
-            // Leg 2: Credit positive payment onto the credit card account (offsetting unpaid debt)
-            writeOperationInTx(
-                db = db,
-                input = RecordEconomicEventInput(
-                    accountId = creditCardAccountId,
-                    eventType = "CREDIT_CARD_REPAY",
-                    businessDate = businessDate,
-                    currency = currency,
-                    grossAmountMinor = kotlin.math.abs(amountMinor),
-                    source = "repayment",
-                    note = cleanNote,
-                    batchId = batchId,
-                    batchSize = 2,
-                    batchIndex = 1,
-                ),
-                ledgerId = ledgerId,
-                identity = identity,
-                keyManager = keyManager,
-                actorEpoch = actorEpoch,
-                keyEpoch = keyEpoch,
-                now = now,
-            )
-
-            db.setTransactionSuccessful()
-            batchId
-        } finally {
-            db.endTransaction()
-        }.also {
-            notifyChanged()
-        }
-    }
-
-    /**
      * P0-17 Reconciled Wire Contract (#47): Emits signed `ACCOUNT_CREATE` / `ACCOUNT_UPDATE` / `ACCOUNT_ARCHIVE`
      * operations into `ledger_operations` + `sync_outbox` so Desktop & peer devices receive full account metadata.
      */
@@ -3054,7 +2940,8 @@ class LedgerRepository(
             ?: existing?.name
             ?: accId
         val institution = op.payload.stringField("institution") ?: existing?.institution ?: ""
-        val accountType = (op.payload.stringField("accountType") ?: op.payload.stringField("type"))
+        val rawAccountType = op.payload.stringField("accountType") ?: op.payload.stringField("type")
+        val accountType = rawAccountType
             ?.let { io.github.suirinx.gildstep.model.AccountType.fromDb(it) }
             ?: existing?.accountType
             ?: io.github.suirinx.gildstep.model.AccountType.BROKER
@@ -3070,7 +2957,8 @@ class LedgerRepository(
             ?: io.github.suirinx.gildstep.model.TrackingMode.TRANSACTIONS_FULL
         val includeInInvestment = op.payload["includeInInvestment"]?.jsonPrimitive?.booleanOrNull
             ?: existing?.includeInInvestment
-            ?: (accountType != io.github.suirinx.gildstep.model.AccountType.CREDIT_CARD)
+            // Retired legacy account kind (v1.3.0) never joins the investment scope by default.
+            ?: (rawAccountType?.trim() != "credit_card")
         val isLiquidCash = op.payload["isLiquidCash"]?.jsonPrimitive?.booleanOrNull
             ?: existing?.isLiquidCash
             ?: (accountType in setOf(
@@ -4807,6 +4695,7 @@ class LedgerRepository(
         "WITHDRAW" -> -kotlin.math.abs(grossMinor) to "deposit_withdraw"
         "CONTRIBUTION" -> kotlin.math.abs(grossMinor) to "contribution_redemption"
         "REPAYMENT" -> -kotlin.math.abs(grossMinor) to "repayment"
+        // Retired v1.3.0 op types: replay-only so historical operation logs keep projecting identical balances.
         "CREDIT_CARD_SPEND" -> -kotlin.math.abs(grossMinor) to "reconcile_adj"
         "CREDIT_CARD_REPAY" -> kotlin.math.abs(grossMinor) to "repayment"
         "ADJUSTMENT" -> if (grossMinor != 0L) grossMinor to "reconcile_adj" else null
@@ -4816,6 +4705,7 @@ class LedgerRepository(
 
     private fun mapToLedgerEventType(opType: String): String = when (opType) {
         "OPENING_SNAPSHOT" -> "HOLDINGS_SNAPSHOT"
+        // Retired v1.3.0 op types (replay-only).
         "CREDIT_CARD_SPEND" -> "ADJUSTMENT"
         "CREDIT_CARD_REPAY" -> "REPAYMENT"
         "CALIBRATE_SHARES" -> "CALIBRATION"

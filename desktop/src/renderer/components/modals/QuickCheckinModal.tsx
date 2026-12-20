@@ -9,8 +9,6 @@ import {
   AlertTriangle,
   CalendarCheck2,
   CheckCircle2,
-  ClipboardCheck,
-  CreditCard,
   Landmark,
   Layers,
   RefreshCw,
@@ -20,7 +18,6 @@ import {
 import type {
   CurrencyCode,
   QuickCheckinCalibrationUpdate,
-  QuickCheckinCardUpdate,
   QuickCheckinCashUpdate,
   QuickCheckinCommitInput,
   QuickCheckinDraft
@@ -57,12 +54,6 @@ interface CalibrationRowDraft {
   principalDeltaStr: string
   maturedInterestStr: string
   linkedCashAccountId: string
-}
-
-interface CardRowDraft {
-  unchanged: boolean
-  unbilledStr: string
-  unbilledIncludesPrepayment: boolean
 }
 
 function minorToInputString(minor: number, currency: CurrencyCode): string {
@@ -172,14 +163,13 @@ export function QuickCheckinModal({
 
   const [cashDrafts, setCashDrafts] = useState<Record<string, CashRowDraft>>({})
   const [calibDrafts, setCalibDrafts] = useState<Record<string, CalibrationRowDraft>>({})
-  const [cardDrafts, setCardDrafts] = useState<Record<string, CardRowDraft>>({})
 
   const idempotencyKeyRef = useRef<string>('')
   const draftReqSeqRef = useRef(0)
   const formContainerRef = useRef<HTMLDivElement>(null)
 
   const activeCashAccounts = useMemo(
-    () => accounts.filter((a) => !a.archived && a.accountType !== 'credit_card'),
+    () => accounts.filter((a) => !a.archived),
     [accounts]
   )
 
@@ -205,19 +195,8 @@ export function QuickCheckinModal({
       }
     }
 
-    const nextCard: Record<string, CardRowDraft> = {}
-    for (const item of loaded.cardItems) {
-      const key = `${item.cardId}:${item.cycleKey}`
-      nextCard[key] = {
-        unchanged: true,
-        unbilledStr: minorToInputString(item.currentUnbilledMinor, item.currency),
-        unbilledIncludesPrepayment: item.unbilledIncludesPrepayment
-      }
-    }
-
     setCashDrafts(nextCash)
     setCalibDrafts(nextCalib)
-    setCardDrafts(nextCard)
     idempotencyKeyRef.current = generateIdempotencyKey(loaded.asOfDate)
   }, [])
 
@@ -385,42 +364,13 @@ export function QuickCheckinModal({
       }
     )
 
-    const cardUpdates: QuickCheckinCardUpdate[] = draft.cardItems.map((item) => {
-      const key = `${item.cardId}:${item.cycleKey}`
-      const row = cardDrafts[key]
-      if (!row || row.unchanged) {
-        return {
-          cardId: item.cardId,
-          cycleKey: item.cycleKey,
-          unchanged: true,
-          unbilledAmountMinor: item.currentUnbilledMinor,
-          unbilledIncludesPrepayment: item.unbilledIncludesPrepayment,
-          expectedPriorUnbilledMinor: item.currentUnbilledMinor
-        }
-      }
-      const unbilledRes = parseOptionalMinor(locale, row.unbilledStr, item.currency, t('cards.unbilled'), {
-        allowNegative: false,
-        emptyAsZero: true
-      })
-      if (!unbilledRes.ok) fieldErrors[`card:${key}:unbilled`] = unbilledRes.error
-
-      return {
-        cardId: item.cardId,
-        cycleKey: item.cycleKey,
-        unchanged: false,
-        unbilledAmountMinor: unbilledRes.ok ? unbilledRes.value : item.currentUnbilledMinor,
-        unbilledIncludesPrepayment: row.unbilledIncludesPrepayment,
-        expectedPriorUnbilledMinor: item.currentUnbilledMinor
-      }
-    })
-
     const commitInput: QuickCheckinCommitInput = {
       asOfDate,
       expectedGeneration: draft.baseGeneration,
       idempotencyKey: idempotencyKeyRef.current || generateIdempotencyKey(asOfDate),
       cashUpdates,
       calibrationUpdates,
-      cardUpdates,
+      cardUpdates: [],
       takeSnapshotAfter,
       note: batchNote.trim() || undefined
     }
@@ -432,7 +382,7 @@ export function QuickCheckinModal({
       commitInput,
       preview
     }
-  }, [asOfDate, batchNote, calibDrafts, cardDrafts, cashDrafts, draft, takeSnapshotAfter, locale, t])
+  }, [asOfDate, batchNote, calibDrafts, cashDrafts, draft, takeSnapshotAfter, locale, t])
 
   const cashPreviewMap = useMemo(() => {
     const map = new Map<string, NonNullable<typeof liveComputation.preview>['cashPreviews'][number]>()
@@ -449,14 +399,6 @@ export function QuickCheckinModal({
     >()
     for (const item of liveComputation.preview?.calibrationPreviews ?? []) {
       map.set(item.assetId, item)
-    }
-    return map
-  }, [liveComputation.preview])
-
-  const cardPreviewMap = useMemo(() => {
-    const map = new Map<string, NonNullable<typeof liveComputation.preview>['cardPreviews'][number]>()
-    for (const item of liveComputation.preview?.cardPreviews ?? []) {
-      map.set(`${item.cardId}:${item.cycleKey}`, item)
     }
     return map
   }, [liveComputation.preview])
@@ -482,19 +424,6 @@ export function QuickCheckinModal({
         (liveComputation.preview?.calibrationPreviews ?? []).map((c) => ({
           currency: c.currency,
           deltaMinor: c.balanceDeltaMinor
-        }))
-      ),
-    [baseCurrency, liveComputation.preview, locale]
-  )
-
-  const cardDeltaSummary = useMemo(
-    () =>
-      formatMultiCurrencyDelta(
-        locale,
-        baseCurrency,
-        (liveComputation.preview?.cardPreviews ?? []).map((c) => ({
-          currency: c.currency,
-          deltaMinor: c.unbilledDeltaMinor
         }))
       ),
     [baseCurrency, liveComputation.preview, locale]
@@ -537,30 +466,6 @@ export function QuickCheckinModal({
                 principalDeltaStr: '',
                 maturedInterestStr: '',
                 linkedCashAccountId: ''
-              }),
-              unchanged: false
-            }
-      }
-      return next
-    })
-  }
-
-  const setAllCardUnchanged = (unchanged: boolean) => {
-    if (!draft) return
-    setCardDrafts((prev) => {
-      const next = { ...prev }
-      for (const item of draft.cardItems) {
-        const key = `${item.cardId}:${item.cycleKey}`
-        next[key] = unchanged
-          ? {
-              unchanged: true,
-              unbilledStr: minorToInputString(item.currentUnbilledMinor, item.currency),
-              unbilledIncludesPrepayment: item.unbilledIncludesPrepayment
-            }
-          : {
-              ...(prev[key] ?? {
-                unbilledStr: '0',
-                unbilledIncludesPrepayment: item.unbilledIncludesPrepayment
               }),
               unchanged: false
             }
@@ -695,7 +600,7 @@ export function QuickCheckinModal({
         </div>
 
         {/* Summary KPI Strip (1px hairline divided, 100% MaskedValue) */}
-        <section className="fv-panel grid grid-cols-2 divide-y sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+        <section className="fv-panel grid grid-cols-2 divide-y sm:grid-cols-4 sm:divide-x sm:divide-y-0">
           <div className="px-3 py-2.5">
             <div className="text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
               {t('summary.changed')}
@@ -706,8 +611,7 @@ export function QuickCheckinModal({
             <div className="mt-0.5 text-[10.5px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
               {t('summary.breakdown', {
                 cash: formatNumber(locale, preview?.changedCounts.cash ?? 0),
-                assets: formatNumber(locale, preview?.changedCounts.calibration ?? 0),
-                cards: formatNumber(locale, preview?.changedCounts.card ?? 0)
+                assets: formatNumber(locale, preview?.changedCounts.calibration ?? 0)
               })}
             </div>
           </div>
@@ -733,18 +637,6 @@ export function QuickCheckinModal({
             </div>
             <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
               {t('summary.products')}
-            </div>
-          </div>
-
-          <div className="px-3 py-2.5">
-            <div className="text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
-              {t('summary.cards')}
-            </div>
-            <div className="mt-1 truncate text-[15px] font-semibold font-mono-num" style={{ color: 'var(--ink-primary)' }}>
-              <MaskedValue value={cardDeltaSummary} unmaskedTitle={cardDeltaSummary} />
-            </div>
-            <div className="mt-0.5 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-              {t('summary.estimated')}
             </div>
           </div>
 
@@ -1332,207 +1224,6 @@ export function QuickCheckinModal({
                               ))}
                             </select>
                           </div>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Section 3: Credit Card Current Unbilled Observations */}
-            <section className="fv-panel overflow-hidden">
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5"
-                style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-chrome)' }}
-              >
-                <div className="flex items-center gap-2">
-                  <CreditCard size={14} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
-                  <h3 className="m-0 text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {t('cards.title')}
-                  </h3>
-                  <Badge tone="neutral">{t('summary.cardCount', { value: formatNumber(locale, draft.cardItems.length) })}</Badge>
-                </div>
-                {draft.cardItems.length > 0 ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setAllCardUnchanged(true)}
-                      className="fv-btn fv-btn-ghost !h-6 !px-2 !text-[11px]"
-                    >
-                      {t('keepAll')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAllCardUnchanged(false)}
-                      className="fv-btn !h-6 !px-2 !text-[11px]"
-                    >
-                      {t('editAll')}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-
-              <div
-                className="flex items-start gap-2 border-b px-3.5 py-2 text-[11.5px]"
-                style={{
-                  borderColor: 'var(--border-hairline)',
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--ink-secondary)'
-                }}
-              >
-                <ClipboardCheck size={13.5} strokeWidth={1.8} className="mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                <span>
-                  <Trans ns="checkin" i18nKey="cards.guide" components={{ strong: <strong /> }} />
-                </span>
-              </div>
-
-              {draft.cardItems.length === 0 ? (
-                <div className="px-4 py-5 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                  {t('cards.empty')}
-                </div>
-              ) : (
-                <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-                  {draft.cardItems.map((item) => {
-                    const key = `${item.cardId}:${item.cycleKey}`
-                    const row = cardDrafts[key]
-                    const p = cardPreviewMap.get(key)
-                    const unbilledErr = liveComputation.fieldErrors[`card:${key}:unbilled`]
-                    const unchanged = row?.unchanged ?? true
-
-                    return (
-                      <div
-                        key={key}
-                        className="grid grid-cols-1 items-start gap-3 px-3.5 py-3 md:grid-cols-12"
-                        style={{ opacity: unchanged ? 0.8 : 1 }}
-                      >
-                        <div className="md:col-span-5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                              {ledgerText(item.cardName)}
-                            </span>
-                            <span className="font-mono-num text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                              •••• {item.last4}
-                            </span>
-                            <Badge tone="neutral">{item.cycleKey}</Badge>
-                            {item.hasFormalStatement ? (
-                              <Badge tone="accent">
-                                {t('cards.statement')}{' '}
-                                <MaskedValue
-                                  value={formatMoney(locale, item.statementTotalMinor, item.currency)}
-                                />
-                              </Badge>
-                            ) : (
-                              <Badge tone="neutral">{t('cards.notIssued')}</Badge>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                            <span>{lastChecked(item.unbilledObservedAt?.slice(0, 10))}</span>
-                            <span>·</span>
-                            <span>
-                              {t('cards.carried')}{' '}
-                              <MaskedValue
-                                value={formatMoney(locale, item.priorBalanceCarriedMinor, item.currency)}
-                              />
-                            </span>
-                            {p ? (
-                              <>
-                                <span>·</span>
-                                <span style={{ color: 'var(--ink-secondary)' }}>
-                                  {t('cards.exposure')}{' '}
-                                  <MaskedValue
-                                    value={formatMoney(locale, p.combinedCycleExposureMinor, item.currency)}
-                                    className="font-medium"
-                                  />
-                                </span>
-                              </>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        <div className="md:col-span-3">
-                          <MaskedNumberInput
-                            label={t('cards.observed')}
-                            prefix={item.currency}
-                            disabled={unchanged}
-                            value={row?.unbilledStr ?? ''}
-                            error={unbilledErr}
-                            onChange={(val) =>
-                              setCardDrafts((prev) => ({
-                                ...prev,
-                                [key]: {
-                                  ...(prev[key] ?? {
-                                    unchanged: false,
-                                    unbilledStr: '',
-                                    unbilledIncludesPrepayment: item.unbilledIncludesPrepayment
-                                  }),
-                                  unchanged: false,
-                                  unbilledStr: val
-                                }
-                              }))
-                            }
-                          />
-                        </div>
-
-                        <div className="flex items-center md:col-span-2 md:pt-6">
-                          <label className="flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                            <input
-                              type="checkbox"
-                              disabled={unchanged}
-                              checked={row?.unbilledIncludesPrepayment ?? item.unbilledIncludesPrepayment}
-                              onChange={(e) =>
-                                setCardDrafts((prev) => ({
-                                  ...prev,
-                                  [key]: {
-                                    ...(prev[key] ?? {
-                                      unchanged: false,
-                                      unbilledStr: minorToInputString(
-                                        item.currentUnbilledMinor,
-                                        item.currency
-                                      ),
-                                      unbilledIncludesPrepayment: false
-                                    }),
-                                    unchanged: false,
-                                    unbilledIncludesPrepayment: e.target.checked
-                                  }
-                                }))
-                              }
-                            />
-                            <span>{t('cards.prepaid')}</span>
-                          </label>
-                        </div>
-
-                        <div className="flex items-center justify-end md:col-span-2 md:pt-5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCardDrafts((prev) => ({
-                                ...prev,
-                                [key]: unchanged
-                                  ? {
-                                      ...(prev[key] ?? {
-                                        unbilledStr: minorToInputString(
-                                          item.currentUnbilledMinor,
-                                          item.currency
-                                        ),
-                                        unbilledIncludesPrepayment: item.unbilledIncludesPrepayment
-                                      }),
-                                      unchanged: false
-                                    }
-                                  : {
-                                      unchanged: true,
-                                      unbilledStr: minorToInputString(
-                                        item.currentUnbilledMinor,
-                                        item.currency
-                                      ),
-                                      unbilledIncludesPrepayment: item.unbilledIncludesPrepayment
-                                    }
-                              }))
-                            }
-                            className={unchanged ? 'fv-btn !h-7 !px-2.5 !text-[11.5px]' : 'fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]'}
-                          >
-                            {unchanged ? t('edit') : t('restore')}
-                          </button>
                         </div>
                       </div>
                     )

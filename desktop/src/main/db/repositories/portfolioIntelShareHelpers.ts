@@ -66,7 +66,6 @@ import {
   mapKolPortfolioRow,
   mapSnapshotRow,
   toMarketCalendarDate,
-  type CardRow,
   type GroupRow,
   type IntelFeedRow,
   type IntelItemCacheRow,
@@ -922,31 +921,12 @@ export function buildEmergencyKitDataHelper(
   const groups = deps.listGroups()
   const accounts = deps.listAccounts({ includeArchived: false })
   const assets = deps.listAssets({ includeArchived: false })
-  const creditCards: CreditCardRecord[] = deps.engine
-    .all<CardRow>('SELECT * FROM credit_cards WHERE active = 1 ORDER BY issuer ASC, card_name ASC')
-    .map((r) => ({
-      id: r.id,
-      accountId: r.account_id,
-      cardName: r.card_name,
-      issuer: r.issuer,
-      last4: r.last4,
-      creditLimitMinor: r.credit_limit_minor,
-      currency: r.currency,
-      calendarTz: r.calendar_tz,
-      statementDay: r.statement_day,
-      dueDayType: r.due_day_type,
-      dueDayValue: r.due_day_value,
-      dueMonthOffset: r.due_month_offset,
-      defaultCashAccountId: r.default_cash_account_id,
-      repayMode: r.repay_mode,
-      remindDaysJson: r.remind_days_json,
-      remindTimeHhmm: r.remind_time_hhmm,
-      active: Number(r.active) === 1,
-      notes: r.notes ?? null
-    }))
+  const creditCards: CreditCardRecord[] = []
   const recurringObligations: RecurringObligationRecord[] = deps.engine
     .all<RecurringRow>(
-      'SELECT * FROM recurring_obligations WHERE active = 1 ORDER BY day_of_month ASC, name ASC'
+      `SELECT * FROM recurring_obligations
+       WHERE active = 1 AND kind IN ('dca', 'fixed_maturity', 'other_mandatory')
+       ORDER BY day_of_month ASC, name ASC`
     )
     .map((r) => ({
       id: r.id,

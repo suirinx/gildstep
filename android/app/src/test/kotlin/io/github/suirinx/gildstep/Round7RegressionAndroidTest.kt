@@ -10,10 +10,6 @@ import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
-import io.github.suirinx.gildstep.domain.PrivacyFormatters
-import io.github.suirinx.gildstep.domain.analytics.CreditCardProfileCodec
-import io.github.suirinx.gildstep.domain.analytics.CreditCardProfileMeta
-import io.github.suirinx.gildstep.domain.analytics.CreditCardReminderEngine
 import io.github.suirinx.gildstep.domain.analytics.PortfolioRebalanceEngine
 import io.github.suirinx.gildstep.domain.analytics.RebalanceStrategyMode
 import io.github.suirinx.gildstep.domain.analytics.RebalanceTargetKind
@@ -26,7 +22,6 @@ import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.PublicKlineBar
 import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
 import io.github.suirinx.gildstep.market.models.UnifiedQuote
-import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.ObligationRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
@@ -53,7 +48,7 @@ import org.robolectric.annotation.Config
  * Round 7 Wave 1 + Wave 2 Android Regression Test Suite:
  * - PortfolioRebalanceEngine (QQQ 50% / VOO 50%, Full vs Incremental Buy-Only, 513100+016532 -> QQQ merge,
  *   10,000 bps normalization, Privacy Canary 8362517 zero-leak)
- * - Credit Card spend & atomic 2-leg repayment -> real unpaidCreditCardBaseMinor -> trueInvestableCashBaseMinor
+ * - Mandatory 30-day obligations -> trueInvestableCashBaseMinor & legacy account type fallback
  * - Direct editHoldingPosition & deleteHoldingPosition (close vs purge w/ auto backup)
  * - Clear All Ledger History (keepAccounts true/false w/ auto backup), deleteAccountCascade, deletePortfolioGroup
  * - Obligations CRUD (create, mark paid/inactive, delete)
@@ -224,7 +219,7 @@ class Round7RegressionAndroidTest {
     }
 
     @Test
-    fun creditCardSpendAndRepayFlowUpdatesTrueInvestableCashAccurately() = runBlocking {
+    fun mandatoryObligationsReduceTrueInvestableCashAndLegacyCreditCardRowDecodesSafely() = runBlocking {
         val env = createEnv()
         try {
             env.ledgerRepo.initializeFreshVaultIdentity()
@@ -234,14 +229,6 @@ class Round7RegressionAndroidTest {
                 defaultCurrency = "CNY",
                 defaultTrackingMode = TrackingMode.BALANCE_ONLY,
                 isLiquidCash = true,
-                includeInInvestment = false,
-            )
-            val card = env.accountRepo.createAccount(
-                name = "招行信用卡",
-                accountType = AccountType.CREDIT_CARD,
-                defaultCurrency = "CNY",
-                defaultTrackingMode = TrackingMode.BALANCE_ONLY,
-                isLiquidCash = false,
                 includeInInvestment = false,
             )
 
@@ -255,16 +242,8 @@ class Round7RegressionAndroidTest {
                     grossAmountMinor = 1_000_000L,
                 ),
             )
-            // Credit card spend 3,000.00 CNY
-            env.ledgerRepo.recordCreditCardSpend(
-                creditCardAccountId = card.id,
-                amountMinor = 300_000L,
-                currency = "CNY",
-                businessDate = "2026-12-02",
-                note = "日常消费",
-            )
 
-            // Mandatory 30d non-card obligation 1,500.00 CNY
+            // Mandatory 30d obligation 1,500.00 CNY
             val now = Instant.now().toString()
             env.ledgerRepo.upsertObligation(
                 ObligationRecord(
@@ -280,7 +259,7 @@ class Round7RegressionAndroidTest {
                 ),
             )
 
-            suspend fun computeNetWorthSummary() = LedgerEngine.computePortfolioSummary(
+            val summary = LedgerEngine.computePortfolioSummary(
                 scope = PortfolioScope.NET_WORTH,
                 asOfDate = "2026-12-10",
                 baseCurrency = "CNY",
@@ -291,50 +270,16 @@ class Round7RegressionAndroidTest {
                 cashEntries = env.ledgerRepo.listAllCashEntries(),
                 quoteSnapshots = emptyMap(),
                 fxSnapshots = emptyMap(),
-                unpaidCreditCardBaseMinor = env.ledgerRepo.listAllCashEntries()
-                    .filter { it.accountId == card.id }
-                    .let { entries ->
-                        val activeIds = env.ledgerRepo.listAllEvents()
-                            .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
-                            .map { it.id }
-                            .toSet()
-                        val sum = entries.filter { it.eventId in activeIds }.sumOf { it.amountDeltaMinor }
-                        if (sum < 0L) -sum else 0L
-                    },
                 mandatory30dObligationsBaseMinor = 150_000L,
                 instruments = env.accountRepo.listInstruments(),
             )
 
-            val beforeRepay = computeNetWorthSummary()
-            assertEquals(1_000_000L, beforeRepay.liquidAvailableCashBaseMinor)
-            assertEquals(300_000L, beforeRepay.totalLiabilitiesBaseMinor)
-            assertEquals(300_000L, beforeRepay.unpaidCreditCardBaseMinor)
-            assertEquals(550_000L, beforeRepay.trueInvestableCashBaseMinor)
+            assertEquals(1_000_000L, summary.liquidAvailableCashBaseMinor)
+            assertEquals(150_000L, summary.reservedObligationsBaseMinor)
+            assertEquals(850_000L, summary.trueInvestableCashBaseMinor)
 
-            // Atomic 2-leg Credit Card Repayment of 1,000.00 CNY from bank -> card
-            val repayBatchId = env.ledgerRepo.recordCreditCardRepay(
-                fromAccountId = bank.id,
-                creditCardAccountId = card.id,
-                amountMinor = 100_000L,
-                currency = "CNY",
-                businessDate = "2026-12-05",
-                note = "还部分账单",
-            )
-            assertTrue(repayBatchId.isNotBlank())
-
-            val afterRepay = computeNetWorthSummary()
-            assertEquals(900_000L, afterRepay.liquidAvailableCashBaseMinor)
-            assertEquals(200_000L, afterRepay.totalLiabilitiesBaseMinor)
-            assertEquals(200_000L, afterRepay.unpaidCreditCardBaseMinor)
-            // True investable cash stays strictly invariant on repayment: 900k - 200k - 150k = 550k!
-            assertEquals(550_000L, afterRepay.trueInvestableCashBaseMinor)
-
-            // Reversing ONE leg of the repayment atomically reverses BOTH legs!
-            val oneRepayLeg = env.ledgerRepo.listAllEvents().first { it.batchId == repayBatchId }
-            env.ledgerRepo.reverseEvent(oneRepayLeg.id, "Undo repayment")
-            val afterReverse = computeNetWorthSummary()
-            assertEquals(1_000_000L, afterReverse.liquidAvailableCashBaseMinor)
-            assertEquals(300_000L, afterReverse.totalLiabilitiesBaseMinor)
+            // v1.3.0 hard-removal compatibility: legacy DB rows with account_type='credit_card' decode safely to OTHER
+            assertEquals(AccountType.OTHER, AccountType.fromDb("credit_card"))
             assertZeroForeignKeyViolations(env.helper)
         } finally {
             env.helper.close()
@@ -547,9 +492,9 @@ class Round7RegressionAndroidTest {
             )
             val now = Instant.now().toString()
             val ob = ObligationRecord(
-                id = "ob-card-1",
-                name = "招行信用卡账单",
-                kind = "credit_card_bill",
+                id = "ob-rent-1",
+                name = "每月房租",
+                kind = "other_mandatory",
                 linkedCashAccountId = bank.id,
                 amountMinor = 250_000L,
                 currency = "CNY",
@@ -660,382 +605,4 @@ class Round7RegressionAndroidTest {
         assertNotNull(set.kdjJ.last())
     }
 
-    // -------------------------------------------------------------------------
-    // Round 7.2: Credit Card Profile Codec, Due-Date Engine, Offline Dedupe & Privacy Canary 8362517
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun creditCardProfileCodecRoundTripLegacyMigrationAndManualNotesPreservation() {
-        val original = CreditCardProfileMeta(
-            issuer = "招商银行 / CMB",
-            last4 = "card-8899",
-            creditLimitMinor = 5_000_000L, // CNY 50,000.00
-            billingDay = 5,
-            dueDay = 25,
-            remindDaysBefore = listOf(0, 3, 1, 3),
-            reminderEnabled = true,
-            repayMode = CreditCardProfileMeta.REPAY_MODE_AUTO_DEBIT,
-            memo = "免年费需年刷满 6 笔\nLinked to CMB checking auto-pay",
-        )
-        val encoded = CreditCardProfileCodec.encode(original)
-        assertTrue(encoded.startsWith(CreditCardProfileCodec.PREFIX))
-
-        val decoded = CreditCardProfileCodec.decode(encoded, currency = "CNY")
-        assertEquals("招商银行 / CMB", decoded.issuer)
-        assertEquals("8899", decoded.last4)
-        assertEquals(5_000_000L, decoded.creditLimitMinor)
-        assertEquals(5, decoded.billingDay)
-        assertEquals(25, decoded.dueDay)
-        assertEquals(listOf(3, 1, 0), decoded.remindDaysBefore)
-        assertTrue(decoded.reminderEnabled)
-        assertEquals(CreditCardProfileMeta.REPAY_MODE_AUTO_DEBIT, decoded.repayMode)
-        assertEquals("免年费需年刷满 6 笔\nLinked to CMB checking auto-pay", decoded.memo)
-
-        // Seamless legacy `limit=..;billDay=..;dueDay=..` parsing + extra text preservation
-        val legacy = CreditCardProfileCodec.decode(
-            rawNotes = "limit=80000;billDay=18;dueDay=6;主刷餐饮与差旅",
-            currency = "CNY",
-            fallbackInstitution = "工商银行",
-        )
-        assertEquals(8_000_000L, legacy.creditLimitMinor)
-        assertEquals(18, legacy.billingDay)
-        assertEquals(6, legacy.dueDay)
-        assertEquals("工商银行", legacy.issuer)
-        assertEquals("主刷餐饮与差旅", legacy.memo)
-
-        // Pure plain-text note must NEVER be lost
-        val plain = CreditCardProfileCodec.decode(
-            rawNotes = "备用卡，仅绑定海外订阅服务",
-            currency = "USD",
-            fallbackInstitution = "Chase",
-        )
-        assertEquals("Chase", plain.issuer)
-        assertEquals("备用卡，仅绑定海外订阅服务", plain.memo)
-        assertEquals(null, plain.creditLimitMinor)
-
-        // JPY 0-decimal legacy limit
-        val jpyLegacy = CreditCardProfileCodec.decode("limit=500000;billDay=10;dueDay=27", currency = "JPY")
-        assertEquals(500_000L, jpyLegacy.creditLimitMinor)
-    }
-
-    @Test
-    fun creditCardReminderEngineCycleClampingCrossMonthTriggersDedupeAndOfflinePersistence() = runBlocking {
-        // 1. Feb 28/29 month-end clamping (`dueDay = 31`)
-        val febCommon = CreditCardReminderEngine.computeCycleDates(
-            today = LocalDate.of(2026, 2, 25),
-            billingDay = 10,
-            dueDay = 31,
-            usedMinor = 100_00L,
-        )
-        assertEquals(LocalDate.of(2026, 2, 28), febCommon.nextDueDate)
-        assertEquals(3, febCommon.daysUntilDue)
-        assertFalse(febCommon.isOverdue)
-
-        val febLeap = CreditCardReminderEngine.computeCycleDates(
-            today = LocalDate.of(2028, 2, 26),
-            billingDay = 10,
-            dueDay = 31,
-            usedMinor = 100_00L,
-        )
-        assertEquals(LocalDate.of(2028, 2, 29), febLeap.nextDueDate)
-        assertEquals(3, febLeap.daysUntilDue)
-        assertFalse(febLeap.isOverdue)
-
-        // 2. Cross-month cycle (`dueDay < billingDay`: bill day 25, due day 15 -> next month!)
-        val crossMonth = CreditCardReminderEngine.computeCycleDates(
-            today = LocalDate.of(2026, 2, 26),
-            billingDay = 25,
-            dueDay = 15,
-            usedMinor = 250_00L,
-        )
-        assertEquals(LocalDate.of(2026, 3, 25), crossMonth.nextStatementDate)
-        assertEquals(LocalDate.of(2026, 3, 15), crossMonth.nextDueDate)
-        assertEquals(17, crossMonth.daysUntilDue)
-
-        // 3. Real SQLite ledger spend + utilization + T-3 / T-1 / T-0 / Overdue + Dedupe + 90-key cap
-        val env = createEnv()
-        try {
-            val encodedMeta = CreditCardProfileCodec.encode(
-                CreditCardProfileMeta(
-                    issuer = "招商银行",
-                    last4 = "6688",
-                    creditLimitMinor = 1_000_000L, // CNY 10,000.00
-                    billingDay = 25,
-                    dueDay = 15,
-                    remindDaysBefore = listOf(3, 1, 0),
-                    reminderEnabled = true,
-                    repayMode = CreditCardProfileMeta.REPAY_MODE_MANUAL,
-                    memo = "日常主刷卡",
-                ),
-            )
-            val card = env.accountRepo.createAccount(
-                name = "招行白金卡",
-                institution = "招商银行",
-                accountType = AccountType.CREDIT_CARD,
-                defaultCurrency = "CNY",
-                defaultTrackingMode = TrackingMode.BALANCE_ONLY,
-                includeInInvestment = false,
-                notes = encodedMeta,
-            )
-            env.ledgerRepo.recordCreditCardSpend(
-                creditCardAccountId = card.id,
-                amountMinor = 250_000L, // CNY 2,500.00 -> 25.0% utilization (2500 bps)
-                currency = "CNY",
-                businessDate = "2026-03-01",
-                note = "商超消费",
-            )
-
-            val accounts = env.accountRepo.listAccounts(includeArchived = false)
-            val events = env.ledgerRepo.listAllEvents()
-            val cash = env.ledgerRepo.listAllCashEntries()
-            val usedByCard = CreditCardReminderEngine.computeCardUsedBalancesMinor(accounts, events, cash, "2026-03-12")
-            assertEquals(250_000L, usedByCard[card.id])
-
-            // T-3 (2026-03-12 -> due 2026-03-15)
-            val snapT3 = CreditCardReminderEngine.evaluateSnapshots(accounts, usedByCard, LocalDate.of(2026, 3, 12))
-            assertEquals(1, snapT3.size)
-            assertEquals(250_000L, snapT3[0].usedMinor)
-            assertEquals(750_000L, snapT3[0].availableLimitMinor)
-            assertEquals(2500, snapT3[0].utilizationBps)
-            assertTrue(snapT3[0].isWithinReminderWindow)
-            assertTrue(snapT3[0].isUrgentForInAppBanner)
-
-            val remT3 = CreditCardReminderEngine.evaluateDueReminders(snapT3)
-            assertEquals(1, remT3.size)
-            assertEquals("cc:${card.id}:2026-03-15:T3", remT3[0].dedupeKey)
-            // Dedupe suppresses repeat fire for T-3
-            assertTrue(CreditCardReminderEngine.evaluateDueReminders(snapT3, firedKeys = setOf(remT3[0].dedupeKey)).isEmpty())
-
-            // T-1 (2026-03-14)
-            val remT1 = CreditCardReminderEngine.evaluateDueReminders(
-                CreditCardReminderEngine.evaluateSnapshots(accounts, usedByCard, LocalDate.of(2026, 3, 14)),
-            )
-            assertEquals(1, remT1.size)
-            assertEquals("cc:${card.id}:2026-03-15:T1", remT1[0].dedupeKey)
-
-            // T-0 (2026-03-15)
-            val remT0 = CreditCardReminderEngine.evaluateDueReminders(
-                CreditCardReminderEngine.evaluateSnapshots(accounts, usedByCard, LocalDate.of(2026, 3, 15)),
-            )
-            assertEquals(1, remT0.size)
-            assertEquals("cc:${card.id}:2026-03-15:T0", remT0[0].dedupeKey)
-
-            // Overdue (2026-03-17, 2 days past due with unpaid balance > 0)
-            val snapOverdue = CreditCardReminderEngine.evaluateSnapshots(accounts, usedByCard, LocalDate.of(2026, 3, 17))
-            assertTrue(snapOverdue[0].isOverdue)
-            assertEquals(-2, snapOverdue[0].daysUntilDue)
-            val remOverdue = CreditCardReminderEngine.evaluateDueReminders(snapOverdue)
-            assertEquals(1, remOverdue.size)
-            assertTrue(remOverdue[0].isOverdue)
-            assertEquals("cc:${card.id}:2026-03-15:T-2", remOverdue[0].dedupeKey)
-
-            // Once balance is paid off (usedMinor == 0), 2026-03-17 is NOT overdue and rolls to 2026-04-15!
-            val snapPaid = CreditCardReminderEngine.evaluateSnapshots(accounts, mapOf(card.id to 0L), LocalDate.of(2026, 3, 17))
-            assertFalse(snapPaid[0].isOverdue)
-            assertEquals(LocalDate.of(2026, 4, 15), snapPaid[0].nextDueDate)
-
-            // PreferencesRepository fired key persistence & 90-key retention cap
-            val hundredKeys = (1..105).map { idx -> "cc:card:2026-03-15:T$idx" }
-            env.prefsRepo.saveFiredCreditCardReminderKeys(hundredKeys)
-            val persisted = env.prefsRepo.loadFiredCreditCardReminderKeys()
-            assertEquals(90, persisted.size)
-            assertEquals("cc:card:2026-03-15:T16", persisted.first())
-            assertEquals("cc:card:2026-03-15:T105", persisted.last())
-        } finally {
-            env.helper.close()
-            env.cacheHelper.close()
-        }
-    }
-
-    @Test
-    fun creditCardDueReminderNotificationZeroLeakAgainstPrivacyCanary8362517() {
-        val canary = "8362517"
-        val encodedMeta = CreditCardProfileCodec.encode(
-            CreditCardProfileMeta(
-                issuer = "测试银行",
-                last4 = "1234",
-                creditLimitMinor = 83_625_170L, // 836,251.70
-                billingDay = 5,
-                dueDay = 20,
-                remindDaysBefore = listOf(3, 1, 0),
-                reminderEnabled = true,
-                repayMode = CreditCardProfileMeta.REPAY_MODE_AUTO_DEBIT,
-                memo = "私密备注含金丝雀 $canary 绝不可出现在锁屏通知中",
-            ),
-        )
-        val fakeCard = AccountRecord(
-            id = "acc-canary-cc",
-            name = "金丝雀信用卡",
-            institution = "测试银行",
-            accountType = AccountType.CREDIT_CARD,
-            defaultCurrency = "CNY",
-            defaultTrackingMode = TrackingMode.BALANCE_ONLY,
-            isLiquidCash = false,
-            includeInInvestment = false,
-            groupId = "grp-net-worth",
-            notes = encodedMeta,
-            archived = false,
-            createdAt = "2026-01-01T00:00:00Z",
-            updatedAt = "2026-01-01T00:00:00Z",
-        )
-
-        val datesToCheck = listOf(
-            LocalDate.of(2026, 3, 17), // T-3
-            LocalDate.of(2026, 3, 20), // T-0
-            LocalDate.of(2026, 3, 22), // Overdue T-2
-        )
-        for (d in datesToCheck) {
-            val snap = CreditCardReminderEngine.buildSnapshot(
-                account = fakeCard,
-                usedMinor = 8_362_517L, // CNY 83,625.17 — exact Privacy Canary 8362517!
-                today = d,
-            )
-            val reminders = CreditCardReminderEngine.evaluateDueReminders(listOf(snap))
-            assertEquals("Expected reminder to trigger on $d", 1, reminders.size)
-            val r = reminders[0]
-            val allNotifText = listOf(r.titleZh, r.bodyZh, r.titleEn, r.bodyEn).joinToString(" | ")
-            assertFalse("Notification leaked raw canary $canary: $allNotifText", allNotifText.contains(canary))
-            assertFalse("Notification leaked formatted canary 83,625: $allNotifText", allNotifText.contains("83,625"))
-            assertFalse("Notification leaked formatted canary 83625: $allNotifText", allNotifText.contains("83625"))
-            assertFalse("Notification leaked memo text: $allNotifText", allNotifText.contains("私密备注"))
-        }
-
-        // Verify PrivacyFormatters masks manual memo cleanly when privacyMasked = true
-        val maskedMemo = PrivacyFormatters.maskSensitiveText("私密备注 $canary", privacyMasked = true)
-        assertFalse("Masked memo must never leak canary $canary", maskedMemo.contains(canary))
-    }
-
-    @Test
-    fun creditCardBannerDismissalPersistenceAndSettingsFeatureReminderToggles() = runBlocking {
-        val env = createEnv()
-        try {
-            val encodedMeta = CreditCardProfileCodec.encode(
-                CreditCardProfileMeta(
-                    issuer = "招商银行",
-                    last4 = "9900",
-                    creditLimitMinor = 2_000_000L,
-                    billingDay = 5,
-                    dueDay = 20,
-                    remindDaysBefore = listOf(3, 1, 0),
-                    reminderEnabled = true,
-                    repayMode = CreditCardProfileMeta.REPAY_MODE_MANUAL,
-                    memo = "日常主卡",
-                ),
-            )
-            val card = env.accountRepo.createAccount(
-                name = "招行测试卡",
-                institution = "招商银行",
-                accountType = AccountType.CREDIT_CARD,
-                defaultCurrency = "CNY",
-                defaultTrackingMode = TrackingMode.BALANCE_ONLY,
-                includeInInvestment = false,
-                notes = encodedMeta,
-            )
-            val accounts = env.accountRepo.listAccounts(includeArchived = false)
-            val snapMar19 = CreditCardReminderEngine.evaluateSnapshots(
-                accounts = accounts,
-                usedBalanceByAccountId = mapOf(card.id to 50_000L),
-                today = LocalDate.of(2026, 3, 19), // T-1 before 2026-03-20
-            )
-
-            // Default preferences: both creditCardFeatureEnabled & creditCardRemindersEnabled == true
-            val defaultPrefs = env.prefsRepo.load()
-            assertTrue(defaultPrefs.creditCardFeatureEnabled)
-            assertTrue(defaultPrefs.creditCardRemindersEnabled)
-
-            // (a) Banner dismissal persists by `accountId + dueDateIso` and suppresses re-display for that cycle,
-            //     while automatically re-appearing for the NEXT billing cycle (`2026-04-20`)!
-            val beforeDismiss = CreditCardReminderEngine.filterUrgentBanners(
-                snapshots = snapMar19,
-                featureEnabled = true,
-                remindersEnabled = true,
-                dismissedBannerKeys = env.prefsRepo.loadDismissedCreditCardBannerKeys(),
-            )
-            assertEquals(1, beforeDismiss.size)
-            val dismissKey = CreditCardReminderEngine.bannerDismissKey(card.id, "2026-03-20")
-            assertEquals("cc_banner:${card.id}:2026-03-20", dismissKey)
-
-            env.prefsRepo.dismissCreditCardBannerKeys(listOf(dismissKey))
-            val persistedDismissed = env.prefsRepo.loadDismissedCreditCardBannerKeys()
-            assertTrue(dismissKey in persistedDismissed)
-
-            val afterDismiss = CreditCardReminderEngine.filterUrgentBanners(
-                snapshots = snapMar19,
-                featureEnabled = true,
-                remindersEnabled = true,
-                dismissedBannerKeys = persistedDismissed,
-            )
-            assertTrue("Dismissed cycle banner must remain suppressed", afterDismiss.isEmpty())
-
-            // Next cycle (2026-04-19 -> due 2026-04-20) must reappear cleanly!
-            val snapApr19 = CreditCardReminderEngine.evaluateSnapshots(
-                accounts = accounts,
-                usedBalanceByAccountId = mapOf(card.id to 50_000L),
-                today = LocalDate.of(2026, 4, 19),
-            )
-            val nextCycleVisible = CreditCardReminderEngine.filterUrgentBanners(
-                snapshots = snapApr19,
-                featureEnabled = true,
-                remindersEnabled = true,
-                dismissedBannerKeys = persistedDismissed,
-            )
-            assertEquals(1, nextCycleVisible.size)
-
-            // (b) `creditCardFeatureEnabled = false` suppresses reminders & banners WITHOUT deleting card accounts!
-            env.prefsRepo.update { it.copy(creditCardFeatureEnabled = false, creditCardRemindersEnabled = true) }
-            val disabledFeaturePrefs = env.prefsRepo.load()
-            assertFalse(disabledFeaturePrefs.creditCardFeatureEnabled)
-            assertEquals(1, env.accountRepo.listAccounts(includeArchived = false).size)
-            assertTrue(
-                CreditCardReminderEngine.evaluateDueReminders(
-                    snapshots = snapApr19,
-                    featureEnabled = disabledFeaturePrefs.creditCardFeatureEnabled,
-                    remindersEnabled = disabledFeaturePrefs.creditCardRemindersEnabled,
-                ).isEmpty(),
-            )
-            assertTrue(
-                CreditCardReminderEngine.filterUrgentBanners(
-                    snapshots = snapApr19,
-                    featureEnabled = disabledFeaturePrefs.creditCardFeatureEnabled,
-                    remindersEnabled = disabledFeaturePrefs.creditCardRemindersEnabled,
-                ).isEmpty(),
-            )
-
-            // (c) `creditCardFeatureEnabled = true` + `creditCardRemindersEnabled = false`:
-            //     keeps feature enabled while suppressing BOTH reminders and banners!
-            env.prefsRepo.update { it.copy(creditCardFeatureEnabled = true, creditCardRemindersEnabled = false) }
-            val mutedPrefs = env.prefsRepo.load()
-            assertTrue(mutedPrefs.creditCardFeatureEnabled)
-            assertFalse(mutedPrefs.creditCardRemindersEnabled)
-            assertTrue(
-                CreditCardReminderEngine.evaluateDueReminders(
-                    snapshots = snapApr19,
-                    featureEnabled = mutedPrefs.creditCardFeatureEnabled,
-                    remindersEnabled = mutedPrefs.creditCardRemindersEnabled,
-                ).isEmpty(),
-            )
-            assertTrue(
-                CreditCardReminderEngine.filterUrgentBanners(
-                    snapshots = snapApr19,
-                    featureEnabled = mutedPrefs.creditCardFeatureEnabled,
-                    remindersEnabled = mutedPrefs.creditCardRemindersEnabled,
-                ).isEmpty(),
-            )
-
-            // Re-enabling restores reminders immediately with all card data intact!
-            env.prefsRepo.update { it.copy(creditCardFeatureEnabled = true, creditCardRemindersEnabled = true) }
-            val restoredPrefs = env.prefsRepo.load()
-            assertEquals(
-                1,
-                CreditCardReminderEngine.evaluateDueReminders(
-                    snapshots = snapApr19,
-                    featureEnabled = restoredPrefs.creditCardFeatureEnabled,
-                    remindersEnabled = restoredPrefs.creditCardRemindersEnabled,
-                ).size,
-            )
-        } finally {
-            env.helper.close()
-            env.cacheHelper.close()
-        }
-    }
 }

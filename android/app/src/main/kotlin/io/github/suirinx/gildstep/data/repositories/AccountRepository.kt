@@ -145,7 +145,7 @@ class AccountRepository(
         defaultCurrency: String,
         defaultTrackingMode: TrackingMode = defaultTrackingModeFor(accountType),
         institution: String = "",
-        includeInInvestment: Boolean = accountType != AccountType.CREDIT_CARD,
+        includeInInvestment: Boolean = true,
         isLiquidCash: Boolean = accountType in setOf(AccountType.BANK, AccountType.BROKER, AccountType.CASH_WALLET),
         notes: String? = null,
         idOverride: String? = null,
@@ -866,7 +866,7 @@ class AccountRepository(
         const val DEFAULT_NET_WORTH_GROUP_ID = "grp-networth-default"
 
         fun defaultTrackingModeFor(type: AccountType): TrackingMode = when (type) {
-            AccountType.BANK, AccountType.CASH_WALLET, AccountType.CREDIT_CARD -> TrackingMode.BALANCE_ONLY
+            AccountType.BANK, AccountType.CASH_WALLET -> TrackingMode.BALANCE_ONLY
             AccountType.FUND_PLATFORM -> TrackingMode.HOLDINGS_SNAPSHOT
             AccountType.BROKER, AccountType.CRYPTO_EXCHANGE, AccountType.OTHER -> TrackingMode.TRANSACTIONS_FULL
         }

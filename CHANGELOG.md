@@ -1,5 +1,15 @@
 # 更新记录 · What’s new
 
+## [1.3.0] · 2026-12-20
+
+- **聚焦投资组合与个人净资产**：原信用卡管理、账单追踪与还款提醒功能已正式独立拆分为姊妹应用「卡阶 · CardStep」，星阶不再内置信用卡管理、信用卡记账、信用卡提醒及相关设置项，界面与工作流更加清爽专注。
+- **保留周期账单与现金预留**：定期定投计划、定存/理财到期与固定必付款预留（及个人真实可投现金核算）继续完整可用，并支持独立的新增、核销与单笔撤销。
+- **智能管家同步精简**：历史账单查错与本地助手能力同步移除信用卡条目，继续提供 11 项账本规则体检、小白持仓体检与可逆修复体验。
+
+- **Focused on investment portfolios and net worth**: Credit card tracking, billing statements, and card due-date reminders have been extracted into our standalone sister app **CardStep (卡阶 · CardStep)**. Gildstep no longer includes credit card UI, card bookkeeping, card reminders, or card settings, keeping your investment workspace clean and focused.
+- **Recurring plans and cash reserves preserved**: Recurring investment plans (DCA), maturing deposit reminders, mandatory cash reserves, and real investable cash tracking remain fully supported with dedicated creation, payment, and single-entry reversal flows.
+- **Streamlined Smart Steward**: Ledger contradiction checks and local assistant workflows are updated accordingly with 11 focused portfolio and ledger audit rules plus plain-language portfolio checkups.
+
 ## [1.2.0] · 2026-12-20
 
 - 桌面端新增「智能管家」与增强的本地 MCP 双向协同：支持 12 项历史账单矛盾自动纠察与预览修复、通俗易懂的持仓体检与实时行情提醒、运行状态监控与切源建议，以及全权托管 / 逐批确认切换与一键撤销回滚；高危操作与券商实盘委托依然保留人工弹窗确认。

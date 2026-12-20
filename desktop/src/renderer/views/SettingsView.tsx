@@ -11,7 +11,6 @@ import {
   Check,
   CheckCircle2,
   Cloud,
-  CreditCard,
   Database,
   Download,
   ExternalLink,
@@ -570,8 +569,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
     return res
   }
 
-  const [creditCardFeatureOverride, setCreditCardFeatureOverride] = useState<boolean | null>(null)
-  const [creditCardRemindersOverride, setCreditCardRemindersOverride] = useState<boolean | null>(null)
   const [brokerUnlockConfirmOpen, setBrokerUnlockConfirmOpen] = useState(false)
   const [updatingBrokerLock, setUpdatingBrokerLock] = useState(false)
   const brokerConfig = useAppStore((s) => s.brokerLiveConfig)
@@ -613,43 +610,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
       pushToast({ tone: 'danger', title: t('saveFailed') })
     } finally {
       setUpdatingBrokerLock(false)
-    }
-  }
-  const creditCardFeatureEnabled =
-    creditCardFeatureOverride ?? (settings?.creditCardFeatureEnabled ?? true)
-  const creditCardRemindersEnabled =
-    creditCardRemindersOverride ?? (settings?.creditCardRemindersEnabled ?? true)
-
-  useEffect(() => {
-    setCreditCardFeatureOverride(null)
-  }, [settings?.creditCardFeatureEnabled])
-
-  useEffect(() => {
-    setCreditCardRemindersOverride(null)
-  }, [settings?.creditCardRemindersEnabled])
-
-  const handleToggleCreditCardFeature = async () => {
-    const next = !creditCardFeatureEnabled
-    setCreditCardFeatureOverride(next)
-    const res = await savePartialSettings(
-      { creditCardFeatureEnabled: next },
-      t('v1:r72.creditCard.settingsFeatureSaved')
-    )
-    if (res && !res.ok) {
-      setCreditCardFeatureOverride(null)
-    }
-  }
-
-  const handleToggleCreditCardReminders = async () => {
-    if (!creditCardFeatureEnabled) return
-    const next = !creditCardRemindersEnabled
-    setCreditCardRemindersOverride(next)
-    const res = await savePartialSettings(
-      { creditCardRemindersEnabled: next },
-      t('v1:r72.creditCard.settingsRemindersSaved')
-    )
-    if (res && !res.ok) {
-      setCreditCardRemindersOverride(null)
     }
   }
 
@@ -2467,100 +2427,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
               <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                 {t('v1:r7.dataSource.displayTimezoneDesc')}
               </span>
-            </div>
-          </div>
-
-          {/* Round 7.2b: Granular Credit Card Feature & Due-Date Reminder Toggles */}
-          <div
-            data-testid="settings-credit-card-controls"
-            className="mt-3 space-y-2.5 rounded-[8px] border p-3"
-            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
-          >
-            <div className="flex items-center gap-2 text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              <CreditCard size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-              <span>{t('v1:r72.creditCard.settingsSectionTitle')}</span>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
-                  {t('v1:r72.creditCard.settingsFeatureLabel')}
-                </div>
-                <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                  {t('v1:r72.creditCard.settingsFeatureDesc')}
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={creditCardFeatureEnabled}
-                data-testid="settings-toggle-credit-card-feature"
-                onClick={() => void handleToggleCreditCardFeature()}
-                className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
-                style={{
-                  backgroundColor: creditCardFeatureEnabled ? 'var(--accent)' : 'var(--bg-surface)',
-                  borderColor: creditCardFeatureEnabled ? 'var(--accent)' : 'var(--border-strong)'
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-                  style={{
-                    backgroundColor: creditCardFeatureEnabled ? 'var(--bg-canvas)' : 'var(--ink-muted)',
-                    transform: creditCardFeatureEnabled ? 'translateX(17px)' : 'translateX(2px)'
-                  }}
-                />
-              </button>
-            </div>
-
-            <div
-              className={`flex flex-wrap items-center justify-between gap-3 border-t pt-2.5 ${
-                creditCardFeatureEnabled ? '' : 'opacity-50'
-              }`}
-              style={{ borderColor: 'var(--border-hairline)' }}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
-                  {t('v1:r72.creditCard.settingsRemindersLabel')}
-                </div>
-                <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                  {t('v1:r72.creditCard.settingsRemindersDesc')}
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={creditCardFeatureEnabled && creditCardRemindersEnabled}
-                disabled={!creditCardFeatureEnabled}
-                data-testid="settings-toggle-credit-card-reminders"
-                onClick={() => void handleToggleCreditCardReminders()}
-                className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed"
-                style={{
-                  backgroundColor:
-                    creditCardFeatureEnabled && creditCardRemindersEnabled
-                      ? 'var(--accent)'
-                      : 'var(--bg-surface)',
-                  borderColor:
-                    creditCardFeatureEnabled && creditCardRemindersEnabled
-                      ? 'var(--accent)'
-                      : 'var(--border-strong)'
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-                  style={{
-                    backgroundColor:
-                      creditCardFeatureEnabled && creditCardRemindersEnabled
-                        ? 'var(--bg-canvas)'
-                        : 'var(--ink-muted)',
-                    transform:
-                      creditCardFeatureEnabled && creditCardRemindersEnabled
-                        ? 'translateX(17px)'
-                        : 'translateX(2px)'
-                  }}
-                />
-              </button>
             </div>
           </div>
 

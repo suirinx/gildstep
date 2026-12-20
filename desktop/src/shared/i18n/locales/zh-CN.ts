@@ -23,7 +23,7 @@ import income from './zh-CN/income.json'
 import csvImport from './zh-CN/csvImport.json'
 import entryDialogs from './zh-CN/entryDialogs.json'
 import checkin from './zh-CN/checkin.json'
-import cardDialogs from './zh-CN/cardDialogs.json'
+import obligationDialogs from './zh-CN/obligationDialogs.json'
 import shareCard from './zh-CN/shareCard.json'
 import shortTerm from './zh-CN/shortTerm.json'
 
@@ -53,7 +53,7 @@ export const zhCNLocaleResources = {
   csvImport,
   entryDialogs,
   checkin,
-  cardDialogs,
+  obligationDialogs,
   shareCard,
   shortTerm
 }

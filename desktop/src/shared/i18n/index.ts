@@ -50,8 +50,8 @@ import enEntryDialogs from './locales/en/entryDialogs.json'
 import zhEntryDialogs from './locales/zh-CN/entryDialogs.json'
 import enCheckin from './locales/en/checkin.json'
 import zhCheckin from './locales/zh-CN/checkin.json'
-import enCardDialogs from './locales/en/cardDialogs.json'
-import zhCardDialogs from './locales/zh-CN/cardDialogs.json'
+import enObligationDialogs from './locales/en/obligationDialogs.json'
+import zhObligationDialogs from './locales/zh-CN/obligationDialogs.json'
 import enShareCard from './locales/en/shareCard.json'
 import zhShareCard from './locales/zh-CN/shareCard.json'
 import enShortTerm from './locales/en/shortTerm.json'
@@ -88,7 +88,7 @@ export const resources = {
     csvImport: enCsvImport,
     entryDialogs: enEntryDialogs,
     checkin: enCheckin,
-    cardDialogs: enCardDialogs,
+    obligationDialogs: enObligationDialogs,
     shareCard: enShareCard,
     shortTerm: enShortTerm
   },
@@ -118,7 +118,7 @@ export const resources = {
     csvImport: zhCsvImport,
     entryDialogs: zhEntryDialogs,
     checkin: zhCheckin,
-    cardDialogs: zhCardDialogs,
+    obligationDialogs: zhObligationDialogs,
     shareCard: zhShareCard,
     shortTerm: zhShortTerm
   }

@@ -875,12 +875,15 @@ describe('Unified Economic Event Ledger & Weighted-Average Accounting (Spec V2.2
     expect(allInvCfs).toHaveLength(1)
     expect(allInvCfs[0].amountBaseMinor).toBe(-70000)
 
-    // Replay ALL family net worth scope -> cash↓ & card debt↓ offset => CF = 0!
+    // Replay ALL personal net worth scope (v1.3.0+): credit card liabilities are removed, so
+    // REPAYMENT leaving an in-scope cash account is consistently an external outflow (-$100 / -¥700).
     const familyCfs = classifyExternalCashflow(repayEvent, [], [repayCashEntry], {
       scope: 'net_worth',
       groupScopeKey: ALL_GROUP_SCOPE_KEY
     })
-    expect(familyCfs).toEqual([])
+    expect(familyCfs).toHaveLength(1)
+    expect(familyCfs[0].amountBaseMinor).toBe(-70000)
+    expect(familyCfs[0].direction).toBe('outflow')
   })
 
   it('Acceptance #10: FX attribution — hold $100 unchanged while USD/CNY moves 7.00 -> 7.20 => total CNY gain +¥20, pricePnlMinor = 0, fxPnlMinor = 2000', () => {

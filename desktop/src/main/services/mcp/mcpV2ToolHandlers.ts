@@ -1,16 +1,9 @@
-// MCP v2 Tool Handlers (18 Tools: 6 Read/Audit/Coaching/Diagnostics + 12 Write/UI/Repair/Rollback)
+// MCP v2 Tool Handlers (17 Tools: 6 Read/Audit/Coaching/Diagnostics + 11 Write/UI/Repair/Rollback)
 // and MCP Resources Reader (4 `gildstep://` resources) for Gildstep.
 // Clean modular handler invoked from `mcpService.ts` with strict privacy redaction,
 // snapshot-backed Undo Journal captures, and live post-write refresh signaling.
 
-import { ZodError } from 'zod'
 import { getAppLocale } from '../../../shared/i18n/core'
-import {
-  recordCreditCardActivitySchema,
-  recordRepaymentSchema,
-  upsertCardSchema,
-  upsertStatementSchema
-} from '../../../shared/schemas/ipc'
 import {
   AGENT_UI_COMMAND_ACTIONS,
   CONTRADICTION_RULE_CODES,
@@ -33,11 +26,6 @@ import {
   type SafeRepairOperationInput,
   type ViewScope
 } from '../../../shared/types/domain'
-import type {
-  RecordRepaymentInput,
-  UpsertCardInput,
-  UpsertStatementInput
-} from '../../../shared/types/ipc'
 import {
   buildBeginnerBriefFromRepos,
   executeSafeRepairBatch,
@@ -100,28 +88,6 @@ function parseScope(raw: unknown): ViewScope {
 
 function parseGroupScopeKey(raw: unknown): string {
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim().slice(0, 120) : 'ALL'
-}
-
-function parseWithZodForMcp<T>(
-  schema: { parse: (v: unknown) => T },
-  raw: unknown,
-  label: string
-): T {
-  try {
-    return schema.parse(raw)
-  } catch (err) {
-    if (err instanceof ZodError) {
-      const details = err.issues
-        .map((i) => `${i.path.length > 0 ? i.path.join('.') : 'payload'}: ${i.message}`)
-        .join('; ')
-      throw new McpPolicyError('INVALID_ARGUMENT', `Invalid ${label} payload: ${details}`, 'error')
-    }
-    throw new McpPolicyError(
-      'INVALID_ARGUMENT',
-      err instanceof Error ? err.message : `Invalid ${label} payload`,
-      'error'
-    )
-  }
 }
 
 function assertNotFutureDate(isoDate: string, fieldName: string, nowProvider: () => Date): void {
@@ -441,7 +407,7 @@ export async function executeMcpV2ReadTool(
 }
 
 // ---------------------------------------------------------------------------
-// 2. MCP v2 Write / UI Control / Repair / Rollback Tools (12 Tools)
+// 2. MCP v2 Write / UI Control / Repair / Rollback Tools (11 Tools)
 // ---------------------------------------------------------------------------
 
 export function preValidateMcpV2WriteTool(
@@ -576,38 +542,6 @@ export function preValidateMcpV2WriteTool(
         'targetWeightsBps must be an object mapping bucket keys to integer basis points',
         'error'
       )
-    }
-    return
-  }
-
-  if (toolName === 'manage_credit_cards_or_bills') {
-    if (
-      args.action !== 'upsert_card' &&
-      args.action !== 'upsert_statement' &&
-      args.action !== 'record_repayment' &&
-      args.action !== 'record_card_activity'
-    ) {
-      throw new McpPolicyError(
-        'INVALID_ARGUMENT',
-        'manage_credit_cards_or_bills action must be upsert_card, upsert_statement, record_repayment, or record_card_activity',
-        'error'
-      )
-    }
-    if (!args.payload || typeof args.payload !== 'object' || Array.isArray(args.payload)) {
-      throw new McpPolicyError(
-        'INVALID_ARGUMENT',
-        'manage_credit_cards_or_bills requires a payload object',
-        'error'
-      )
-    }
-    if (args.action === 'upsert_card') {
-      parseWithZodForMcp(upsertCardSchema, args.payload, 'upsert_card')
-    } else if (args.action === 'upsert_statement') {
-      parseWithZodForMcp(upsertStatementSchema, args.payload, 'upsert_statement')
-    } else if (args.action === 'record_repayment') {
-      parseWithZodForMcp(recordRepaymentSchema, args.payload, 'record_repayment')
-    } else if (args.action === 'record_card_activity') {
-      parseWithZodForMcp(recordCreditCardActivitySchema, args.payload, 'record_card_activity')
     }
     return
   }
@@ -1053,101 +987,7 @@ export async function executeMcpV2WriteTool(
     }
   }
 
-  // 11. manage_credit_cards_or_bills
-  if (toolName === 'manage_credit_cards_or_bills') {
-    const action = args.action as
-      | 'upsert_card'
-      | 'upsert_statement'
-      | 'record_repayment'
-      | 'record_card_activity'
-    const payload = args.payload as Record<string, unknown>
-
-    if (action === 'record_card_activity') {
-      if (!repos.maintenanceRepo) {
-        throw new McpPolicyError(
-          'INTERNAL_ERROR',
-          'PortfolioMaintenanceRepository is unavailable for record_card_activity',
-          'error'
-        )
-      }
-      const parsedActivity = parseWithZodForMcp(
-        recordCreditCardActivitySchema,
-        payload,
-        'record_card_activity'
-      )
-      const res = repos.maintenanceRepo.recordCreditCardActivity(parsedActivity)
-      repos.portfolio.invalidateReadCache()
-      return {
-        data: {
-          mode: accessMode,
-          action,
-          result: res,
-          undoEntryId: ctx.undoEntryId ?? null,
-          backupPath: preWriteBackupPath
-        },
-        summary: `Recorded credit card ${res.kind} (${res.ledgerEventId})`,
-        undoEntryId: ctx.undoEntryId ?? null,
-        mutatedLedger: true,
-        affectedEventIds: [res.ledgerEventId]
-      }
-    }
-
-    if (!repos.obligations) {
-      throw new McpPolicyError('INTERNAL_ERROR', 'ObligationsRepository is unavailable', 'error')
-    }
-
-    if (action === 'upsert_card') {
-      const parsedCard = parseWithZodForMcp(upsertCardSchema, payload, 'upsert_card')
-      const card = repos.obligations.upsertCard(parsedCard as UpsertCardInput)
-      return {
-        data: {
-          mode: accessMode,
-          action,
-          card,
-          undoEntryId: ctx.undoEntryId ?? null,
-          backupPath: preWriteBackupPath
-        },
-        summary: `Upserted credit card ${card.id}`,
-        undoEntryId: ctx.undoEntryId ?? null,
-        mutatedLedger: true
-      }
-    }
-
-    if (action === 'upsert_statement') {
-      const parsedStatement = parseWithZodForMcp(upsertStatementSchema, payload, 'upsert_statement')
-      const statement = repos.obligations.upsertStatement(parsedStatement as UpsertStatementInput)
-      return {
-        data: {
-          mode: accessMode,
-          action,
-          statement,
-          undoEntryId: ctx.undoEntryId ?? null,
-          backupPath: preWriteBackupPath
-        },
-        summary: `Upserted credit card statement ${statement.id} (${statement.cycleKey})`,
-        undoEntryId: ctx.undoEntryId ?? null,
-        mutatedLedger: true
-      }
-    }
-
-    const parsedRepayment = parseWithZodForMcp(recordRepaymentSchema, payload, 'record_repayment')
-    const payment = repos.obligations.recordRepayment(parsedRepayment as RecordRepaymentInput)
-    return {
-      data: {
-        mode: accessMode,
-        action,
-        payment,
-        undoEntryId: ctx.undoEntryId ?? null,
-        backupPath: preWriteBackupPath
-      },
-      summary: `Recorded repayment ${payment.id}`,
-      undoEntryId: ctx.undoEntryId ?? null,
-      mutatedLedger: true,
-      affectedEventIds: payment.ledgerEventId ? [payment.ledgerEventId] : []
-    }
-  }
-
-  // 12. undo_last_agent_action
+  // 11. undo_last_agent_action
   if (toolName === 'undo_last_agent_action') {
     if (!repos.undoAgentAction && !repos.agentUndoJournal) {
       throw new McpPolicyError('INTERNAL_ERROR', 'AgentUndoJournal is not configured', 'error')

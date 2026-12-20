@@ -2766,7 +2766,7 @@ export class MergeEngine implements IMergeEngine {
           : (existing?.default_tracking_mode ?? 'transactions_full')
       const includeInInv =
         hints?.includeInInvestment ??
-        (existing ? Number(existing.include_in_investment) === 1 : accType !== 'credit_card')
+        (existing ? Number(existing.include_in_investment) === 1 : true)
       const isLiquid =
         hints?.isLiquidCash ??
         (existing

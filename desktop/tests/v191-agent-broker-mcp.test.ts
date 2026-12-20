@@ -575,11 +575,11 @@ afterEach(async () => {
 describe('v1.9.1 Agent Broker MCP Toolset (46 Tools), Plan A Hard Gate & Context Pack Integration', () => {
   it('1. registers 46 MCP tools (32 read + 10 write + 2 destructive + 2 broker_trade) with strict schemas over HTTP tools/list', async () => {
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
     expect(MCP_BROKER_TRADE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
-    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
+    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(63)
 
     const newReadTools = [
       'get_broker_live_status',
@@ -622,7 +622,7 @@ describe('v1.9.1 Agent Broker MCP Toolset (46 Tools), Plan A Hard Gate & Context
     const parsed = JSON.parse(listRes.body) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string; additionalProperties?: boolean } }> }
     }
-    expect(parsed.result?.tools).toHaveLength(64)
+    expect(parsed.result?.tools).toHaveLength(63)
     for (const def of parsed.result?.tools ?? []) {
       expect(def.inputSchema?.type).toBe('object')
       expect(def.inputSchema?.additionalProperties).toBe(false)

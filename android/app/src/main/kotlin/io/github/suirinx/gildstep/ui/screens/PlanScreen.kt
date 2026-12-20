@@ -51,7 +51,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,12 +69,8 @@ import io.github.suirinx.gildstep.domain.analytics.AutoSipSettlementEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
-import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.DcaPlanRecord
 import io.github.suirinx.gildstep.model.ObligationRecord
-import io.github.suirinx.gildstep.ui.components.CreditCardDueReminderBanner
-import io.github.suirinx.gildstep.ui.components.CreditCardEditorDialog
-import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.PnlBadge
@@ -104,7 +99,6 @@ fun PlanScreen(
     onBack: () -> Unit,
     onOpenDataHealth: () -> Unit,
     onOpenStrategyRebalance: () -> Unit = {},
-    onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -116,15 +110,11 @@ fun PlanScreen(
     var goalAmount by rememberSaveable { mutableStateOf("") }
     var goalDate by rememberSaveable { mutableStateOf(LocalDate.now().plusYears(3).toString()) }
 
-    // Round 7.2: Credit Card Create/Edit Dialog State
-    var showCreditCardDialog by rememberSaveable { mutableStateOf(false) }
-    var editingCreditCardAccount by remember { mutableStateOf<AccountRecord?>(null) }
-
-    // Obligations CRUD Dialog State (fixed bills & credit card statements)
+    // Obligations CRUD Dialog State (fixed bills & mandatory expenses)
     var showObligationDialog by rememberSaveable { mutableStateOf(false) }
     var editingObligationId by rememberSaveable { mutableStateOf<String?>(null) }
     var obName by rememberSaveable { mutableStateOf("") }
-    var obKind by rememberSaveable { mutableStateOf("credit_card_bill") }
+    var obKind by rememberSaveable { mutableStateOf("other_mandatory") }
     var obAccountId by rememberSaveable { mutableStateOf("") }
     var obAmountText by rememberSaveable { mutableStateOf("") }
     var obDayText by rememberSaveable { mutableStateOf("10") }
@@ -133,7 +123,7 @@ fun PlanScreen(
     fun openNewObligationDialog() {
         editingObligationId = null
         obName = ""
-        obKind = "credit_card_bill"
+        obKind = "other_mandatory"
         obAccountId = state.accounts.firstOrNull()?.id.orEmpty()
         obAmountText = ""
         obDayText = "10"
@@ -144,7 +134,7 @@ fun PlanScreen(
     fun openEditObligationDialog(ob: ObligationRecord) {
         editingObligationId = ob.id
         obName = ob.name
-        obKind = ob.kind
+        obKind = if (ob.kind in setOf("dca", "fixed_maturity", "other_mandatory")) ob.kind else "other_mandatory"
         obAccountId = ob.linkedCashAccountId
         obAmountText = MoneyMath.formatCanonicalMinor(ob.amountMinor, ob.currency)
         obDayText = ob.dayOfMonth.toString()
@@ -223,23 +213,6 @@ fun PlanScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Round 7.2: In-App Credit Card Due-Date Reminder Banner (`<= 3 days` or overdue, click-to-dismiss)
-            if (state.creditCardFeatureEnabled && state.urgentCreditCardSnapshots.isNotEmpty()) {
-                item(key = "banner_plan_cc_due") {
-                    CreditCardDueReminderBanner(
-                        urgentCards = state.urgentCreditCardSnapshots,
-                        privacyMasked = privacyMasked,
-                        isZh = isZh,
-                        onRepayCard = { snap -> onOpenQuickRecordForCard("CREDIT_CARD_REPAY", snap.accountId) },
-                        onEditCard = { snap ->
-                            editingCreditCardAccount = state.accounts.firstOrNull { it.id == snap.accountId }
-                            if (editingCreditCardAccount != null) showCreditCardDialog = true
-                        },
-                        onDismiss = { viewModel.dismissCreditCardDueBanners(state.urgentCreditCardSnapshots) },
-                    )
-                }
-            }
-
             // Shortcut to 11-item Data Health Center
             item {
                 val report = state.healthReport
@@ -710,68 +683,12 @@ fun PlanScreen(
                 }
             }
 
-            // Round 7.2: Credit Cards Management Section (Billing Day, Due Day, Limit, Notes & Reminders)
-            if (state.creditCardFeatureEnabled) {
-                item(key = "section_plan_credit_cards") {
-                    SectionCard(
-                        title = if (isZh) "信用卡管理（额度 · 账单日 · 还款日 · 备注）" else "Credit Cards (Limit · Cycle · Notes)",
-                        borderColor = colors.accentBorder,
-                    ) {
-                        if (state.creditCardSnapshots.isEmpty()) {
-                            Text(
-                                text = if (isZh) {
-                                    "暂未添加信用卡。添加后可集中管理信用额度、账单日/还款日、手打备注，并在离线状态下自动触发还款日到期提醒。"
-                                } else {
-                                    "No credit cards yet. Add cards to track credit limits, billing/due cycles, custom notes, and offline due-date reminders."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkMuted,
-                            )
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                state.creditCardSnapshots.forEach { cardSnap ->
-                                    CreditCardSummaryCard(
-                                        snapshot = cardSnap,
-                                        privacyMasked = privacyMasked,
-                                        isZh = isZh,
-                                        onRecordSpend = { onOpenQuickRecordForCard("CREDIT_CARD_SPEND", cardSnap.accountId) },
-                                        onRecordRepay = { onOpenQuickRecordForCard("CREDIT_CARD_REPAY", cardSnap.accountId) },
-                                        onEditCard = {
-                                            editingCreditCardAccount = state.accounts.firstOrNull { it.id == cardSnap.accountId }
-                                            if (editingCreditCardAccount != null) showCreditCardDialog = true
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                editingCreditCardAccount = null
-                                showCreditCardDialog = true
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_plan_add_credit_card"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.accentBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
-                        ) {
-                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text(if (isZh) "添加信用卡" else "Add Credit Card")
-                        }
-                    }
-                }
-            }
-
             // Obligations
             item {
                 SectionCard(title = stringResource(R.string.plan_obligations_section)) {
                     if (state.obligations.isEmpty()) {
                         Text(
-                            text = if (isZh) "暂无固定账单或信用卡账单，点击下方按钮添加。" else "No recurring bills or credit card statements yet.",
+                            text = if (isZh) "暂无固定账单或刚性支出，点击下方按钮添加。" else "No recurring bills or mandatory expenses yet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -803,7 +720,6 @@ fun PlanScreen(
                                         }
                                     }
                                     val kindLabel = when (ob.kind) {
-                                        "credit_card_bill" -> if (isZh) "信用卡账单" else "Card Bill"
                                         "fixed_maturity" -> if (isZh) "固定负债" else "Fixed Debt"
                                         "dca" -> if (isZh) "定期扣款" else "Recurring"
                                         else -> if (isZh) "刚性支出" else "Mandatory"
@@ -863,7 +779,7 @@ fun PlanScreen(
                     ) {
                         Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text(if (isZh) "添加固定账单 / 信用卡账单" else "Add Fixed Bill / Card Statement")
+                        Text(if (isZh) "添加固定账单 / 刚性支出" else "Add Fixed Bill / Mandatory Expense")
                     }
                 }
             }
@@ -1126,7 +1042,7 @@ fun PlanScreen(
         )
     }
 
-    // Add / Edit Obligation Dialog (Fixed Bills & Credit Card Statements)
+    // Add / Edit Obligation Dialog (Fixed Bills & Mandatory Expenses)
     if (showObligationDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showObligationDialog = false },
@@ -1134,7 +1050,7 @@ fun PlanScreen(
             title = {
                 Text(
                     text = if (editingObligationId == null) {
-                        if (isZh) "新增固定账单 / 信用卡账单" else "Add Fixed Bill / Card Statement"
+                        if (isZh) "新增固定账单 / 刚性支出" else "Add Fixed Bill / Mandatory Expense"
                     } else {
                         if (isZh) "编辑账单" else "Edit Bill"
                     },
@@ -1153,18 +1069,17 @@ fun PlanScreen(
                         OutlinedTextField(
                             value = obName,
                             onValueChange = { obName = it },
-                            label = { Text(if (isZh) "账单名称（如 招行信用卡/房租）" else "Bill Name") },
+                            label = { Text(if (isZh) "账单名称（如 房租/物业费）" else "Bill Name") },
                             singleLine = true,
                             colors = gildstepFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         SegmentedPillBar(
-                            items = listOf("credit_card_bill", "other_mandatory", "fixed_maturity"),
+                            items = listOf("other_mandatory", "fixed_maturity"),
                             selectedItem = obKind,
                             onSelect = { obKind = it },
                             labelProvider = { k ->
                                 when (k) {
-                                    "credit_card_bill" -> if (isZh) "信用卡账单" else "Card Bill"
                                     "fixed_maturity" -> if (isZh) "固定负债" else "Fixed Debt"
                                     else -> if (isZh) "日常刚性" else "Mandatory"
                                 }
@@ -1232,45 +1147,6 @@ fun PlanScreen(
                 TextButton(onClick = { showObligationDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
-            },
-        )
-    }
-
-    if (showCreditCardDialog) {
-        val editing = editingCreditCardAccount
-        CreditCardEditorDialog(
-            title = if (editing != null) {
-                if (isZh) "编辑信用卡" else "Edit Credit Card"
-            } else {
-                if (isZh) "添加信用卡" else "Add Credit Card"
-            },
-            initialAccount = editing,
-            defaultCurrency = editing?.defaultCurrency ?: state.baseCurrency,
-            isZh = isZh,
-            privacyMasked = privacyMasked,
-            onDismiss = {
-                showCreditCardDialog = false
-                editingCreditCardAccount = null
-            },
-            onSave = { name, inst, currency, encodedNotes ->
-                if (editing != null) {
-                    viewModel.updateCreditCardAccount(
-                        accountId = editing.id,
-                        name = name,
-                        institution = inst,
-                        currency = currency,
-                        encodedNotes = encodedNotes,
-                    )
-                } else {
-                    viewModel.createCreditCardAccount(
-                        name = name,
-                        institution = inst,
-                        currency = currency,
-                        encodedNotes = encodedNotes,
-                    )
-                }
-                showCreditCardDialog = false
-                editingCreditCardAccount = null
             },
         )
     }

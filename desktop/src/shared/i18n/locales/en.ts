@@ -23,7 +23,7 @@ import income from './en/income.json'
 import csvImport from './en/csvImport.json'
 import entryDialogs from './en/entryDialogs.json'
 import checkin from './en/checkin.json'
-import cardDialogs from './en/cardDialogs.json'
+import obligationDialogs from './en/obligationDialogs.json'
 import shareCard from './en/shareCard.json'
 import shortTerm from './en/shortTerm.json'
 
@@ -53,7 +53,7 @@ export const enLocaleResources = {
   csvImport,
   entryDialogs,
   checkin,
-  cardDialogs,
+  obligationDialogs,
   shareCard,
   shortTerm
 }

@@ -1242,15 +1242,6 @@ describe('v0.12.0 DecisionWorkbenchService integration & strict read-only invari
       includeInInvestment: true,
       groupId: 'grp-default-invest'
     })
-    const accCard = repos.portfolio.upsertAccount({
-      name: '信用卡账户',
-      institution: '招商银行',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: 'grp-default-invest'
-    })
 
     const assetEtf = repos.portfolio.upsertAsset({
       symbol: '510300',
@@ -1515,33 +1506,20 @@ describe('v0.12.0 DecisionWorkbenchService integration & strict read-only invari
       ]
     })
 
-    // Seed credit card with a 30,000 CNY statement due in 10 days (2026-06-25) -> 30d obligation reserve = 30,000 CNY
-    const card = repos.obligations.upsertCard({
-      accountId: accCard.id,
-      cardName: '招行主卡',
-      issuer: '招商银行',
-      last4: '8888',
-      creditLimitMinor: toMinorUnits(100_000, 'CNY'),
+    // Seed a 30,000 CNY mandatory recurring obligation due in 10 days (2026-06-25) -> 30d obligation reserve = 30,000 CNY
+    repos.obligations.upsertRecurringObligation({
+      name: '固定月度刚性支出',
+      kind: 'other_mandatory',
+      linkedCashAccountId: accCash.id,
+      amountMinor: toMinorUnits(30_000, 'CNY'),
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: accCash.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1, 0],
-      remindTimeHhmm: '09:00'
+      remindTimeHhmm: '09:00',
+      active: true
     })
-    repos.obligations.upsertStatement({
-      cardId: card.id,
-      cycleKey: '2026-06',
-      statementDate: '2026-06-05',
-      dueDate: '2026-06-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: accCash.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(30_000, 'CNY')
-    })
+    repos.obligations.ensureMonthlyInstances('2026-06-15', 0)
 
     // Seed rebalance target
     repos.portfolio.saveRebalanceTarget({

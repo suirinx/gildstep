@@ -17,11 +17,9 @@ import type {
   BenchmarkPointRecord,
   BuyAndHoldComparisonResult,
   CalibrationEntryRecord,
-  CardStatementRecord,
   CashEntryRecord,
   ComputedPosition,
   CreateBlendBenchmarkInput,
-  CreditCardRecord,
   CurrencyCode,
   FxRateRecord,
   HeatmapAndRiskResult,
@@ -30,7 +28,6 @@ import type {
   LedgerEventRecord,
   LedgerEventWithEntries,
   ObligationInstanceRecord,
-  PaymentAllocationRecord,
   PortfolioSnapshotRecord,
   PositionEntryRecord,
   QuoteCacheRecord,
@@ -96,22 +93,18 @@ import {
   pickBestObservationForDate,
   resolveAnalyticsScope,
   toMarketCalendarDate,
-  type AllocationRow,
   type BenchmarkDefinitionRow,
   type BenchmarkPointRow,
-  type CardRow,
   type InstanceRow,
   type LedgerDataSnapshot,
   type PaymentRow,
   type PriceObservationRow,
   type QuoteRow,
   type RecurringRow,
-  type SnapshotRow,
-  type StatementRow
+  type SnapshotRow
 } from './portfolioRowMappers'
 import {
   buildHistoricalQuotesForDate,
-  computeTotalCreditCardDebtBaseMinor,
   loadAssetManualPriceHistory,
   loadHistoricalFxForDate,
   resolveAssetManualPriceForDate
@@ -728,7 +721,6 @@ export function getBuyAndHoldComparisonHelper(
     startDate
   )
 
-  const accountsById = new Map(data.accounts.map((a) => [a.id, a]))
   const initialHoldings: ShadowInitialHolding[] = []
   const initialCash: ShadowInitialCash[] = []
   const frozenLedgerAssets: Array<{ assetId: string; instrumentId: string; shadowKey: string }> = []
@@ -779,8 +771,6 @@ export function getBuyAndHoldComparisonHelper(
   }
 
   for (const cb of startCashBalances) {
-    const acc = accountsById.get(cb.accountId)
-    if (acc?.accountType === 'credit_card') continue
     if (!isInScope(cb.includeInInvestment, cb.groupId, target)) continue
     if (cb.totalMinor !== 0) {
       neededCurrencies.add(cb.currency)
@@ -1731,22 +1721,13 @@ export function getSankeyAndXrayHelper(
     isInScope(cb.includeInInvestment, cb.groupId, target)
   )
 
-  // Liabilities strictly isolated from asset flow conservation
+  // Liabilities strictly isolated from asset flow conservation (v1.3.0: live credit card debt is 0)
   let totalLiabilitiesBaseMinor = 0
   if (target.scope === 'net_worth') {
     for (const pos of scopedPositions) {
       if (pos.asset.assetClass === 'liability' && pos.marketValueBaseMinor !== null) {
         totalLiabilitiesBaseMinor += Math.abs(pos.marketValueBaseMinor)
       }
-    }
-    if (target.groupScopeKey === ALL_GROUP_SCOPE_KEY) {
-      const cardDebt = computeTotalCreditCardDebtBaseMinor(
-        deps.engine,
-        baseCurrency,
-        data.fxRateMap,
-        asOfDate
-      )
-      totalLiabilitiesBaseMinor += cardDebt.debtBaseMinor
     }
   }
 
@@ -1759,106 +1740,77 @@ export function getSankeyAndXrayHelper(
     { baseCurrency, fxRates: data.fxRateMap }
   )
 
-  // Compute available liquid cash (in net_worth/ALL, deduct mandatory obligation reserves within window)
+  // Compute available liquid cash (in net_worth/ALL, deduct non-card mandatory obligation reserves within window)
   let availableLiquidCashBaseMinor: number | undefined
   if (target.scope === 'net_worth' && target.groupScopeKey === ALL_GROUP_SCOPE_KEY) {
-    const cards = deps.engine.all<CardRow>('SELECT * FROM credit_cards').map((r): CreditCardRecord => ({
-      id: r.id,
-      accountId: r.account_id,
-      cardName: r.card_name,
-      issuer: r.issuer,
-      last4: r.last4,
-      creditLimitMinor: r.credit_limit_minor,
-      currency: r.currency,
-      calendarTz: r.calendar_tz,
-      statementDay: r.statement_day,
-      dueDayType: r.due_day_type,
-      dueDayValue: r.due_day_value,
-      dueMonthOffset: r.due_month_offset,
-      defaultCashAccountId: r.default_cash_account_id,
-      repayMode: r.repay_mode,
-      remindDaysJson: r.remind_days_json,
-      remindTimeHhmm: r.remind_time_hhmm,
-      active: Number(r.active) === 1,
-      notes: r.notes ?? null
-    }))
-    const statements = deps.engine.all<StatementRow>('SELECT * FROM credit_card_statements').map(
-      (r): CardStatementRecord => ({
-        id: r.id,
-        cardId: r.card_id,
-        cycleKey: r.cycle_key,
-        statementDate: r.statement_date,
-        dueDate: r.due_date,
-        currency: r.currency,
-        linkedCashAccountIdSnapshot: r.linked_cash_account_id_snapshot,
-        priorBalanceCarriedMinor: r.prior_balance_carried_minor,
-        newChargesMinor: r.new_charges_minor,
-        adjustmentsMinor: r.adjustments_minor,
-        statementTotalMinor: r.statement_total_minor,
-        unbilledAmountMinor: r.unbilled_amount_minor,
-        status: r.status
-      })
-    )
-    const payments = deps.engine.all<PaymentRow>('SELECT * FROM repayment_payments').map(
-      (r): RepaymentPaymentRecord => ({
-        id: r.id,
-        targetKind: r.target_kind,
-        statementId: r.statement_id,
-        obligationInstanceId: r.obligation_instance_id,
-        cycleKey: r.cycle_key,
-        ledgerEventId: r.ledger_event_id,
-        idempotencyKey: r.idempotency_key,
-        billCurrency: r.bill_currency,
-        billOffsetMinor: r.bill_offset_minor,
-        cashCurrency: r.cash_currency,
-        cashDeductedMinor: r.cash_deducted_minor,
-        fxRateMicros: r.fx_rate_micros,
-        paidAt: r.paid_at,
-        status: r.status,
-        reversesPaymentId: r.reverses_payment_id
-      })
-    )
-    const allocations = deps.engine.all<AllocationRow>('SELECT * FROM payment_allocations').map(
-      (r): PaymentAllocationRecord => ({
-        paymentId: r.payment_id,
-        statementId: r.statement_id,
-        allocatedMinor: r.allocated_minor
-      })
-    )
-    const recurring = deps.engine.all<RecurringRow>('SELECT * FROM recurring_obligations').map(
-      (r): RecurringObligationRecord => ({
-        id: r.id,
-        name: r.name,
-        kind: r.kind,
-        targetAssetId: r.target_asset_id,
-        linkedCashAccountId: r.linked_cash_account_id,
-        amountMinor: r.amount_minor,
-        currency: r.currency,
-        dayOfMonth: r.day_of_month,
-        repayMode: r.repay_mode,
-        remindDaysJson: r.remind_days_json,
-        remindTimeHhmm: r.remind_time_hhmm,
-        active: Number(r.active) === 1
-      })
-    )
-    const instances = deps.engine.all<InstanceRow>('SELECT * FROM obligation_instances').map(
-      (r): ObligationInstanceRecord => ({
-        id: r.id,
-        obligationId: r.obligation_id,
-        cycleKey: r.cycle_key,
-        dueDate: r.due_date,
-        expectedAmountMinor: r.expected_amount_minor,
-        currency: r.currency,
-        linkedCashAccountIdSnapshot: r.linked_cash_account_id_snapshot,
-        status: r.status
-      })
-    )
+    const payments = deps.engine
+      .all<PaymentRow>(
+        "SELECT * FROM repayment_payments WHERE target_kind = 'obligation_instance'"
+      )
+      .map(
+        (r): RepaymentPaymentRecord => ({
+          id: r.id,
+          targetKind: r.target_kind,
+          statementId: r.statement_id,
+          obligationInstanceId: r.obligation_instance_id,
+          cycleKey: r.cycle_key,
+          ledgerEventId: r.ledger_event_id,
+          idempotencyKey: r.idempotency_key,
+          billCurrency: r.bill_currency,
+          billOffsetMinor: r.bill_offset_minor,
+          cashCurrency: r.cash_currency,
+          cashDeductedMinor: r.cash_deducted_minor,
+          fxRateMicros: r.fx_rate_micros,
+          paidAt: r.paid_at,
+          status: r.status,
+          reversesPaymentId: r.reverses_payment_id
+        })
+      )
+    const recurring = deps.engine
+      .all<RecurringRow>(
+        "SELECT * FROM recurring_obligations WHERE kind IN ('dca', 'fixed_maturity', 'other_mandatory')"
+      )
+      .map(
+        (r): RecurringObligationRecord => ({
+          id: r.id,
+          name: r.name,
+          kind: r.kind,
+          targetAssetId: r.target_asset_id,
+          linkedCashAccountId: r.linked_cash_account_id,
+          amountMinor: r.amount_minor,
+          currency: r.currency,
+          dayOfMonth: r.day_of_month,
+          repayMode: r.repay_mode,
+          remindDaysJson: r.remind_days_json,
+          remindTimeHhmm: r.remind_time_hhmm,
+          active: Number(r.active) === 1
+        })
+      )
+    const instances = deps.engine
+      .all<InstanceRow>(
+        `SELECT oi.*
+         FROM obligation_instances oi
+         INNER JOIN recurring_obligations ro ON ro.id = oi.obligation_id
+         WHERE ro.kind IN ('dca', 'fixed_maturity', 'other_mandatory')`
+      )
+      .map(
+        (r): ObligationInstanceRecord => ({
+          id: r.id,
+          obligationId: r.obligation_id,
+          cycleKey: r.cycle_key,
+          dueDate: r.due_date,
+          expectedAmountMinor: r.expected_amount_minor,
+          currency: r.currency,
+          linkedCashAccountIdSnapshot: r.linked_cash_account_id_snapshot,
+          status: r.status
+        })
+      )
     const cashMetrics = computeCashMetricsAndShortfalls({
       cashBalances: allCashBalances,
-      cards,
-      statements,
+      cards: [],
+      statements: [],
       payments,
-      allocations,
+      allocations: [],
       recurringObligations: recurring,
       obligationInstances: instances,
       asOfDate,

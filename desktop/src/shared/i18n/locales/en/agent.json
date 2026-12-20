@@ -167,7 +167,7 @@
   },
   "audit": {
     "title": "One-Click Ledger Audit & Repair",
-    "subtitle": "Runs 12 deterministic local rules to catch duplicates, missed splits, missing FX, and formula mismatches—no external model needed.",
+    "subtitle": "Runs 11 deterministic local rules to catch duplicates, missed splits, missing FX, and formula mismatches—no external model needed.",
     "runBtn": "Scan Ledger",
     "rescanBtn": "Re-Scan",
     "scanning": "Scanning...",
@@ -177,7 +177,7 @@
     "warnCount": "{{count}} warning(s)",
     "infoCount": "{{count}} info",
     "cleanTitle": "Your ledger looks clean—no contradictions found",
-    "cleanDesc": "All 12 historical ledger checks passed with consistent amounts, order sequence, and FX rates.",
+    "cleanDesc": "All 11 historical ledger checks passed with consistent amounts, order sequence, and FX rates.",
     "emptyTitle": "Run a local ledger audit",
     "emptyDesc": "Click Scan Ledger above to detect historical inconsistencies and build safe repair steps.",
     "repairAllBtn": "Auto-Repair All Fixable ({{count}})",
@@ -217,14 +217,13 @@
       "orphan_or_dangling_records": "Orphan Record or Stale Pending Fund",
       "missing_or_stale_tx_fx": "Missing or Stale Transaction FX",
       "abnormal_fee_or_tax_ratio": "Unusual Fee or Tax Ratio",
-      "credit_card_statement_drift": "Credit Card Statement Drift",
       "snapshot_vs_replay_drift": "Snapshot vs. Replay Drift",
       "reconciliation_lock_breach": "Reconciliation Lock Breach"
     }
   },
   "coach": {
     "title": "Plain-Language Portfolio Checkup & Live Coaching",
-    "subtitle": "Summarizes key risks, live quote freshness, 7-day held earnings, and upcoming card bills locally—works cleanly without any LLM.",
+    "subtitle": "Summarizes key risks, live quote freshness, 7-day held earnings, and cash reserve status locally—works cleanly without any LLM.",
     "runBtn": "Run Checkup",
     "refreshBtn": "Refresh Checkup",
     "loading": "Generating checkup...",
@@ -234,7 +233,7 @@
     "aiPolishTitle": "Local AI Plain-Language Takeaway",
     "aiPolishUnavailable": "No local AI provider is ready right now. Your deterministic checkup below is complete.",
     "emptyTitle": "Generate a plain-language portfolio checkup",
-    "emptyDesc": "Reviews concentration, fund look-through overlap, cash buffer, live movers, upcoming earnings, and card bills in everyday language.",
+    "emptyDesc": "Reviews concentration, fund look-through overlap, cash buffer, live movers, upcoming earnings, and recurring bills in everyday language.",
     "healthScore": "Health {{score}}/100",
     "holdingsCount": "{{count}} holding(s)",
     "grade": {
@@ -247,13 +246,9 @@
     "sectionRisks": "Top Risk Watch",
     "sectionMovers": "Live Movers & Quote Freshness",
     "sectionEarnings": "Upcoming 7-Day Earnings (Held)",
-    "sectionBills": "Upcoming & Overdue Credit Card Bills",
     "sectionActions": "Recommended Next Steps",
     "noRisks": "No major concentration, liquidity buffer, or data gaps detected.",
     "noEarnings": "No held major-cap earnings scheduled in the next 7 days.",
-    "noBills": "No upcoming or overdue credit card bills.",
-    "billOverdue": "Overdue by {{days}}d",
-    "billDueSoon": "Due in {{days}}d",
     "earningsInDays": "In {{days}}d",
     "earningsToday": "Today",
     "weightLabel": "Weight {{pct}}%",
@@ -273,8 +268,7 @@
       "etf_overlap": "High Fund Look-Through Overlap",
       "cash_buffer": "Tight Cash Reserve Buffer",
       "missing_price_or_fx": "Missing Quotes or FX Rates",
-      "ledger_contradictions": "Ledger Contradictions Detected",
-      "credit_card_overdue": "Overdue Credit Card Bill"
+      "ledger_contradictions": "Ledger Contradictions Detected"
     },
     "quoteReasons": {
       "missing_price": "Missing latest price",
@@ -319,8 +313,8 @@
   },
   "settingsMcp": {
     "v2CapabilitiesTitle": "Bi-Directional Agent Runtime & Reversible Control",
-    "v2CapabilitiesBadge": "64 Tools · 4 Resources · Live SSE Monitor",
-    "v2CapabilitiesHint": "Includes 38 read-only diagnostic tools, 26 guarded write tools, live telemetry resources, and a 15-step snapshot undo stack.",
+    "v2CapabilitiesBadge": "63 Tools · 4 Resources · Live SSE Monitor",
+    "v2CapabilitiesHint": "Includes 38 read-only diagnostic tools, 25 guarded write tools, live telemetry resources, and a 15-step snapshot undo stack.",
     "autonomyTitle": "Default Autonomy Policy",
     "autonomyDesc": "Shared across built-in Smart Steward and Full Control MCP workflows. Switch or pause anytime.",
     "modeFullDelegation": "Full Delegation + 1-Click Undo",

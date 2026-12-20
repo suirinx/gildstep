@@ -294,7 +294,6 @@
     "owner": "Name for the kit cover",
     "example": "Name or personal asset inventory",
     "holdings": "Include major holdings without amounts",
-    "cards": "Include credit cards and payment banks",
     "contacts": "Emergency contacts (optional)",
     "contact": "Contact",
     "add": "Add Contact",
@@ -316,11 +315,11 @@
     "enter": "Enter the kit passphrase",
     "verifying": "Verifying…",
     "verify": "Verify Existing Kit",
-    "result": "Verified · {{owner}} · Created {{date}} · Accounts: {{accounts}} · Holdings: {{holdings}} · Cards: {{cards}}",
+    "result": "Verified · {{owner}} · Created {{date}} · Accounts: {{accounts}} · Holdings: {{holdings}}",
     "invalid": "Verification failed: {{message}}",
     "hint": "The encrypted HTML includes institutions, masked account labels, payment schedules and the contact notes and instructions you enter.",
     "sensitive": "Never enter passwords, PINs, recovery phrases, private keys or API keys in notes or instructions. Review the text yourself. Automatic checks can miss secrets.",
-    "counts": "Exported · Accounts: {{accounts}} · Holdings: {{holdings}} · Cards: {{cards}}"
+    "counts": "Exported · Accounts: {{accounts}} · Holdings: {{holdings}}"
   },
   "copyFailed": "Could not copy automatically. Select the text and copy it manually.",
   "mcp": {

@@ -664,10 +664,10 @@ describe('Gildstep v1.7.0 Backend Integration (IPC, Preload, MCP #35, Broker Opt
 
   it('2. exposes getCrossAssetContext IPC + MCP #35 across all 3 access modes with zero PII and fail-open newsflash', async () => {
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
-    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
+    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(63)
     expect(getMcpToolCategory('get_cross_asset_context')).toBe('read')
 
     let failNewsflash = false
@@ -967,15 +967,6 @@ describe('Gildstep v1.7.0 Backend Integration (IPC, Preload, MCP #35, Broker Opt
       includeInInvestment: true,
       groupId: invGroup.id
     })
-    const cardAcc = h.repos.portfolio.upsertAccount({
-      name: 'Reserve Test Card Account',
-      institution: 'Demo Bank',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: invGroup.id
-    })
 
     // Deposit 100,000 CNY, invest 95,000 CNY into 600519 -> leaves 5,000 CNY cash
     h.repos.portfolio.recordTrade({
@@ -1016,36 +1007,23 @@ describe('Gildstep v1.7.0 Backend Integration (IPC, Preload, MCP #35, Broker Opt
       currency: 'CNY'
     })
 
-    // Create a credit card statement due in 10 days for 20,000 CNY (> 5,000 CNY cash) -> breaches reserve redline!
-    const card = h.repos.obligations.upsertCard({
-      accountId: cardAcc.id,
-      cardName: 'Test Visa',
-      issuer: 'Demo Bank',
-      last4: '4321',
-      creditLimitMinor: toMinorUnits(100_000, 'CNY'),
+    // Create a mandatory recurring obligation due in 10 days for 20,000 CNY (> 5,000 CNY cash) -> breaches reserve redline!
+    const mandatoryOb = h.repos.obligations.upsertRecurringObligation({
+      name: 'Quarterly Reserve Obligation',
+      kind: 'other_mandatory',
+      linkedCashAccountId: cashAcc.id,
+      amountMinor: toMinorUnits(20_000, 'CNY'),
       currency: 'CNY',
-      statementDay: 1,
-      dueDayType: 'fixed_day',
-      dueDayValue: 24,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: cashAcc.id,
+      dayOfMonth: 24,
       repayMode: 'manual',
       remindDays: [3],
       remindTimeHhmm: '09:00',
       active: true
     })
-    const stmt = h.repos.obligations.upsertStatement({
-      cardId: card.id,
-      cycleKey: '2026-12',
-      statementDate: '2026-12-01',
-      dueDate: '2026-12-24',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: cashAcc.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(20_000, 'CNY'),
-      adjustmentsMinor: 0,
-      unbilledAmountMinor: 0
-    })
+    h.repos.obligations.ensureMonthlyInstances('2026-12-14', 0)
+    const decObInst = h.repos.obligations
+      .listObligationInstances({ obligationId: mandatoryOb.id })
+      .find((i) => i.cycleKey === '2026-12')!
 
     // Case A: Reserve redline breached -> deterministic VETO downgrades strong_buy -> hold/watch
     const vetoRes = await h.folioApi.runLocalAgentAnalysis({
@@ -1088,19 +1066,10 @@ describe('Gildstep v1.7.0 Backend Integration (IPC, Preload, MCP #35, Broker Opt
       currency: 'CNY',
       linkCashAccount: false
     })
-    // Also mark statement repaid by updating charges to 0 for clean reserve-safe state
-    h.repos.obligations.upsertStatement({
-      id: stmt.id,
-      cardId: card.id,
-      cycleKey: '2026-12',
-      statementDate: '2026-12-01',
-      dueDate: '2026-12-24',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: cashAcc.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: 0,
-      adjustmentsMinor: 0,
-      unbilledAmountMinor: 0
+    // Also mark recurring obligation instance skipped for clean reserve-safe state
+    h.repos.obligations.updateObligationInstance({
+      instanceId: decObInst.id,
+      status: 'skipped'
     })
 
     const concRes = await h.folioApi.runLocalAgentAnalysis({

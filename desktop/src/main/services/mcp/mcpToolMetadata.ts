@@ -102,7 +102,7 @@ export const MCP_WRITE_TOOLS = [
   'create_verified_backup',
   'update_app_preferences',
   'manage_wealth_goals_or_sip',
-  // MCP v2 UI Control, Self-Healing, Snapshot-Backed Ledger Repairs & Rollback (12 tools)
+  // MCP v2 UI Control, Self-Healing, Snapshot-Backed Ledger Repairs & Rollback (11 tools)
   'navigate_desktop_ui',
   'switch_quote_source',
   'edit_ledger_event',
@@ -113,7 +113,6 @@ export const MCP_WRITE_TOOLS = [
   'confirm_pending_fund',
   'set_manual_price_or_fx',
   'manage_rebalance_targets',
-  'manage_credit_cards_or_bills',
   'undo_last_agent_action'
 ] as const
 
@@ -137,7 +136,6 @@ export const MCP_V2_WRITE_TOOLS = [
   'confirm_pending_fund',
   'set_manual_price_or_fx',
   'manage_rebalance_targets',
-  'manage_credit_cards_or_bills',
   'undo_last_agent_action'
 ] as const
 
@@ -168,9 +166,9 @@ export const MCP_RESOURCES: readonly McpResourceDescriptor[] = [
   },
   {
     uri: 'gildstep://audit/ledger-contradictions',
-    name: '12-Rule Ledger Contradiction Audit',
+    name: '11-Rule Ledger Contradiction Audit',
     description:
-      'Deterministic 12-rule historical ledger contradiction report with beginner explanations and repair suggestions (redacted in privacy_ratio_only)',
+      'Deterministic 11-rule historical ledger contradiction report with beginner explanations and repair suggestions (redacted in privacy_ratio_only)',
     mimeType: 'application/json'
   },
   {
@@ -1456,7 +1454,7 @@ const NAVIGATE_DESKTOP_UI_INPUT_SCHEMA = buildStrictObjectSchema(
         'quick_transaction',
         'calibration',
         'quick_checkin',
-        'credit_card',
+        'recurring_obligation',
         'repayment',
         'csv_import',
         'backup',
@@ -1625,20 +1623,6 @@ const MANAGE_REBALANCE_TARGETS_INPUT_SCHEMA = buildStrictObjectSchema(
     minTradeMinor: { type: 'integer', minimum: 0 }
   },
   ['groupScopeKey', 'targetLevel', 'targetWeightsBps', 'driftThresholdBps', 'minTradeMinor']
-)
-
-const MANAGE_CREDIT_CARDS_OR_BILLS_INPUT_SCHEMA = buildStrictObjectSchema(
-  {
-    action: {
-      type: 'string',
-      enum: ['upsert_card', 'upsert_statement', 'record_repayment', 'record_card_activity']
-    },
-    payload: {
-      type: 'object',
-      description: 'Action-specific credit card, statement, repayment, or card activity fields'
-    }
-  },
-  ['action', 'payload']
 )
 
 const UNDO_LAST_AGENT_ACTION_INPUT_SCHEMA = buildStrictObjectSchema({
@@ -1972,14 +1956,14 @@ export const MCP_TOOL_METADATA: Readonly<Record<McpToolName, McpToolMetadataEntr
     category: 'read',
     domain: 'ledgerRead',
     description:
-      'Read-only 12-rule historical ledger contradiction auditor returning bilingual beginner explanations and structured repair suggestions (strictly redacted under privacy_ratio_only)',
+      'Read-only 11-rule historical ledger contradiction auditor returning bilingual beginner explanations and structured repair suggestions (strictly redacted under privacy_ratio_only)',
     inputSchema: AUDIT_LEDGER_CONTRADICTIONS_INPUT_SCHEMA
   },
   get_beginner_portfolio_brief: {
     category: 'read',
     domain: 'ledgerRead',
     description:
-      'Read-only beginner-friendly portfolio coaching pack (health score, plain-language top risks, movers, quote freshness warnings, 7-day held earnings, bills due soon, and prioritized next actions)',
+      'Read-only beginner-friendly portfolio coaching pack (health score, plain-language top risks, movers, quote freshness warnings, 7-day held earnings, and prioritized next actions)',
     inputSchema: GET_BEGINNER_PORTFOLIO_BRIEF_INPUT_SCHEMA
   },
   get_runtime_health_feed: {
@@ -2003,7 +1987,7 @@ export const MCP_TOOL_METADATA: Readonly<Record<McpToolName, McpToolMetadataEntr
       'Read-only sanitized System Doctor diagnostics covering DB health, quote/FX freshness, proxy sanity, and local CLI capability (zero local paths or secrets)',
     inputSchema: RUN_SYSTEM_DOCTOR_INPUT_SCHEMA
   },
-  // MCP v2 UI Control, Self-Healing, Snapshot-Backed Ledger Repair & Rollback (12 tools)
+  // MCP v2 UI Control, Self-Healing, Snapshot-Backed Ledger Repair & Rollback (11 tools)
   navigate_desktop_ui: {
     category: 'write',
     domain: 'ledgerWrite',
@@ -2073,13 +2057,6 @@ export const MCP_TOOL_METADATA: Readonly<Record<McpToolName, McpToolMetadataEntr
     description:
       'Full-control snapshot-backed write tool: save target allocation weights (sum to 10000 bps) and drift thresholds with automatic Undo Journal snapshot',
     inputSchema: MANAGE_REBALANCE_TARGETS_INPUT_SCHEMA
-  },
-  manage_credit_cards_or_bills: {
-    category: 'write',
-    domain: 'ledgerWrite',
-    description:
-      'Full-control snapshot-backed write tool: upsert credit card/statement, record repayment, or record card charge/repayment activity with automatic Undo Journal snapshot',
-    inputSchema: MANAGE_CREDIT_CARDS_OR_BILLS_INPUT_SCHEMA
   },
   undo_last_agent_action: {
     category: 'write',

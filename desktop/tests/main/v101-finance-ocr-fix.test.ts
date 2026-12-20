@@ -395,15 +395,6 @@ describe('v1.0.1 P1-09 Reserve Redline & Missing FX Unity', () => {
       includeInInvestment: true,
       groupId: 'grp-default-invest'
     })
-    const accCard = repos.portfolio.upsertAccount({
-      name: '招行信用卡',
-      institution: '招商银行',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: 'grp-default-invest'
-    })
     repos.portfolio.recordTrade({
       eventType: 'DEPOSIT',
       eventDate: '2026-06-01',
@@ -412,33 +403,24 @@ describe('v1.0.1 P1-09 Reserve Redline & Missing FX Unity', () => {
       grossAmountMinor: toMinorUnits(100_000, 'CNY'),
       currency: 'CNY'
     })
-    const cardCny = repos.obligations.upsertCard({
-      accountId: accCard.id,
-      cardName: '主卡',
-      issuer: '招商银行',
-      last4: '1234',
-      creditLimitMinor: toMinorUnits(100_000, 'CNY'),
+    const obCny = repos.obligations.upsertRecurringObligation({
+      name: '固定住房支出',
+      kind: 'other_mandatory',
+      linkedCashAccountId: accNonLiquid.id,
+      amountMinor: toMinorUnits(15_000, 'CNY'),
       currency: 'CNY',
-      statementDay: 1,
-      dueDayType: 'fixed_day',
-      dueDayValue: 30,
-      dueMonthOffset: 'next_month',
-      defaultCashAccountId: accNonLiquid.id,
+      dayOfMonth: 30,
       repayMode: 'manual',
       remindDays: [3, 1],
-      remindTimeHhmm: '09:00'
+      remindTimeHhmm: '09:00',
+      active: true
     })
-    // Due 2026-07-30 = 45 days after 2026-06-15 -> outside 30d, INSIDE 60d window!
-    repos.obligations.upsertStatement({
-      cardId: cardCny.id,
-      cycleKey: '2026-07',
-      statementDate: '2026-06-10',
-      dueDate: '2026-07-30',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: accNonLiquid.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(15_000, 'CNY')
-    })
+    // Generate 2026-06 & 2026-07, skip 2026-06 so ONLY 2026-07-30 (45 days after 2026-06-15) remains active -> outside 30d, INSIDE 60d window!
+    repos.obligations.ensureMonthlyInstances('2026-06-15', 1)
+    const junInst = repos.obligations
+      .listObligationInstances({ obligationId: obCny.id })
+      .find((i) => i.cycleKey === '2026-06')!
+    repos.obligations.updateObligationInstance({ instanceId: junInst.id, status: 'skipped' })
 
     const overviewCashMetrics = repos.obligations.getCashMetrics('2026-06-15', 60)
     expect(overviewCashMetrics.totalMandatoryReservedBaseMinor).toBe(toMinorUnits(15_000, 'CNY'))
@@ -484,32 +466,19 @@ describe('v1.0.1 P1-09 Reserve Redline & Missing FX Unity', () => {
       grossAmountMinor: toMinorUnits(200_000, 'CNY'),
       currency: 'CNY'
     })
-    const cardUsd = repos.obligations.upsertCard({
-      accountId: accCard.id,
-      cardName: '全币种美元卡',
-      issuer: '招商银行',
-      last4: '5678',
-      creditLimitMinor: toMinorUnits(20_000, 'USD'),
+    repos.obligations.upsertRecurringObligation({
+      name: '美元学费支出',
+      kind: 'other_mandatory',
+      linkedCashAccountId: accLiquid.id,
+      amountMinor: toMinorUnits(2_000, 'USD'),
       currency: 'USD',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: accLiquid.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1],
-      remindTimeHhmm: '09:00'
+      remindTimeHhmm: '09:00',
+      active: true
     })
-    repos.obligations.upsertStatement({
-      cardId: cardUsd.id,
-      cycleKey: '2026-06',
-      statementDate: '2026-06-05',
-      dueDate: '2026-06-25',
-      currency: 'USD',
-      linkedCashAccountIdSnapshot: accLiquid.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: toMinorUnits(2_000, 'USD')
-    })
+    repos.obligations.ensureMonthlyInstances('2026-06-15', 0)
 
     const missingFxMetrics = repos.obligations.getCashMetrics('2026-06-15', 60)
     expect(missingFxMetrics.obligationFxComplete).toBe(false)

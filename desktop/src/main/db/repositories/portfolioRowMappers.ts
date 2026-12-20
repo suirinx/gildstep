@@ -5,8 +5,10 @@ import { tShared, type AppLocale } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import type { SqliteEngine } from '../engine'
 import {
+  ACCOUNT_TYPES,
   ALL_GROUP_SCOPE_KEY,
   type AccountRecord,
+  type AccountType,
   type AssetClass,
   type AssetRecord,
   type AssetTaxonomyAssignmentRecord,
@@ -230,7 +232,7 @@ export interface AccountRow {
   id: string
   name: string
   institution: string
-  account_type: AccountRecord['accountType']
+  account_type: string
   default_currency: CurrencyCode
   is_liquid_cash: number
   include_in_investment: number
@@ -709,11 +711,14 @@ export function mapGroupRow(r: GroupRow): PortfolioGroupRecord {
 }
 
 export function mapAccountRow(r: AccountRow): AccountRecord {
+  const accountType: AccountType = (ACCOUNT_TYPES as readonly string[]).includes(r.account_type)
+    ? (r.account_type as AccountType)
+    : 'other'
   return {
     id: r.id,
     name: r.name,
     institution: r.institution,
-    accountType: r.account_type,
+    accountType,
     defaultCurrency: r.default_currency,
     isLiquidCash: Number(r.is_liquid_cash) === 1,
     includeInInvestment: Number(r.include_in_investment) === 1,

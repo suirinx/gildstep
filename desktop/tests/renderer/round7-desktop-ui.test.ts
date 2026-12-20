@@ -53,16 +53,8 @@ import {
 } from '../../src/renderer/components/modals/ClearAllLedgerModal'
 import { TransactionModal } from '../../src/renderer/components/modals/TransactionModal'
 import { AccountModal } from '../../src/renderer/components/modals/AccountModal'
-import { CreditCardModal } from '../../src/renderer/components/modals/CreditCardModal'
-import {
-  CC_DUE_DISMISSED_STORAGE_KEY,
-  buildCardDueDismissKey,
-  computeCardDueReminderItems,
-  filterVisibleDueReminderItems,
-  loadDismissedCardDueKeys,
-  parseCardRemindDaysList,
-  persistDismissedCardDueKeys
-} from '../../src/renderer/components/modals/creditCardUiHelpers'
+import { RecurringObligationModal } from '../../src/renderer/components/modals/RecurringObligationModal'
+import { RepaymentModal } from '../../src/renderer/components/modals/RepaymentModal'
 import { ObligationsView } from '../../src/renderer/views/ObligationsView'
 import { RebalanceView } from '../../src/renderer/views/RebalanceView'
 import { UserManualSection } from '../../src/renderer/components/settings/UserManualSection'
@@ -79,12 +71,12 @@ import {
   createDefaultAgentFeatureConfig,
   type AccountRecord,
   type AssetRecord,
-  type CardStatementRecord,
   type ComputedPosition,
-  type CreditCardRecord,
   type HealthCenterIssue,
+  type ObligationInstanceRecord,
   type OhlcvBarRecord,
-  type OhlcvWithIndicatorsResult
+  type OhlcvWithIndicatorsResult,
+  type RecurringObligationRecord
 } from '../../src/shared/types/domain'
 import { getTodayIsoInTimezone } from '../../src/shared/engine/obligations'
 import { computeTechnicalIndicators } from '../../src/shared/engine/technicalIndicators'
@@ -585,7 +577,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(disclosuresHtml).toContain('data-testid="disclosures-tab-ptr"')
   })
 
-  it('renders ClearAllLedgerModal keyword validation, Credit Card bookkeeping tab, and Rebalance unheld target asset picker', () => {
+  it('renders ClearAllLedgerModal keyword validation, clean TransactionModal without Credit Card tab, and Rebalance unheld target asset picker', () => {
     expect(isClearLedgerKeywordValid('CLEAR')).toBe(true)
     expect(isClearLedgerKeywordValid('clear')).toBe(true)
     expect(isClearLedgerKeywordValid('清空', '清空')).toBe(true)
@@ -599,12 +591,10 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(clearHtml).toContain('data-testid="clear-ledger-keep-accounts"')
 
     const txHtml = renderWithI18n(
-      createElement(TransactionModal, { open: true, onClose: () => {}, initialEntryMode: 'credit_card' })
+      createElement(TransactionModal, { open: true, onClose: () => {}, initialEntryMode: 'manual' })
     )
-    expect(txHtml).toContain('data-testid="trade-mode-credit-card"')
-    expect(txHtml).toContain('data-testid="credit-card-activity-form"')
-    expect(txHtml).toContain('data-testid="credit-card-kind-charge"')
-    expect(txHtml).toContain('data-testid="credit-card-kind-repayment"')
+    expect(txHtml).not.toContain('data-testid="trade-mode-credit-card"')
+    expect(txHtml).not.toContain('data-testid="credit-card-activity-form"')
 
     const qqqPos = makePosition('QQQ', 500_000)
     const vooAsset = makeAsset('VOO')
@@ -747,13 +737,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     const zhKeys = flatten(zh.r7, 'r7').sort()
     const enKeys = flatten(en.r7, 'r7').sort()
     expect(zhKeys).toEqual(enKeys)
-    expect(zhKeys.length).toBeGreaterThanOrEqual(250)
-
-    // Round 7.2 / 7.2b: 100% r72 key parity between zh-CN and en
-    const zhR72 = flatten((zh as unknown as { r72: Record<string, unknown> }).r72, 'r72').sort()
-    const enR72 = flatten((en as unknown as { r72: Record<string, unknown> }).r72, 'r72').sort()
-    expect(zhR72).toEqual(enR72)
-    expect(zhR72.length).toBeGreaterThanOrEqual(27)
+    expect(zhKeys.length).toBeGreaterThanOrEqual(220)
 
     // Round 7.3: 100% r73 key parity between zh-CN and en
     const zhR73 = flatten((zh as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
@@ -762,30 +746,12 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(zhR73.length).toBeGreaterThanOrEqual(85)
   })
 
-  it('Round 7.2: renders CreditCardModal manual notes, ObligationsView due-date banner/utilization/notes, OverviewView due-date strip, TransactionModal/AccountModal profile bridges, and enforces zero privacy-canary leak', () => {
-    expect(parseCardRemindDaysList('[5, 1, 0, 5]')).toEqual([5, 1, 0])
-    expect(parseCardRemindDaysList('invalid')).toEqual([3, 1, 0])
-
+  it('v1.3.0: hard-removes all Credit Card UI while preserving non-card Recurring Obligations and zero privacy-canary leak', () => {
     const todayIso = getTodayIsoInTimezone(new Date(), 'Asia/Shanghai')
-    const todayDay = Number.parseInt(todayIso.slice(8, 10), 10)
-    const stmtDay = Math.max(1, todayDay - 1)
 
-    const ccAccount: AccountRecord = {
-      id: 'acc-cc-1',
-      name: `Travel Card ${PRIVACY_CANARY}`,
-      institution: 'Example Bank',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      defaultTrackingMode: 'transactions_full',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: 'grp-1',
-      archived: false,
-      notes: null
-    }
     const cashAccount: AccountRecord = {
       id: 'acc-cash-1',
-      name: 'Main Checking',
+      name: `Main Checking ${PRIVACY_CANARY}`,
       institution: 'Example Bank',
       accountType: 'bank',
       defaultCurrency: 'CNY',
@@ -796,88 +762,66 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
       archived: false,
       notes: null
     }
-    const dueCard: CreditCardRecord = {
-      id: 'card-r72-1',
-      accountId: ccAccount.id,
-      cardName: `Platinum ${PRIVACY_CANARY}`,
-      issuer: `Bank ${PRIVACY_CANARY}`,
-      last4: '5170',
-      creditLimitMinor: PRIVACY_CANARY_MINOR,
+    const recurringRule: RecurringObligationRecord = {
+      id: 'ob-r13-1',
+      name: `Rent Reserve ${PRIVACY_CANARY}`,
+      kind: 'other_mandatory',
+      targetAssetId: null,
+      linkedCashAccountId: cashAccount.id,
+      amountMinor: PRIVACY_CANARY_MINOR,
       currency: 'CNY',
-      calendarTz: 'Asia/Shanghai',
-      statementDay: stmtDay,
-      dueDayType: 'fixed_day',
-      dueDayValue: todayDay,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: cashAccount.id,
+      dayOfMonth: 15,
       repayMode: 'manual',
       remindDaysJson: '[3, 1, 0]',
       remindTimeHhmm: '09:00',
-      active: true,
-      notes: `Auto-debit travel card note ${PRIVACY_CANARY}`
+      active: true
     }
-    const openStatement: CardStatementRecord = {
-      id: 'stmt-r72-1',
-      cardId: dueCard.id,
+    const recurringInst: ObligationInstanceRecord = {
+      id: 'inst-r13-1',
+      obligationId: recurringRule.id,
       cycleKey: todayIso.slice(0, 7),
-      statementDate: todayIso,
       dueDate: todayIso,
+      expectedAmountMinor: PRIVACY_CANARY_MINOR,
       currency: 'CNY',
       linkedCashAccountIdSnapshot: cashAccount.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: 250_000_000,
-      adjustmentsMinor: 0,
-      statementTotalMinor: 250_000_000,
-      unbilledAmountMinor: 0,
-      status: 'billed'
+      status: 'due',
+      paidMinor: 0,
+      remainingMinor: PRIVACY_CANARY_MINOR
     }
 
-    const reminderItems = computeCardDueReminderItems({
-      cards: [dueCard],
-      statements: [openStatement],
-      statementsRemaining: [],
-      todayIso
-    })
-    expect(reminderItems).toHaveLength(1)
-    expect(reminderItems[0].isDueWithinWindow).toBe(true)
-    expect(reminderItems[0].cycle.daysUntilDue).toBe(0)
-    expect(reminderItems[0].usedMinor).toBe(250_000_000)
-    expect(reminderItems[0].utilizationPct).toBe(30)
-
-    // 1. CreditCardModal edit mode renders manual notes textarea prefilled
     setStoreForSsr({
-      accounts: [ccAccount, cashAccount],
-      cards: [dueCard],
-      statements: [openStatement],
+      accounts: [cashAccount],
+      recurringObligations: [recurringRule],
+      obligationInstances: [recurringInst],
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        baseCurrency: 'CNY'
+      },
       security: { ...useAppStore.getState().security, privacyBlur: false }
     })
-    const cardModalHtml = renderWithI18n(
-      createElement(CreditCardModal, {
+
+    const recModalHtml = renderWithI18n(
+      createElement(RecurringObligationModal, {
         open: true,
         onClose: () => {},
-        initialPayload: { tab: 'card', card: dueCard }
+        initialPayload: { obligation: recurringRule }
       })
     )
-    expect(cardModalHtml).toContain('data-testid="cc-notes-input"')
-    expect(cardModalHtml).toContain(`Auto-debit travel card note ${PRIVACY_CANARY}`)
+    expect(recModalHtml).toContain(`Rent Reserve ${PRIVACY_CANARY}`)
 
-    // 2. ObligationsView renders due-date banner + card countdown/utilization/notes in cards tab
     const obHtml = renderWithI18n(
       createElement(ObligationsView, {
         viewScope: 'net_worth',
         groupScopeKey: '__all__',
-        displayCurrency: 'CNY',
-        initialCardTab: 'cards'
+        displayCurrency: 'CNY'
       })
     )
-    expect(obHtml).toContain('data-testid="obligations-cc-due-banner"')
-    expect(obHtml).toContain('data-testid="obligations-due-pill-card-r72-1"')
-    expect(obHtml).toContain('data-testid="obligation-card-countdown-card-r72-1"')
-    expect(obHtml).toContain('data-testid="obligation-card-utilization-card-r72-1"')
-    expect(obHtml).toContain('data-testid="obligation-card-notes-card-r72-1"')
-    expect(obHtml).toContain('data-testid="obligation-card-record-btn-card-r72-1"')
+    expect(obHtml).toContain('data-testid="obligations-add-recurring-btn"')
+    expect(obHtml).toContain(`Rent Reserve ${PRIVACY_CANARY}`)
+    expect(obHtml).not.toContain('data-testid="obligations-cc-due-banner"')
+    expect(obHtml).not.toContain('data-testid="obligations-credit-cards-section"')
+    expect(obHtml).not.toContain('data-testid="obligations-add-card-btn"')
 
-    // 3. OverviewView renders sleek in-app credit-card due-date strip
     const overviewHtml = renderWithI18n(
       createElement(OverviewView, {
         viewScope: 'net_worth',
@@ -885,27 +829,47 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
         displayCurrency: 'CNY'
       })
     )
-    expect(overviewHtml).toContain('data-testid="overview-cc-due-banner"')
-    expect(overviewHtml).toContain('data-testid="overview-cc-due-pill-card-r72-1"')
-    expect(overviewHtml).toContain('data-testid="overview-cc-due-jump-btn"')
+    expect(overviewHtml).not.toContain('data-testid="overview-cc-due-banner"')
+    expect(overviewHtml).not.toContain('data-testid="investable-cash-row-cards"')
 
-    // 4. Privacy Canary ZERO-LEAK check across CreditCardModal, ObligationsView & OverviewView
+    const txHtml = renderWithI18n(
+      createElement(TransactionModal, { open: true, onClose: () => {} })
+    )
+    expect(txHtml).not.toContain('data-testid="trade-mode-credit-card"')
+    expect(txHtml).not.toContain('data-testid="credit-card-activity-form"')
+
+    const accountHtml = renderWithI18n(
+      createElement(AccountModal, { open: true, onClose: () => {}, editingAccount: cashAccount })
+    )
+    expect(accountHtml).not.toContain('credit_card')
+    expect(accountHtml).not.toContain('data-testid="account-cc-profile-hint"')
+
+    const settingsHtml = renderWithI18n(
+      createElement(SettingsView, {
+        viewScope: 'investment',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY'
+      })
+    )
+    expect(settingsHtml).not.toContain('data-testid="settings-credit-card-controls"')
+    expect(settingsHtml).not.toContain('data-testid="settings-toggle-credit-card-feature"')
+
+    // Privacy Canary ZERO-LEAK check across RecurringObligationModal, ObligationsView & OverviewView
     setStoreForSsr({
       security: { ...useAppStore.getState().security, privacyBlur: true }
     })
-    const blurredCardModal = renderWithI18n(
-      createElement(CreditCardModal, {
+    const blurredRecModal = renderWithI18n(
+      createElement(RecurringObligationModal, {
         open: true,
         onClose: () => {},
-        initialPayload: { tab: 'card', card: dueCard }
+        initialPayload: { obligation: recurringRule }
       })
     )
     const blurredOb = renderWithI18n(
       createElement(ObligationsView, {
         viewScope: 'net_worth',
         groupScopeKey: '__all__',
-        displayCurrency: 'CNY',
-        initialCardTab: 'cards'
+        displayCurrency: 'CNY'
       })
     )
     const blurredOverview = renderWithI18n(
@@ -915,236 +879,13 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
         displayCurrency: 'CNY'
       })
     )
-    // CreditCardModal masks limit via MaskedNumberInput type="password" and redacts name/issuer/account/notes
-    expect(blurredCardModal).toContain('type="password"')
-    expect(blurredCardModal).toContain('>••••••</textarea>')
-    const blurredCardModalWithoutPasswordInputs = blurredCardModal.replace(
-      /<input[^>]*type="password"[^>]*>/g,
-      ''
-    )
-    expect(blurredCardModalWithoutPasswordInputs).not.toContain(PRIVACY_CANARY)
-
+    expect(blurredRecModal).toContain('type="password"')
+    const blurredRecWithoutPw = blurredRecModal.replace(/<input[^>]*type="password"[^>]*>/g, '')
+    expect(blurredRecWithoutPw).not.toContain(PRIVACY_CANARY)
     for (const html of [blurredOb, blurredOverview]) {
       expect(html).not.toContain(PRIVACY_CANARY)
       expect(html).not.toContain('8,362,517')
     }
-
-    // 5. TransactionModal missing-profile bridge + AccountModal credit_card profile hint
-    setStoreForSsr({
-      accounts: [ccAccount, cashAccount],
-      cards: [],
-      security: { ...useAppStore.getState().security, privacyBlur: false }
-    })
-    const txNoProfileHtml = renderWithI18n(
-      createElement(TransactionModal, {
-        open: true,
-        onClose: () => {},
-        initialEntryMode: 'credit_card'
-      })
-    )
-    expect(txNoProfileHtml).toContain('data-testid="credit-card-note-input"')
-    expect(txNoProfileHtml).toContain('data-testid="tx-cc-missing-profile-banner"')
-    expect(txNoProfileHtml).toContain('data-testid="tx-cc-open-card-modal-btn"')
-
-    const accountModalHtml = renderWithI18n(
-      createElement(AccountModal, {
-        open: true,
-        onClose: () => {},
-        editingAccount: ccAccount
-      })
-    )
-    expect(accountModalHtml).toContain('data-testid="account-cc-profile-hint"')
-    expect(accountModalHtml).toContain('data-testid="account-open-card-profile-btn"')
-
-    // 6. Round 7.2b: Banner dismiss button + localStorage cycle persistence + Settings toggles gating
-    expect(obHtml).toContain('data-testid="obligations-cc-due-dismiss-btn"')
-    expect(overviewHtml).toContain('data-testid="overview-cc-due-dismiss-btn"')
-
-    const storeMap = new Map<string, string>()
-    const fakeStorage = {
-      getItem: (k: string) => storeMap.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        storeMap.set(k, v)
-      }
-    }
-    const dismissKey = buildCardDueDismissKey(dueCard.id, reminderItems[0].cycle.dueDate)
-    expect(dismissKey).toBe(`cc_due_dismissed:${dueCard.id}:${reminderItems[0].cycle.dueDate}`)
-    persistDismissedCardDueKeys([dismissKey], fakeStorage)
-    const reloadedDismissed = loadDismissedCardDueKeys(fakeStorage)
-    expect(reloadedDismissed.has(dismissKey)).toBe(true)
-    expect(filterVisibleDueReminderItems(reminderItems, reloadedDismissed)).toHaveLength(0)
-    // Next billing cycle with a new dueDate re-appears automatically
-    const nextCycleItem = {
-      ...reminderItems[0],
-      cycle: { ...reminderItems[0].cycle, dueDate: '2099-01-15' }
-    }
-    expect(filterVisibleDueReminderItems([nextCycleItem], reloadedDismissed)).toHaveLength(1)
-
-    // Verify SSR reload honors globalThis.localStorage dismissal in OverviewView & ObligationsView
-    const prevLocalStorage = (globalThis as unknown as { localStorage?: unknown }).localStorage
-    try {
-      Object.defineProperty(globalThis, 'localStorage', {
-        value: fakeStorage,
-        configurable: true,
-        writable: true
-      })
-      expect(storeMap.get(CC_DUE_DISMISSED_STORAGE_KEY)).toContain(dismissKey)
-      setStoreForSsr({
-        accounts: [ccAccount, cashAccount],
-        cards: [dueCard],
-        statements: [openStatement],
-        settings: {
-          ...DEFAULT_APP_SETTINGS,
-          baseCurrency: 'CNY',
-          creditCardFeatureEnabled: true,
-          creditCardRemindersEnabled: true
-        }
-      })
-      const dismissedOverview = renderWithI18n(
-        createElement(OverviewView, {
-          viewScope: 'net_worth',
-          groupScopeKey: '__all__',
-          displayCurrency: 'CNY'
-        })
-      )
-      const dismissedOb = renderWithI18n(
-        createElement(ObligationsView, {
-          viewScope: 'net_worth',
-          groupScopeKey: '__all__',
-          displayCurrency: 'CNY',
-          initialCardTab: 'cards'
-        })
-      )
-      expect(dismissedOverview).not.toContain('data-testid="overview-cc-due-banner"')
-      expect(dismissedOb).not.toContain('data-testid="obligations-cc-due-banner"')
-    } finally {
-      Object.defineProperty(globalThis, 'localStorage', {
-        value: prevLocalStorage,
-        configurable: true,
-        writable: true
-      })
-    }
-
-    // Toggle Case A: creditCardFeatureEnabled = false hides ALL credit card UI & disables reminders switch
-    setStoreForSsr({
-      accounts: [ccAccount, cashAccount],
-      cards: [dueCard],
-      statements: [openStatement],
-      settings: {
-        ...DEFAULT_APP_SETTINGS,
-        baseCurrency: 'CNY',
-        creditCardFeatureEnabled: false,
-        creditCardRemindersEnabled: true
-      }
-    })
-    const featureOffOverview = renderWithI18n(
-      createElement(OverviewView, {
-        viewScope: 'net_worth',
-        groupScopeKey: '__all__',
-        displayCurrency: 'CNY'
-      })
-    )
-    const featureOffOb = renderWithI18n(
-      createElement(ObligationsView, {
-        viewScope: 'net_worth',
-        groupScopeKey: '__all__',
-        displayCurrency: 'CNY',
-        initialCardTab: 'cards'
-      })
-    )
-    const featureOffTx = renderWithI18n(
-      createElement(TransactionModal, {
-        open: true,
-        onClose: () => {},
-        initialEntryMode: 'credit_card'
-      })
-    )
-    const featureOffAccount = renderWithI18n(
-      createElement(AccountModal, {
-        open: true,
-        onClose: () => {},
-        editingAccount: ccAccount
-      })
-    )
-    const featureOffSettings = renderWithI18n(
-      createElement(SettingsView, {
-        viewScope: 'investment',
-        groupScopeKey: '__all__',
-        displayCurrency: 'CNY'
-      })
-    )
-    expect(featureOffOverview).not.toContain('data-testid="overview-cc-due-banner"')
-    expect(featureOffOb).not.toContain('data-testid="obligations-cc-due-banner"')
-    expect(featureOffOb).not.toContain('data-testid="obligations-credit-cards-section"')
-    expect(featureOffOb).not.toContain('data-testid="obligations-add-card-btn"')
-    expect(featureOffTx).not.toContain('data-testid="trade-mode-credit-card"')
-    expect(featureOffTx).not.toContain('data-testid="credit-card-activity-form"')
-    expect(featureOffAccount).not.toContain('data-testid="account-cc-profile-hint"')
-    expect(featureOffSettings).toContain('data-testid="settings-credit-card-controls"')
-    expect(featureOffSettings).toContain(
-      'aria-checked="false" data-testid="settings-toggle-credit-card-feature"'
-    )
-    expect(featureOffSettings).toContain(
-      'aria-checked="false" disabled="" data-testid="settings-toggle-credit-card-reminders"'
-    )
-
-    // Toggle Case B: creditCardFeatureEnabled = true, creditCardRemindersEnabled = false
-    // Suppresses due banners ONLY while preserving credit card management & bookkeeping UI intact
-    setStoreForSsr({
-      settings: {
-        ...DEFAULT_APP_SETTINGS,
-        baseCurrency: 'CNY',
-        creditCardFeatureEnabled: true,
-        creditCardRemindersEnabled: false
-      }
-    })
-    const remindersOffOverview = renderWithI18n(
-      createElement(OverviewView, {
-        viewScope: 'net_worth',
-        groupScopeKey: '__all__',
-        displayCurrency: 'CNY'
-      })
-    )
-    const remindersOffOb = renderWithI18n(
-      createElement(ObligationsView, {
-        viewScope: 'net_worth',
-        groupScopeKey: '__all__',
-        displayCurrency: 'CNY',
-        initialCardTab: 'cards'
-      })
-    )
-    const remindersOffTx = renderWithI18n(
-      createElement(TransactionModal, {
-        open: true,
-        onClose: () => {},
-        initialEntryMode: 'credit_card'
-      })
-    )
-    const remindersOffAccount = renderWithI18n(
-      createElement(AccountModal, {
-        open: true,
-        onClose: () => {},
-        editingAccount: ccAccount
-      })
-    )
-    const remindersOffSettings = renderWithI18n(
-      createElement(SettingsView, {
-        viewScope: 'investment',
-        groupScopeKey: '__all__',
-        displayCurrency: 'CNY'
-      })
-    )
-    expect(remindersOffOverview).not.toContain('data-testid="overview-cc-due-banner"')
-    expect(remindersOffOb).not.toContain('data-testid="obligations-cc-due-banner"')
-    expect(remindersOffOb).toContain('data-testid="obligations-credit-cards-section"')
-    expect(remindersOffTx).toContain('data-testid="trade-mode-credit-card"')
-    expect(remindersOffAccount).toContain('data-testid="account-cc-profile-hint"')
-    expect(remindersOffSettings).toContain(
-      'aria-checked="true" data-testid="settings-toggle-credit-card-feature"'
-    )
-    expect(remindersOffSettings).toContain(
-      'aria-checked="false" data-testid="settings-toggle-credit-card-reminders"'
-    )
   })
 
   it('Round 7.3: enforces 7-day US Top-50 earnings filter + empty guidance, KlineOverlayChart KDJ(9,3,3) diagnostic card, BrokerLiveHubPanel header read-only lock bar, and accurate USD market cap formatting', () => {
@@ -2255,5 +1996,133 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
       hasPreview: true, committing: false, blocked: true, selectedTxCount: 1, newAliasCount: 1,
       applyCashCalibration: true, hasCashMismatch: true
     })).toBe(false)
+  })
+
+  it('R13-R2: masks Privacy Canary 8362517 across RepaymentModal (options + note input) and ObligationsView shortfall item labels', () => {
+    const canaryAccount: AccountRecord = {
+      id: 'acc-canary-r13',
+      name: `主储蓄账户-${PRIVACY_CANARY}`,
+      institution: `招行-${PRIVACY_CANARY}`,
+      accountType: 'bank',
+      defaultCurrency: 'CNY',
+      defaultTrackingMode: 'transactions_full',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: 'grp-1',
+      archived: false,
+      notes: null
+    }
+    const canaryObligation: RecurringObligationRecord = {
+      id: 'ob-canary-r13',
+      name: `固定房租-${PRIVACY_CANARY}`,
+      kind: 'other_mandatory',
+      targetAssetId: null,
+      linkedCashAccountId: canaryAccount.id,
+      amountMinor: PRIVACY_CANARY_MINOR,
+      currency: 'CNY',
+      dayOfMonth: 25,
+      repayMode: 'manual',
+      remindDaysJson: '[3, 0]',
+      remindTimeHhmm: '09:00',
+      active: true
+    }
+    const canaryInstance: ObligationInstanceRecord = {
+      id: 'inst-canary-r13',
+      obligationId: canaryObligation.id,
+      cycleKey: '2026-12',
+      dueDate: '2026-12-25',
+      expectedAmountMinor: PRIVACY_CANARY_MINOR,
+      currency: 'CNY',
+      linkedCashAccountIdSnapshot: canaryAccount.id,
+      status: 'due',
+      paidMinor: 0,
+      remainingMinor: PRIVACY_CANARY_MINOR
+    }
+    const canaryShortfallMetrics = {
+      asOfDate: '2026-12-18',
+      windowDays: 30,
+      baseCurrency: 'CNY' as const,
+      totalLiquidCashBaseMinor: 100_000,
+      totalFrozenCashBaseMinor: 20_000,
+      totalAvailableLiquidCashBaseMinor: 80_000,
+      totalMandatoryReservedBaseMinor: PRIVACY_CANARY_MINOR,
+      personalRealInvestableBaseMinor: 0,
+      familyRealInvestableBaseMinor: 0,
+      obligationFxComplete: true,
+      missingFxCurrencies: [],
+      reservedByAccountCurrency: { [`${canaryAccount.id}:CNY`]: PRIVACY_CANARY_MINOR },
+      accountShortfalls: [
+        {
+          accountId: canaryAccount.id,
+          currency: 'CNY' as const,
+          availableCashMinor: 80_000,
+          frozenCashMinor: 20_000,
+          totalDueMinor: PRIVACY_CANARY_MINOR,
+          shortfallMinor: PRIVACY_CANARY_MINOR - 80_000,
+          items: [
+            {
+              targetKind: 'obligation_instance' as const,
+              targetId: canaryInstance.id,
+              label: `关键支出-${PRIVACY_CANARY}`,
+              dueDate: '2026-12-25',
+              remainingMinor: PRIVACY_CANARY_MINOR,
+              isOverdue: false
+            }
+          ]
+        }
+      ]
+    }
+
+    // 1. Privacy OFF: canary is visible in both RepaymentModal and ObligationsView shortfall items
+    setStoreForSsr({
+      accounts: [canaryAccount],
+      recurringObligations: [canaryObligation],
+      obligationInstances: [canaryInstance],
+      cashMetrics: canaryShortfallMetrics,
+      security: { ...useAppStore.getState().security, privacyBlur: false }
+    })
+    const repayOpenHtml = renderWithI18n(
+      createElement(RepaymentModal, {
+        open: true,
+        onClose: () => {},
+        initialPayload: {
+          targetKind: 'obligation_instance',
+          obligationInstance: canaryInstance,
+          obligationName: canaryObligation.name,
+          remainingMinor: PRIVACY_CANARY_MINOR
+        }
+      })
+    )
+    expect(repayOpenHtml).toContain(PRIVACY_CANARY)
+
+    const obViewOpenHtml = renderWithI18n(createElement(ObligationsView))
+    expect(obViewOpenHtml).toContain(`关键支出-${PRIVACY_CANARY}`)
+
+    // 2. Privacy ON: ZERO canary `8362517` anywhere in RepaymentModal or ObligationsView (including shortfall label & rep-note!)
+    setStoreForSsr({
+      accounts: [canaryAccount],
+      recurringObligations: [canaryObligation],
+      obligationInstances: [canaryInstance],
+      cashMetrics: canaryShortfallMetrics,
+      security: { ...useAppStore.getState().security, privacyBlur: true }
+    })
+    const repayMaskedHtml = renderWithI18n(
+      createElement(RepaymentModal, {
+        open: true,
+        onClose: () => {},
+        initialPayload: {
+          targetKind: 'obligation_instance',
+          obligationInstance: canaryInstance,
+          obligationName: canaryObligation.name,
+          remainingMinor: PRIVACY_CANARY_MINOR
+        }
+      })
+    )
+    expect(repayMaskedHtml).not.toContain(PRIVACY_CANARY)
+    expect(repayMaskedHtml).toMatch(/id="rep-note"[^>]*readonly=""/i)
+    expect(repayMaskedHtml).toContain('value="••••••"')
+
+    const obViewMaskedHtml = renderWithI18n(createElement(ObligationsView))
+    expect(obViewMaskedHtml).not.toContain(PRIVACY_CANARY)
   })
 })

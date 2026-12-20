@@ -387,7 +387,7 @@ export function commitCsvImportHelper(
               defaultTrackingMode: 'transactions_full',
               isLiquidCash:
                 accType === 'bank' || accType === 'broker' || accType === 'cash_wallet',
-              includeInInvestment: accType !== 'credit_card',
+              includeInInvestment: true,
               groupId: defaultGroup?.id ?? 'grp-investment'
             })
             accountsById.set(sourceAccount.id, sourceAccount)

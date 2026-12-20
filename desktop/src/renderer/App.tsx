@@ -84,9 +84,9 @@ const CalibrationModal = lazyNamed(
   () => import('./components/modals/CalibrationModal'),
   'CalibrationModal'
 )
-const CreditCardModal = lazyNamed(
-  () => import('./components/modals/CreditCardModal'),
-  'CreditCardModal'
+const RecurringObligationModal = lazyNamed(
+  () => import('./components/modals/RecurringObligationModal'),
+  'RecurringObligationModal'
 )
 const CsvImportModal = lazyNamed(
   () => import('./components/modals/CsvImportModal'),
@@ -1672,7 +1672,7 @@ export default function App({ views, renderModals }: AppProps) {
         {activeModal === 'quick_transaction' ? <TransactionModal /> : null}
         {activeModal === 'calibration' ? <CalibrationModal /> : null}
         {activeModal === 'quick_checkin' ? <QuickCheckinModal /> : null}
-        {activeModal === 'credit_card' ? <CreditCardModal /> : null}
+        {activeModal === 'recurring_obligation' ? <RecurringObligationModal /> : null}
         {activeModal === 'repayment' ? <RepaymentModal /> : null}
         {activeModal === 'csv_import' ? <CsvImportModal /> : null}
         {activeModal === 'backup' ? <BackupModal /> : null}

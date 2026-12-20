@@ -353,7 +353,7 @@ export class HealthCenterService {
     for (const bal of cashBalances) {
       const account = accountById.get(bal.accountId)
       const accountName = account?.name ?? bal.accountId
-      if (bal.totalMinor < 0 && account?.accountType !== 'credit_card') {
+      if (bal.totalMinor < 0) {
         const id = `accounts:negative_cash:${bal.accountId}:${bal.currency}`
         issues.push({
           id,

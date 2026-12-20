@@ -96,13 +96,15 @@ enum class AccountType(val dbValue: String) {
     BROKER("broker"),
     FUND_PLATFORM("fund_platform"),
     CRYPTO_EXCHANGE("crypto_exchange"),
-    CREDIT_CARD("credit_card"),
     CASH_WALLET("cash_wallet"),
     OTHER("other");
 
     companion object {
-        fun fromDb(raw: String?): AccountType =
-            entries.firstOrNull { it.dbValue == raw } ?: BROKER
+        fun fromDb(raw: String?): AccountType = when (raw) {
+            // v1.3.0 retired account kind: any legacy row decodes as a generic non-investment account.
+            "credit_card" -> OTHER
+            else -> entries.firstOrNull { it.dbValue == raw } ?: BROKER
+        }
     }
 }
 
@@ -162,9 +164,6 @@ data class UserPreferences(
     val watchedQuotaFundCodes: List<String> = emptyList(),
     val pinnedMoreTools: List<String> = emptyList(),
     val calibratedFundCodes: List<String> = emptyList(),
-    // Round 7.2b: Granular Credit Card Feature & Due-Date Reminder Toggles (data preserved when off!)
-    val creditCardFeatureEnabled: Boolean = true,
-    val creditCardRemindersEnabled: Boolean = true,
 ) {
     companion object {
         val DEFAULT_OVERVIEW_SECTIONS: List<String> = listOf(

@@ -221,32 +221,7 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
       const api = apiProvider()
       if (!api || isSecurityBlocked(get().security)) return
 
-      set({ statementsRemainingStatus: 'loading' })
-      const remainingTask =
-        typeof api.listStatementsWithRemaining === 'function'
-          ? runEpochGuarded(
-              (a) => a.listStatementsWithRemaining(),
-              (statementsWithRemaining) =>
-                set({ statementsWithRemaining, statementsRemainingStatus: 'ready' })
-            ).then((res) => {
-              if (res && !res.ok && res.error !== 'LOCKED' && !isSecurityBlocked(get().security)) {
-                set({ statementsRemainingStatus: 'error' })
-              }
-            })
-          : Promise.resolve().then(() => {
-              if (!isSecurityBlocked(get().security)) {
-                set({ statementsRemainingStatus: 'error' })
-              }
-            })
-
       await Promise.all([
-        typeof api.listCards === 'function'
-          ? runEpochGuarded((a) => a.listCards(), (cards) => set({ cards }))
-          : Promise.resolve(null),
-        typeof api.listStatements === 'function'
-          ? runEpochGuarded((a) => a.listStatements(), (statements) => set({ statements }))
-          : Promise.resolve(null),
-        remainingTask,
         typeof api.listRecurringObligations === 'function'
           ? runEpochGuarded((a) => a.listRecurringObligations(), (recurringObligations) =>
               set({ recurringObligations })

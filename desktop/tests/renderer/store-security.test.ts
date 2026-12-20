@@ -996,8 +996,6 @@ describe('useAppStore security & sessionEpoch closure (Review Focus #5)', () => 
       positions: [SAMPLE_POSITION],
       cashBalances: [SAMPLE_CASH],
       cashMetrics: SAMPLE_CASH_METRICS,
-      cards: [SAMPLE_CARD],
-      statements: [SAMPLE_STATEMENT],
       quotes: [SAMPLE_QUOTE],
       journals: [SAMPLE_JOURNAL],
       alertRules: [SAMPLE_RULE],
@@ -1031,8 +1029,6 @@ describe('useAppStore security & sessionEpoch closure (Review Focus #5)', () => 
     expect(s.positions).toEqual([])
     expect(s.cashBalances).toEqual([])
     expect(s.cashMetrics).toBeNull()
-    expect(s.cards).toEqual([])
-    expect(s.statements).toEqual([])
     expect(s.recurringObligations).toEqual([])
     expect(s.obligationInstances).toEqual([])
     expect(s.quotes).toEqual([])
@@ -1868,23 +1864,14 @@ describe('useAppStore security & sessionEpoch closure (Review Focus #5)', () => 
     expect(msg).not.toContain('12345')
     expect(msg).not.toContain('6.7')
 
-    const apiFail = createMockApi({
-      listStatementsWithRemaining: vi.fn(async () => ({
-        ok: false as const,
-        error: 'INTERNAL_ERROR' as const,
-        message: 'db unavailable'
-      }))
-    })
-    const storeFail = createAppStore(() => apiFail)
-    await storeFail.getState().loadObligationsData()
-    expect(storeFail.getState().statementsRemainingStatus).toBe('error')
-
     const apiOk = createMockApi({
-      listStatementsWithRemaining: vi.fn(async () => ({ ok: true as const, data: [] }))
+      listRecurringObligations: vi.fn(async () => ({ ok: true as const, data: [] })),
+      listObligationInstances: vi.fn(async () => ({ ok: true as const, data: [] }))
     })
     const storeOk = createAppStore(() => apiOk)
     await storeOk.getState().loadObligationsData()
-    expect(storeOk.getState().statementsRemainingStatus).toBe('ready')
+    expect(storeOk.getState().recurringObligations).toEqual([])
+    expect(storeOk.getState().obligationInstances).toEqual([])
   })
 
   it('v0.2 security: purges importRules on lock & ledgerGeneration advance, closes quick_checkin modal on lock, and guards new v0.2 actions', async () => {

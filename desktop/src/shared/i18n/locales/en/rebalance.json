@@ -13,13 +13,13 @@
   },
   "empty": {
     "title": "No investments to rebalance",
-    "hint": "Rebalancing includes securities, funds, gold, crypto and cash in your investment portfolio. It excludes real estate and credit card debt."
+    "hint": "Rebalancing includes securities, funds, gold, crypto and cash in your investment portfolio. It excludes real estate and non-investment liabilities."
   },
   "title": "Rebalancing Lab",
   "scope": {
     "portfolio": "Investments only",
-    "hint": "Personal Net Worth is selected. Rebalancing excludes real estate and credit cards.",
-    "switch": "Excludes real estate and cards · Switch to Investments",
+    "hint": "Personal Net Worth is selected. Rebalancing excludes real estate and non-investment items.",
+    "switch": "Excludes real estate & non-investment items · Switch to Investments",
     "group": "Investment group",
     "all": "All investment groups"
   },

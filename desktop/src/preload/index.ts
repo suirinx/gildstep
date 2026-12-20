@@ -107,13 +107,7 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     confirmPendingFund: (input) => invoke(IPC_CHANNELS.LEDGER_CONFIRM_PENDING_FUND, input),
     reverseEvent: (input) => invoke(IPC_CHANNELS.LEDGER_REVERSE_EVENT, input),
 
-    // Obligations & Credit Cards
-    listCards: () => invoke(IPC_CHANNELS.OBLIGATIONS_LIST_CARDS),
-    upsertCard: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, input),
-    listStatements: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS, input),
-    listStatementsWithRemaining: (input) =>
-      invoke(IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS_WITH_REMAINING, input),
-    upsertStatement: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_STATEMENT, input),
+    // Recurring Obligations
     listRecurringObligations: () => invoke(IPC_CHANNELS.OBLIGATIONS_LIST_RECURRING),
     upsertRecurringObligation: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_RECURRING, input),
     listObligationInstances: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_LIST_INSTANCES, input),
@@ -488,7 +482,6 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     clearAllLedgerHistory: (input) => invoke(IPC_CHANNELS.PORTFOLIO_CLEAR_ALL_HISTORY, input),
     deleteAccountHard: (input) => invoke(IPC_CHANNELS.PORTFOLIO_DELETE_ACCOUNT_HARD, input),
     setManualPriceBySymbol: (input) => invoke(IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE, input),
-    recordCreditCardActivity: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY, input),
 
     // Round 7: EXE Agent Onboarding + 9 Granular Per-Feature Toggles & Opt-In Handlers
     getAgentFeatureConfig: () => invoke(IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG),

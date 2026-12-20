@@ -1,23 +1,19 @@
-// Pure deterministic 12-Rule Historical Order Contradiction Auditor for Gildstep.
+// Pure deterministic 11-Rule Historical Order Contradiction Auditor for Gildstep.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
-// Detects mathematical, chronological, corporate-action, FX, credit-card, snapshot,
+// Detects mathematical, chronological, corporate-action, FX, snapshot,
 // and reconciliation contradictions with beginner-friendly bilingual explanations
 // and strict privacy-mode redaction (`redactAuditReportForPrivacy`).
 
 import type {
   AccountRecord,
   AssetRecord,
-  CardStatementRecord,
-  CreditCardRecord,
   CurrencyCode,
   FxRateRecord,
   LedgerEventWithEntries,
   Market,
   PortfolioSnapshotRecord,
   QuoteCacheRecord,
-  ReconciliationLockRecord,
-  RepaymentPaymentRecord,
-  StatementRemainingInfo
+  ReconciliationLockRecord
 } from '../types/domain'
 import { resolveFxRateMicros } from './accounting'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
@@ -46,7 +42,6 @@ export const CONTRADICTION_RULE_CODES = [
   'orphan_or_dangling_records',
   'missing_or_stale_tx_fx',
   'abnormal_fee_or_tax_ratio',
-  'credit_card_statement_drift',
   'snapshot_vs_replay_drift',
   'reconciliation_lock_breach'
 ] as const
@@ -62,7 +57,6 @@ export type ContradictionRepairAction =
   | 'confirm_pending_fund'
   | 'set_manual_fx'
   | 'link_transfer_pairs'
-  | 'reconcile_credit_card'
   | 'refresh_snapshots'
   | 'review_manually'
 
@@ -98,12 +92,6 @@ export interface OhlcvBarLite {
   close: number
 }
 
-export interface RepaymentAllocationLite {
-  paymentId: string
-  statementId: string
-  allocatedMinor: number
-}
-
 export interface ContradictionAuditInput {
   events: readonly LedgerEventWithEntries[]
   accounts: readonly AccountRecord[]
@@ -114,11 +102,6 @@ export interface ContradictionAuditInput {
   ohlcvBySymbol?:
     | ReadonlyMap<string, readonly OhlcvBarLite[]>
     | Readonly<Record<string, readonly OhlcvBarLite[]>>
-  creditCards?: readonly CreditCardRecord[]
-  cardStatements?: readonly CardStatementRecord[]
-  statementsWithRemaining?: readonly StatementRemainingInfo[]
-  repaymentPayments?: readonly RepaymentPaymentRecord[]
-  repaymentAllocations?: readonly RepaymentAllocationLite[]
   snapshots?: readonly PortfolioSnapshotRecord[]
   replayedNetWorthByDate?: ReadonlyMap<string, number> | Readonly<Record<string, number>>
   reconciliationLocks?: readonly ReconciliationLockRecord[]
@@ -312,14 +295,13 @@ function buildEmptyRuleCounts(): Record<ContradictionRuleCode, number> {
     orphan_or_dangling_records: 0,
     missing_or_stale_tx_fx: 0,
     abnormal_fee_or_tax_ratio: 0,
-    credit_card_statement_drift: 0,
     snapshot_vs_replay_drift: 0,
     reconciliation_lock_breach: 0
   }
 }
 
 // ---------------------------------------------------------------------------
-// Core 12-Rule Contradiction Auditor
+// Core 11-Rule Contradiction Auditor
 // ---------------------------------------------------------------------------
 
 export function auditLedgerContradictions(input: ContradictionAuditInput): ContradictionAuditReport {
@@ -1310,183 +1292,7 @@ export function auditLedgerContradictions(input: ContradictionAuditInput): Contr
   }
 
   // -------------------------------------------------------------------------
-  // Rule 10: credit_card_statement_drift
-  // -------------------------------------------------------------------------
-  if (enabledRules.has('credit_card_statement_drift')) {
-    const cardById = new Map((input.creditCards ?? []).map((c) => [c.id, c]))
-    const statements = input.cardStatements ?? []
-
-    // 10a. Arithmetic drift on statements
-    for (const st of statements) {
-      const expectedTotal =
-        st.priorBalanceCarriedMinor + st.newChargesMinor + st.adjustmentsMinor
-      if (st.statementTotalMinor !== expectedTotal) {
-        const card = cardById.get(st.cardId)
-        pushFinding({
-          id: makeFindingId('credit_card_statement_drift', ['stmt_math', st.id]),
-          ruleCode: 'credit_card_statement_drift',
-          severity: 'error',
-          titleZh: `信用卡账单合计与明细不一致 (${st.cycleKey})`,
-          titleEn: `Credit card statement total arithmetic drift (${st.cycleKey})`,
-          plainExplanationZh: `${st.cycleKey} 期信用卡账单的总额与「上期结转 + 本期新增消费 + 调整项」之和不相等，可能存在账单记录漂移。`,
-          plainExplanationEn: `Credit card statement ${st.cycleKey} total does not equal prior balance + new charges + adjustments.`,
-          eventIds: [],
-          accountId: card?.accountId,
-          eventDate: st.statementDate,
-          evidence: {
-            kind: 'statement_total_mismatch',
-            statementId: st.id,
-            cardId: st.cardId,
-            cycleKey: st.cycleKey,
-            statementTotalMinor: st.statementTotalMinor,
-            expectedTotalMinor: expectedTotal
-          },
-          repairSuggestion: {
-            action: 'reconcile_credit_card',
-            dryRunSupported: false,
-            params: { statementId: st.id, cardId: st.cardId }
-          }
-        })
-      }
-
-      // 10b. Statement newChargesMinor vs linked card account outflow events in cycle
-      const card = cardById.get(st.cardId)
-      if (card) {
-        let linkedCardChargesMinor = 0
-        let linkedEventCount = 0
-        const linkedIds: string[] = []
-        for (const item of activeEvents) {
-          const daysBeforeStmt = diffCalendarDays(item.event.eventDate, st.statementDate)
-          if (daysBeforeStmt === null || daysBeforeStmt < 0 || daysBeforeStmt > 31) continue
-          for (const ce of item.cashEntries) {
-            if (
-              ce.accountId === card.accountId &&
-              ce.currency === st.currency &&
-              ce.amountDeltaMinor < 0 &&
-              ce.entryRole !== 'repayment'
-            ) {
-              linkedCardChargesMinor += Math.abs(ce.amountDeltaMinor)
-              linkedEventCount += 1
-              linkedIds.push(item.event.id)
-            }
-          }
-        }
-        if (linkedEventCount > 0) {
-          const drift = Math.abs(linkedCardChargesMinor - st.newChargesMinor)
-          const tol = Math.max(100, Math.round(Math.max(linkedCardChargesMinor, st.newChargesMinor) * 0.02))
-          if (drift > tol) {
-            pushFinding({
-              id: makeFindingId('credit_card_statement_drift', ['stmt_events', st.id]),
-              ruleCode: 'credit_card_statement_drift',
-              severity: 'warn',
-              titleZh: `信用卡账单与关联消费流水存在差额 (${st.cycleKey})`,
-              titleEn: `Credit card statement drifts from linked card events (${st.cycleKey})`,
-              plainExplanationZh: `${st.cycleKey} 期信用卡账单的新增消费金额与卡片账户同周期记录的 ${linkedEventCount} 笔消费流水合计不一致，建议核对是否漏记或重复记账。`,
-              plainExplanationEn: `Statement ${st.cycleKey} new charges diverge from the ${linkedEventCount} linked card expense events in that billing cycle.`,
-              eventIds: linkedIds,
-              accountId: card.accountId,
-              eventDate: st.statementDate,
-              evidence: {
-                kind: 'statement_vs_card_events_drift',
-                statementId: st.id,
-                cardId: st.cardId,
-                cycleKey: st.cycleKey,
-                linkedEventCount,
-                statementNewChargesMinor: st.newChargesMinor,
-                linkedCardChargesMinor,
-                driftMinor: drift
-              },
-              repairSuggestion: {
-                action: 'reconcile_credit_card',
-                dryRunSupported: false,
-                params: { statementId: st.id, cardId: st.cardId }
-              }
-            })
-          }
-        }
-      }
-    }
-
-    // 10c. Unallocated repayments
-    const activeRepayments = (input.repaymentPayments ?? []).filter(
-      (rp) => rp.status === 'active' && rp.targetKind === 'card_statement'
-    )
-    if (activeRepayments.length > 0 && input.repaymentAllocations !== undefined) {
-      const allocSumByPayment = new Map<string, number>()
-      for (const alloc of input.repaymentAllocations) {
-        allocSumByPayment.set(
-          alloc.paymentId,
-          (allocSumByPayment.get(alloc.paymentId) ?? 0) + alloc.allocatedMinor
-        )
-      }
-      for (const rp of activeRepayments) {
-        const allocated = allocSumByPayment.get(rp.id) ?? 0
-        if (allocated !== rp.billOffsetMinor) {
-          pushFinding({
-            id: makeFindingId('credit_card_statement_drift', ['unalloc_repay', rp.id]),
-            ruleCode: 'credit_card_statement_drift',
-            severity: 'error',
-            titleZh: `信用卡还款未完整核销到账单 (${rp.cycleKey})`,
-            titleEn: `Unallocated credit card repayment (${rp.cycleKey})`,
-            plainExplanationZh: `有一笔 ${rp.cycleKey} 的信用卡还款记录未能完整分配到对应账单，会导致剩余应还金额显示不准确。`,
-            plainExplanationEn: `An active card repayment for cycle ${rp.cycleKey} is not fully allocated to card statements, skewing remaining due balances.`,
-            eventIds: rp.ledgerEventId ? [rp.ledgerEventId] : [],
-            eventDate: rp.paidAt.slice(0, 10),
-            evidence: {
-              kind: 'unallocated_repayment',
-              paymentId: rp.id,
-              billOffsetMinor: rp.billOffsetMinor,
-              allocatedMinor: allocated
-            },
-            repairSuggestion: {
-              action: 'reconcile_credit_card',
-              dryRunSupported: false,
-              params: { paymentId: rp.id, statementId: rp.statementId }
-            }
-          })
-        }
-      }
-    }
-
-    // 10d. Overdue unpaid statements
-    const remList = input.statementsWithRemaining ?? []
-    for (const st of remList) {
-      const overdue = (st.isOverdue || st.dueDate < input.asOfDate) && st.remainingMinor > 0
-      if (!overdue) continue
-      const daysOverdue = Math.max(0, diffCalendarDays(st.dueDate, input.asOfDate) ?? 0)
-      const card = cardById.get(st.cardId)
-      pushFinding({
-        id: makeFindingId('credit_card_statement_drift', ['overdue', st.statementId]),
-        ruleCode: 'credit_card_statement_drift',
-        severity: 'error',
-        titleZh: `信用卡账单已逾期未还 (${st.cycleKey})`,
-        titleEn: `Overdue unpaid credit card statement (${st.cycleKey})`,
-        plainExplanationZh: `${st.cycleKey} 期账单已过最后还款日（${st.dueDate}，已逾期 ${daysOverdue} 天）且仍有未还余额，请及时核对还款记录或补录还款。`,
-        plainExplanationEn: `Card statement ${st.cycleKey} passed its due date (${st.dueDate}, ${daysOverdue} day(s) overdue) with an unpaid balance — record the repayment or verify allocation.`,
-        eventIds: [],
-        accountId: card?.accountId,
-        eventDate: st.dueDate,
-        evidence: {
-          kind: 'overdue_unpaid_statement',
-          statementId: st.statementId,
-          cardId: st.cardId,
-          cycleKey: st.cycleKey,
-          dueDate: st.dueDate,
-          daysOverdue,
-          remainingMinor: st.remainingMinor,
-          currency: st.currency
-        },
-        repairSuggestion: {
-          action: 'reconcile_credit_card',
-          dryRunSupported: false,
-          params: { statementId: st.statementId, cardId: st.cardId }
-        }
-      })
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // Rule 11: snapshot_vs_replay_drift
+  // Rule 10: snapshot_vs_replay_drift
   // -------------------------------------------------------------------------
   if (enabledRules.has('snapshot_vs_replay_drift')) {
     const cleanSnapshots = (input.snapshots ?? []).filter(
@@ -1598,7 +1404,7 @@ export function auditLedgerContradictions(input: ContradictionAuditInput): Contr
   }
 
   // -------------------------------------------------------------------------
-  // Rule 12: reconciliation_lock_breach
+  // Rule 11: reconciliation_lock_breach
   // -------------------------------------------------------------------------
   if (enabledRules.has('reconciliation_lock_breach')) {
     const locks = input.reconciliationLocks ?? []

@@ -417,18 +417,6 @@ class SettingsViewModel(
         }
     }
 
-    fun setCreditCardFeatureEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            container.preferencesRepo.update { it.copy(creditCardFeatureEnabled = enabled) }
-        }
-    }
-
-    fun setCreditCardRemindersEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            container.preferencesRepo.update { it.copy(creditCardRemindersEnabled = enabled) }
-        }
-    }
-
     // A05: Full Multi-Account CRUD
     fun createAccount(
         name: String,
@@ -436,7 +424,7 @@ class SettingsViewModel(
         accountType: AccountType = AccountType.BROKER,
         defaultCurrency: String = _uiState.value.preferences.baseCurrency,
         defaultTrackingMode: TrackingMode = AccountRepository.defaultTrackingModeFor(accountType),
-        includeInInvestment: Boolean = accountType != AccountType.CREDIT_CARD,
+        includeInInvestment: Boolean = true,
         notes: String? = null,
     ) {
         viewModelScope.launch {

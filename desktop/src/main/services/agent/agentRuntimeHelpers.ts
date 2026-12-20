@@ -1,4 +1,4 @@
-// Shared Main-Process Orchestration Helpers for 12-Rule Contradiction Audit,
+// Shared Main-Process Orchestration Helpers for 11-Rule Contradiction Audit,
 // Beginner Portfolio Brief, and Snapshot-Backed Safe Batch Repairs.
 // Used by both `registerAgentRuntimeIpc.ts` and `mcpV2ToolHandlers.ts` (zero duplication).
 
@@ -132,14 +132,6 @@ export function collectSensitiveLabelsFromRepos(repos: AgentRuntimeReposLike): {
   } catch {
     // ignore
   }
-  try {
-    for (const c of repos.obligations?.listCards({ includeInactive: true }) ?? []) {
-      addLabel(c.cardName)
-      addLabel(c.issuer)
-    }
-  } catch {
-    // ignore
-  }
 
   return {
     sensitiveLabels: Array.from(labels).sort((a, b) => b.length - a.length),
@@ -207,12 +199,6 @@ export function runContradictionAuditFromRepos(
     }
   }
 
-  const creditCards = repos.obligations?.listCards({ includeInactive: true }) ?? []
-  const cardStatements = repos.obligations?.listStatements() ?? []
-  const statementsWithRemaining =
-    repos.obligations?.listStatementsWithRemaining({ asOfDate }) ?? []
-  const repaymentPayments = repos.obligations?.listPayments() ?? []
-  const repaymentAllocations = repos.obligations?.listPaymentAllocations() ?? []
   const reconciliationLocks = repos.reconciliation?.listLocks() ?? []
   const snapshots = readRecentSnapshots(repos.engine)
 
@@ -224,11 +210,6 @@ export function runContradictionAuditFromRepos(
     asOfDate,
     fxRates,
     ohlcvBySymbol,
-    creditCards,
-    cardStatements,
-    statementsWithRemaining,
-    repaymentPayments,
-    repaymentAllocations,
     snapshots,
     reconciliationLocks,
     quotes,
@@ -301,9 +282,6 @@ export function buildBeginnerBriefFromRepos(
     nowProvider: () => now
   })
 
-  const creditCards = repos.obligations?.listCards({ includeInactive: false }) ?? []
-  const statementsWithRemaining =
-    repos.obligations?.listStatementsWithRemaining({ asOfDate }) ?? []
   const upcomingEarnings = repos.getUpcomingEarnings?.() ?? []
   const { sensitiveLabels } = collectSensitiveLabelsFromRepos(repos)
 
@@ -319,8 +297,6 @@ export function buildBeginnerBriefFromRepos(
     lookthrough,
     contradictionReport,
     upcomingEarnings,
-    statementsWithRemaining,
-    creditCards,
     portfolioXray,
     sensitiveLabels,
     nowIso: now.toISOString()

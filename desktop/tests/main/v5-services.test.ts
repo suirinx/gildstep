@@ -447,7 +447,7 @@ describe('v0.5 PortfolioRepository — Intel Matching, KOL Sandbox, Share Card A
     })
     expect(kitData.accounts.length).toBeGreaterThan(0)
     expect(kitData.majorHoldings.length).toBeGreaterThan(0)
-    expect(kitData.creditCards.length).toBe(2)
+    expect(kitData.creditCards).toEqual([])
     const kitJson = JSON.stringify(kitData)
     expect(kitJson).not.toContain('日常主结算与信用卡扣款账户') // Raw account note MUST NOT appear!
   })
@@ -1102,7 +1102,7 @@ describe('v0.5 McpService — Default Off, Lock/Revoke Mid-Flight Blocking, Priv
     const listParsed = JSON.parse(listRpc.body) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(listParsed.result?.tools?.length).toBe(64)
+    expect(listParsed.result?.tools?.length).toBe(63)
     for (const toolDef of listParsed.result?.tools ?? []) {
       expect(toolDef.inputSchema?.type).toBe('object')
     }

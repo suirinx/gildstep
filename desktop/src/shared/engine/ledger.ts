@@ -2241,14 +2241,9 @@ export function classifyExternalCashflow(
     }
 
     case 'REPAYMENT': {
-      // Spec §4.2: In full personal net worth view, paying a credit card reduces cash & debt equally (CF = 0).
-      // In investment view or a specific portfolio group, cash leaving an in-scope account is an external outflow.
-      if (
-        scopeFilter.scope === 'net_worth' &&
-        scopeFilter.groupScopeKey === ALL_GROUP_SCOPE_KEY
-      ) {
-        return []
-      }
+      // Gildstep v1.3.0+: Credit card balance-sheet liabilities were removed, and non-card
+      // recurring obligations are cash reserves (not balance-sheet liabilities), so cash leaving
+      // an in-scope account via REPAYMENT is an external cash outflow in both investment & net_worth scopes.
       let net = 0n
       for (const c of cashList) {
         if (isInScope(c.includeInInvestmentSnapshot, c.groupIdSnapshot, scopeFilter)) {

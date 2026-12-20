@@ -10,7 +10,7 @@ import {
   ChevronRight,
   Cloud,
   Compass,
-  CreditCard,
+  CalendarClock,
   FileSpreadsheet,
   FolderArchive,
   Grid2x2,
@@ -273,7 +273,7 @@ export function MoreToolsHubView({
     },
     {
       id: 'obligations',
-      icon: CreditCard,
+      icon: CalendarClock,
       titleKey: 'r5b23.moreTools.itemObligations',
       descKey: 'r5b23.moreTools.itemObligationsDesc',
       onClick: () => navigateToViewTab('plan', 'obligations')

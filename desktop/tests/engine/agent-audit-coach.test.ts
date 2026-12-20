@@ -1,4 +1,4 @@
-// Unit Tests for 12-Rule Historical Order Contradiction Auditor
+// Unit Tests for 11-Rule Historical Order Contradiction Auditor
 // & Beginner-Friendly Portfolio Coaching Pack (with Privacy Canary 8362517 verification)
 
 import { describe, expect, it } from 'vitest'
@@ -12,16 +12,12 @@ import { PRICE_SCALE, QTY_SCALE } from '../../src/shared/engine/money'
 import type {
   AccountRecord,
   AssetRecord,
-  CardStatementRecord,
   CashEntryRecord,
   ComputedPosition,
-  CreditCardRecord,
   LedgerEventWithEntries,
   PortfolioSnapshotRecord,
   PositionEntryRecord,
-  ReconciliationLockRecord,
-  RepaymentPaymentRecord,
-  StatementRemainingInfo
+  ReconciliationLockRecord
 } from '../../src/shared/types/domain'
 
 function makeAccount(overrides: Partial<AccountRecord> = {}): AccountRecord {
@@ -139,17 +135,9 @@ function makeCashEntry(overrides: Partial<CashEntryRecord> = {}): CashEntryRecor
   }
 }
 
-describe('12-Rule Historical Order Contradiction Auditor', () => {
-  it('detects all 12 contradiction rules with bilingual beginner explanations and repair suggestions', () => {
+describe('11-Rule Historical Order Contradiction Auditor', () => {
+  it('detects all 11 contradiction rules with bilingual beginner explanations and repair suggestions', () => {
     const brokerAcc = makeAccount({ id: 'acc-broker', name: 'Broker Secret 8362517', defaultCurrency: 'CNY' })
-    const cardAcc = makeAccount({
-      id: 'acc-card',
-      name: 'Card Account 8362517',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false
-    })
 
     const cnAsset = makeAsset({
       id: 'asset-cn',
@@ -427,85 +415,7 @@ describe('12-Rule Historical Order Contradiction Auditor', () => {
       })
     ]
 
-    // Rule 10: credit card statement drift + unallocated repayment + overdue unpaid statement
-    const creditCards: CreditCardRecord[] = [
-      {
-        id: 'card-1',
-        accountId: cardAcc.id,
-        cardName: 'Secret Visa 8362517',
-        issuer: 'BankCanary',
-        last4: '4321',
-        creditLimitMinor: 5_000_000,
-        currency: 'CNY',
-        calendarTz: 'Asia/Shanghai',
-        statementDay: 1,
-        dueDayType: 'fixed_day',
-        dueDayValue: 20,
-        dueMonthOffset: 'same_month',
-        defaultCashAccountId: brokerAcc.id,
-        repayMode: 'manual',
-        remindDaysJson: '[3,1,0]',
-        remindTimeHhmm: '09:00',
-        active: true,
-        notes: null
-      }
-    ]
-    const cardStatements: CardStatementRecord[] = [
-      {
-        id: 'stmt-1',
-        cardId: 'card-1',
-        cycleKey: '2026-10',
-        statementDate: '2026-11-01',
-        dueDate: '2026-11-20',
-        currency: 'CNY',
-        linkedCashAccountIdSnapshot: brokerAcc.id,
-        priorBalanceCarriedMinor: 0,
-        newChargesMinor: 836_251,
-        adjustmentsMinor: 0,
-        statementTotalMinor: 836_251,
-        unbilledAmountMinor: 0,
-        status: 'overdue'
-      }
-    ]
-    const statementsWithRemaining: StatementRemainingInfo[] = [
-      {
-        statementId: 'stmt-1',
-        cardId: 'card-1',
-        cycleKey: '2026-10',
-        dueDate: '2026-11-20',
-        currency: 'CNY',
-        linkedCashAccountId: brokerAcc.id,
-        priorBalanceCarriedMinor: 0,
-        newChargesMinor: 836_251,
-        adjustmentsMinor: 0,
-        statementTotalMinor: 836_251,
-        allocatedPaidMinor: 0,
-        remainingMinor: 836_251,
-        isOverdue: true,
-        status: 'overdue'
-      }
-    ]
-    const repaymentPayments: RepaymentPaymentRecord[] = [
-      {
-        id: 'pay-unalloc-1',
-        targetKind: 'card_statement',
-        statementId: 'stmt-1',
-        obligationInstanceId: null,
-        cycleKey: '2026-10',
-        ledgerEventId: 'ev-repay-1',
-        idempotencyKey: 'idem-repay-1',
-        billCurrency: 'CNY',
-        billOffsetMinor: 500_000,
-        cashCurrency: 'CNY',
-        cashDeductedMinor: 500_000,
-        fxRateMicros: 1_000_000,
-        paidAt: '2026-11-18T10:00:00.000Z',
-        status: 'active',
-        reversesPaymentId: null
-      }
-    ]
-
-    // Rule 11: snapshot_vs_replay_drift (non-dirty snapshot massively diverges from replay)
+    // Rule 10: snapshot_vs_replay_drift (non-dirty snapshot massively diverges from replay)
     const snapshots: PortfolioSnapshotRecord[] = [
       {
         id: 'snap-1',
@@ -546,7 +456,7 @@ describe('12-Rule Historical Order Contradiction Auditor', () => {
 
     const report = auditLedgerContradictions({
       events,
-      accounts: [brokerAcc, cardAcc],
+      accounts: [brokerAcc],
       assets: [cnAsset, cnDupAsset, usAsset, fundAsset],
       baseCurrency: 'CNY',
       asOfDate: '2026-12-15',
@@ -563,17 +473,13 @@ describe('12-Rule Historical Order Contradiction Auditor', () => {
       ohlcvBySymbol: new Map([
         ['CN_A:600519', [{ barDate: '2026-02-10', open: 1480, high: 1520, low: 1450, close: 1500 }]]
       ]),
-      creditCards,
-      cardStatements,
-      statementsWithRemaining,
-      repaymentPayments,
-      repaymentAllocations: [],
       snapshots,
       reconciliationLocks,
       nowIso: '2026-12-15T12:00:00.000Z'
     })
 
-    // ALL 12 rule codes must have fired!
+    // ALL 11 rule codes must have fired!
+    expect(CONTRADICTION_RULE_CODES).toHaveLength(11)
     const triggeredRules = new Set(report.findings.map((f) => f.ruleCode))
     for (const rule of CONTRADICTION_RULE_CODES) {
       expect(triggeredRules.has(rule), `Expected rule "${rule}" to fire`).toBe(true)
@@ -590,7 +496,7 @@ describe('12-Rule Historical Order Contradiction Auditor', () => {
     // Verify rulesFilter restricts output cleanly
     const filtered = auditLedgerContradictions({
       events,
-      accounts: [brokerAcc, cardAcc],
+      accounts: [brokerAcc],
       assets: [cnAsset, cnDupAsset, usAsset, fundAsset],
       baseCurrency: 'CNY',
       asOfDate: '2026-12-15',
@@ -709,55 +615,11 @@ describe('Beginner-Friendly Portfolio Coaching Pack', () => {
       }
     ]
 
-    const creditCards: CreditCardRecord[] = [
-      {
-        id: 'card-canary',
-        accountId: 'acc-cc',
-        cardName: 'Canary Card 8362517',
-        issuer: 'Bank',
-        last4: '8888',
-        creditLimitMinor: 10_000_000,
-        currency: 'CNY',
-        calendarTz: 'Asia/Shanghai',
-        statementDay: 1,
-        dueDayType: 'fixed_day',
-        dueDayValue: 18,
-        dueMonthOffset: 'same_month',
-        defaultCashAccountId: 'acc-1',
-        repayMode: 'manual',
-        remindDaysJson: '[3,1,0]',
-        remindTimeHhmm: '09:00',
-        active: true,
-        notes: null
-      }
-    ]
-
-    const statementsWithRemaining: StatementRemainingInfo[] = [
-      {
-        statementId: 'stmt-due',
-        cardId: 'card-canary',
-        cycleKey: '2026-12',
-        dueDate: '2026-12-18',
-        currency: 'CNY',
-        linkedCashAccountId: 'acc-1',
-        priorBalanceCarriedMinor: 0,
-        newChargesMinor: 8_362_517,
-        adjustmentsMinor: 0,
-        statementTotalMinor: 8_362_517,
-        allocatedPaidMinor: 0,
-        remainingMinor: 8_362_517,
-        isOverdue: false,
-        status: 'billed'
-      }
-    ]
-
     const fullBrief = buildBeginnerPortfolioBrief({
       asOfDate: '2026-12-15',
       baseCurrency: 'CNY',
       privacyRatioOnly: false,
       positions,
-      creditCards,
-      statementsWithRemaining,
       upcomingEarnings: [
         { symbol: 'AAPL', companyName: 'Apple Inc.', earningsDate: '2026-12-19', timing: 'after_close' },
         { symbol: 'MSFT', companyName: 'Microsoft', earningsDate: '2026-12-17', timing: 'before_open' }, // not held
@@ -774,32 +636,26 @@ describe('Beginner-Friendly Portfolio Coaching Pack', () => {
     expect(fullBrief.quoteFreshnessWarnings.some((w) => w.symbol === 'VOO' && w.reason === 'missing_price')).toBe(true)
     expect(fullBrief.upcomingEarnings7d).toHaveLength(1)
     expect(fullBrief.upcomingEarnings7d[0].symbol).toBe('AAPL')
-    expect(fullBrief.creditCardBillsDueSoon).toHaveLength(1)
-    expect(fullBrief.creditCardBillsDueSoon[0].remainingMinor).toBe(8_362_517)
     expect(fullBrief.nextRecommendedActions.length).toBeGreaterThan(0)
 
-    // Privacy Ratio-Only mode: ZERO canary 8362517, ZERO raw amounts, ZERO card/asset custom names
+    // Privacy Ratio-Only mode: ZERO canary 8362517, ZERO raw amounts, ZERO custom asset names
     const privBrief = buildBeginnerPortfolioBrief({
       asOfDate: '2026-12-15',
       baseCurrency: 'CNY',
       privacyRatioOnly: true,
       positions,
-      creditCards,
-      statementsWithRemaining,
       upcomingEarnings: [
         { symbol: 'AAPL', companyName: 'Apple Inc.', earningsDate: '2026-12-19', timing: 'after_close' }
       ],
-      sensitiveLabels: ['Secret Apple 8362517', 'Canary Card 8362517'],
+      sensitiveLabels: ['Secret Apple 8362517'],
       nowIso: '2026-12-15T10:00:00.000Z'
     })
 
     expect(privBrief.privacyRatioOnly).toBe(true)
-    expect(privBrief.creditCardBillsDueSoon[0].remainingMinor).toBeUndefined()
     expect(privBrief.topMovers[0].unrealizedPnlBaseMinor).toBeUndefined()
     const serialized = JSON.stringify(privBrief)
     expect(serialized).not.toContain('8362517')
     expect(serialized).not.toContain('83625.17')
     expect(serialized).not.toContain('Secret Apple')
-    expect(serialized).not.toContain('Canary Card')
   })
 })

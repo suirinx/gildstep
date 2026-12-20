@@ -70,7 +70,7 @@ export function assertNotificationPrivacySafe(payload: SafeNotificationPayload):
 
 /**
  * Builds strictly generic, privacy-safe Windows notification copy (Spec §5.3).
- * Never embeds account names, card last-4 digits, bill amounts, or currency symbols.
+ * Never embeds account names, bill amounts, or currency symbols.
  */
 export function buildSafeNotificationPayload(
   request: SafeNotificationRequest,

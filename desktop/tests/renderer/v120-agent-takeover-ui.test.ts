@@ -152,7 +152,6 @@ function makeAuditReport(): ContradictionAuditReport {
         orphan_or_dangling_records: 0,
         missing_or_stale_tx_fx: 0,
         abnormal_fee_or_tax_ratio: 0,
-        credit_card_statement_drift: 0,
         snapshot_vs_replay_drift: 0,
         reconciliation_lock_breach: 0
       },
@@ -257,20 +256,6 @@ function makeBeginnerBrief(): BeginnerPortfolioBrief {
         timing: 'AMC',
         noteZh: `重仓财报 ${PRIVACY_CANARY}`,
         noteEn: `Held earnings ${PRIVACY_CANARY}`
-      }
-    ],
-    creditCardBillsDueSoon: [
-      {
-        cardId: 'card-1',
-        cardLabel: `${PRIVACY_ACCOUNT_CANARY} Gold Card`,
-        statementId: 'stmt-1',
-        dueDate: '2026-12-22',
-        daysUntilDue: 2,
-        isOverdue: false,
-        currency: 'CNY',
-        remainingMinor: 8362517,
-        noteZh: `待还 ¥${PRIVACY_CANARY_FORMATTED}`,
-        noteEn: `Due CNY ${PRIVACY_CANARY_FORMATTED}`
       }
     ],
     contradictionSummary: {
@@ -665,7 +650,7 @@ describe('Batch 2 — Privacy-Blur Redaction (Zero 8362517 Leakage) & Bilingual 
       expect(drawerHtml).toContain('data-testid="ai-chip-audit-repair"')
       expect(drawerHtml).toContain('data-testid="ai-chip-beginner-checkup"')
 
-      // 5. V5SettingsSections exposes MCP autonomy parity, 64 tools/Resources/SSE, pause/resume & undo journal (masked)
+      // 5. V5SettingsSections exposes MCP autonomy parity, 63 tools/Resources/SSE, pause/resume & undo journal (masked)
       applyStoreState({
         settings: DEFAULT_APP_SETTINGS,
         mcpSettings: makeMcpSettings(),
@@ -680,7 +665,7 @@ describe('Batch 2 — Privacy-Blur Redaction (Zero 8362517 Leakage) & Bilingual 
       expect(settingsHtml).toContain('data-testid="mcp-autonomy-confirm-btn"')
       expect(settingsHtml).toContain('data-testid="mcp-takeover-pause-resume-btn"')
       expect(settingsHtml).toContain('data-testid="mcp-settings-undo-journal"')
-      expect(settingsHtml).toContain('64')
+      expect(settingsHtml).toContain('63')
       expect(settingsHtml).toContain('SSE')
       expect(settingsHtml).not.toContain(PRIVACY_CANARY)
       expect(settingsHtml).not.toContain(PRIVACY_ACCOUNT_CANARY)

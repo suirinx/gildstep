@@ -62,8 +62,6 @@ import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.market.SymbolSearchService
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.GildstepConstants
-import io.github.suirinx.gildstep.ui.components.CreditCardFormFieldsState
-import io.github.suirinx.gildstep.ui.components.CreditCardMetaFieldsSection
 import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -87,8 +85,6 @@ private val RECORD_ACTION_TYPES = listOf(
     "DEPOSIT",
     "WITHDRAW",
     "TRANSFER_INTERNAL",
-    "CREDIT_CARD_SPEND",
-    "CREDIT_CARD_REPAY",
     "FEE",
 )
 
@@ -265,63 +261,18 @@ fun QuickRecordSheet(
                             .testTag("input_inline_account_name"),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    val inlineAccountTypes = if (state.creditCardFeatureEnabled) {
-                        listOf(
-                            AccountType.BROKER,
-                            AccountType.FUND_PLATFORM,
-                            AccountType.BANK,
-                            AccountType.CREDIT_CARD,
-                            AccountType.CRYPTO_EXCHANGE,
-                        )
-                    } else {
-                        listOf(
-                            AccountType.BROKER,
-                            AccountType.FUND_PLATFORM,
-                            AccountType.BANK,
-                            AccountType.CRYPTO_EXCHANGE,
-                        )
-                    }
+                    val inlineAccountTypes = listOf(
+                        AccountType.BROKER,
+                        AccountType.FUND_PLATFORM,
+                        AccountType.BANK,
+                        AccountType.CRYPTO_EXCHANGE,
+                    )
                     SegmentedPillBar(
                         items = inlineAccountTypes,
                         selectedItem = if (state.inlineAccountType in inlineAccountTypes) state.inlineAccountType else AccountType.BROKER,
                         onSelect = { t -> viewModel.updateField { it.copy(inlineAccountType = t) } },
                         labelProvider = { localizedAccountType(it, isZh) },
                     )
-                    if (state.creditCardFeatureEnabled && state.inlineAccountType == AccountType.CREDIT_CARD) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        val inlineCardFields = CreditCardFormFieldsState(
-                            issuer = state.inlineCardIssuer,
-                            last4 = state.inlineCardLast4,
-                            creditLimitText = state.inlineCreditLimitText,
-                            billingDayText = state.inlineBillingDayText,
-                            dueDayText = state.inlineDueDayText,
-                            repayMode = state.inlineCardRepayMode,
-                            reminderEnabled = state.inlineCardReminderEnabled,
-                            remindDaysText = state.inlineCardRemindDaysText,
-                            memo = state.inlineCardMemo,
-                        )
-                        CreditCardMetaFieldsSection(
-                            fields = inlineCardFields,
-                            onFieldsChange = { updated ->
-                                viewModel.updateField {
-                                    it.copy(
-                                        inlineCardIssuer = updated.issuer,
-                                        inlineCardLast4 = updated.last4,
-                                        inlineCreditLimitText = updated.creditLimitText,
-                                        inlineBillingDayText = updated.billingDayText,
-                                        inlineDueDayText = updated.dueDayText,
-                                        inlineCardRepayMode = updated.repayMode,
-                                        inlineCardReminderEnabled = updated.reminderEnabled,
-                                        inlineCardRemindDaysText = updated.remindDaysText,
-                                        inlineCardMemo = updated.memo,
-                                    )
-                                }
-                            },
-                            isZh = isZh,
-                            privacyMasked = privacyMasked,
-                            showIssuerField = true,
-                        )
-                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { viewModel.createInlineAccountAndSelect() },
@@ -343,11 +294,7 @@ fun QuickRecordSheet(
         // Structured Confirm-Once Form (B04: focused 4 core fields upfront, advanced options collapsible)
         item {
             SectionCard(title = stringResource(R.string.record_title)) {
-                val visibleRecordActionTypes = if (state.creditCardFeatureEnabled) {
-                    RECORD_ACTION_TYPES
-                } else {
-                    RECORD_ACTION_TYPES.filterNot { it == "CREDIT_CARD_SPEND" || it == "CREDIT_CARD_REPAY" }
-                }
+                val visibleRecordActionTypes = RECORD_ACTION_TYPES
                 SegmentedPillBar(
                     items = visibleRecordActionTypes,
                     selectedItem = if (state.eventType in visibleRecordActionTypes) state.eventType else visibleRecordActionTypes.first(),
@@ -382,8 +329,6 @@ fun QuickRecordSheet(
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = when (state.eventType) {
-                            "CREDIT_CARD_SPEND" -> if (isZh) "消费信用卡账户" else "Credit Card Account"
-                            "CREDIT_CARD_REPAY" -> if (isZh) "付款借记卡 / 银行账户" else "Paying Bank / Cash Account"
                             "TRANSFER_INTERNAL" -> if (isZh) "转出账户" else "Source Account"
                             else -> stringResource(R.string.field_account)
                         },
@@ -401,14 +346,10 @@ fun QuickRecordSheet(
                     )
                 }
 
-                if ((state.eventType == "TRANSFER_INTERNAL" || state.eventType == "CREDIT_CARD_REPAY") && state.accounts.size >= 2) {
+                if (state.eventType == "TRANSFER_INTERNAL" && state.accounts.size >= 2) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = if (state.eventType == "CREDIT_CARD_REPAY") {
-                            if (isZh) "待还信用卡账户（冲减信用卡负债）" else "Credit Card Account to Repay"
-                        } else {
-                            if (isZh) "转入账户" else "Destination Account"
-                        },
+                        text = if (isZh) "转入账户" else "Destination Account",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
@@ -704,37 +645,6 @@ fun QuickRecordSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                // Round 7.2: Show manual note (`手打备注`) directly in primary visible form for Credit Card Spend / Repay!
-                val isCreditCardTx = state.eventType == "CREDIT_CARD_SPEND" || state.eventType == "CREDIT_CARD_REPAY"
-                if (isCreditCardTx) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = state.note,
-                        onValueChange = { n -> viewModel.updateField { it.copy(note = n) } },
-                        label = {
-                            Text(
-                                if (isZh) "手打备注（消费明细 / 还款说明）" else "Manual Note (Merchant / Repayment Memo)",
-                            )
-                        },
-                        placeholder = {
-                            Text(
-                                if (state.eventType == "CREDIT_CARD_SPEND") {
-                                    if (isZh) "如：餐饮聚餐 / 超市采购 / 差旅机票" else "e.g. Dining / Groceries / Flight"
-                                } else {
-                                    if (isZh) "如：本期账单全额还清 / 招行储蓄卡代扣" else "e.g. Full statement payment"
-                                },
-                            )
-                        },
-                        visualTransformation = sensitiveTransformation,
-                        minLines = 1,
-                        maxLines = 3,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_record_credit_card_note"),
-                    )
-                }
-
                 // B04: Collapsible Advanced Options (Fee / Tax / Currency / Market / Note)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -747,17 +657,9 @@ fun QuickRecordSheet(
                 ) {
                     Text(
                         text = if (state.showAdvancedFields) {
-                            if (isZh) {
-                                if (isCreditCardTx) "收起更多选项（费用 / 税费 / 币种）" else "收起更多选项（费用 / 税费 / 币种 / 备注）"
-                            } else {
-                                if (isCreditCardTx) "Hide More Options (Fee / Tax / Currency)" else "Hide More Options (Fee / Tax / Currency / Note)"
-                            }
+                            if (isZh) "收起更多选项（费用 / 税费 / 币种 / 备注）" else "Hide More Options (Fee / Tax / Currency / Note)"
                         } else {
-                            if (isZh) {
-                                if (isCreditCardTx) "展开更多选项（费用 / 税费 / 币种）" else "展开更多选项（费用 / 税费 / 币种 / 备注）"
-                            } else {
-                                if (isCreditCardTx) "Show More Options (Fee / Tax / Currency)" else "Show More Options (Fee / Tax / Currency / Note)"
-                            }
+                            if (isZh) "展开更多选项（费用 / 税费 / 币种 / 备注）" else "Show More Options (Fee / Tax / Currency / Note)"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.inkSecondary,
@@ -815,17 +717,15 @@ fun QuickRecordSheet(
                             onSelect = { c -> viewModel.updateField { it.copy(currency = c) } },
                             labelProvider = { it },
                         )
-                        if (!isCreditCardTx) {
-                            OutlinedTextField(
-                                value = state.note,
-                                onValueChange = { n -> viewModel.updateField { it.copy(note = n) } },
-                                label = { Text(stringResource(R.string.field_note)) },
-                                visualTransformation = sensitiveTransformation,
-                                singleLine = true,
-                                colors = gildstepFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        OutlinedTextField(
+                            value = state.note,
+                            onValueChange = { n -> viewModel.updateField { it.copy(note = n) } },
+                            label = { Text(stringResource(R.string.field_note)) },
+                            visualTransformation = sensitiveTransformation,
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 

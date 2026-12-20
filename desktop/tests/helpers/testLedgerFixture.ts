@@ -506,7 +506,7 @@ export function seedTestRealLedger(
     const cardAcc1 = repos.portfolio.upsertAccount({
       name: 'CMB Platinum Card Account',
       institution: 'CMB',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,
@@ -515,7 +515,7 @@ export function seedTestRealLedger(
     const cardAcc2 = repos.portfolio.upsertAccount({
       name: 'ICBC Global Card Account',
       institution: 'ICBC',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'CNY',
       isLiquidCash: false,
       includeInInvestment: false,

@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ClipboardCheck,
   Copy,
-  CreditCard,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -15,6 +14,7 @@ import {
   Search,
   SlidersHorizontal,
   Square,
+  Wallet,
   X
 } from 'lucide-react'
 import { useAppStore } from '../../stores/useAppStore'
@@ -336,7 +336,7 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
                     className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
                     style={{ color: 'var(--ink-primary)' }}
                   >
-                    <CreditCard size={13.5} strokeWidth={1.75} style={{ color: 'var(--ink-muted)' }} />
+                    <Wallet size={13.5} strokeWidth={1.75} style={{ color: 'var(--ink-muted)' }} />
                     <span>{t('commands.repay')}</span>
                   </button>
 

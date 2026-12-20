@@ -4,7 +4,7 @@
 
 # Gildstep
 
-See your investments, cash and upcoming bills in one place.
+See your investments, cash and recurring plans in one place.
 
 [![Release](https://img.shields.io/github/v/release/suirinx/gildstep?style=flat-square&color=d6b872&label=Release)](https://github.com/suirinx/gildstep/releases/latest)
 [![Windows CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/ci.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/suirinx/gildstep/actions/workflows/ci.yml)
@@ -20,7 +20,9 @@ See your investments, cash and upcoming bills in one place.
 
 ## How much did your investments earn this month?
 
-A transfer from savings and a dividend can both make your balance go up. Gildstep separates deposits, investment returns and currency effects. You can also see how much cash you have left after setting aside money for upcoming bills.
+A transfer from savings and a dividend can both make your balance go up. Gildstep separates deposits, investment returns and currency effects. You can also set aside cash for recurring obligations so you know how much is genuinely available to invest.
+
+> Looking for dedicated credit card statement tracking and due-date reminders? Credit card management has been extracted into our standalone sister app **CardStep (卡阶 · CardStep)** so Gildstep stays focused on investment portfolios and personal net worth.
 
 ### Start with one holding
 

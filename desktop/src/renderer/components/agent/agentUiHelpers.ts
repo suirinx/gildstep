@@ -5,7 +5,6 @@
 import type {
   AgentTakeoverState,
   AgentUndoEntry,
-  BeginnerCreditCardBillItem,
   BeginnerMoverItem,
   BeginnerPortfolioBrief,
   BeginnerQuoteWarningItem,
@@ -343,17 +342,6 @@ export interface BeginnerBriefDisplayModel {
     weightPctText: string
     noteText: string | null
   }>
-  creditCardBills: Array<{
-    cardId: string
-    statementId: string
-    cardLabelText: string
-    dueDateText: string
-    daysUntilDue: number | null
-    isOverdue: boolean
-    currency: BeginnerCreditCardBillItem['currency']
-    remainingMinor: number | null
-    noteText: string | null
-  }>
   recommendedActions: Array<{
     priority: BeginnerRecommendedAction['priority']
     actionCode: string
@@ -419,17 +407,6 @@ export function buildBeginnerBriefDisplay(
         weightPctText: '••%',
         noteText: null
       })),
-      creditCardBills: brief.creditCardBillsDueSoon.map((b) => ({
-        cardId: b.cardId,
-        statementId: b.statementId,
-        cardLabelText: MASKED_PLACEHOLDER,
-        dueDateText: MASKED_DATE,
-        daysUntilDue: null,
-        isOverdue: b.isOverdue,
-        currency: b.currency,
-        remainingMinor: null,
-        noteText: null
-      })),
       recommendedActions: brief.nextRecommendedActions.map((a) => ({
         priority: a.priority,
         actionCode: a.actionCode,
@@ -485,17 +462,6 @@ export function buildBeginnerBriefDisplay(
       daysUntil: e.daysUntil,
       weightPctText: `${(e.heldWeightBps / 100).toFixed(1)}%`,
       noteText: isZh ? e.noteZh : e.noteEn
-    })),
-    creditCardBills: brief.creditCardBillsDueSoon.map((b) => ({
-      cardId: b.cardId,
-      statementId: b.statementId,
-      cardLabelText: b.cardLabel,
-      dueDateText: b.dueDate,
-      daysUntilDue: b.daysUntilDue,
-      isOverdue: b.isOverdue,
-      currency: b.currency,
-      remainingMinor: b.remainingMinor ?? null,
-      noteText: isZh ? b.noteZh : b.noteEn
     })),
     recommendedActions: brief.nextRecommendedActions.map((a) => ({
       priority: a.priority,

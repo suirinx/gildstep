@@ -53,7 +53,6 @@ import type {
   SankeyAndXrayResult,
   SecurityStatus,
   ShareCardWhitelistPayload,
-  StatementRemainingInfo,
   StressAndCorrelationBundle,
   SyncPullResult,
   TaxonomyBreakdownResult,
@@ -555,8 +554,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(ov1.data.cashTotalBaseMinor).toBe(699_500) // 6,995.00
     expect(ov1.data.netWorthBaseMinor).toBe(999_500) // 9,995.00
 
-    // 4. Credit card statement 1,000 -> pay 400 -> remaining 600, cash 6,595, net worth 8,995
-    const cardAccRes = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
+    // 4. Credit card account creation is rejected (v1.3.0), while non-card recurring obligation 1,000 -> pay 400 -> cash 6,595, net worth 9,595
+    const rejectedCardAccRes = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
       name: '招行信用卡',
       institution: '招商银行',
       accountType: 'credit_card',
@@ -565,47 +564,35 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       includeInInvestment: false,
       groupId: invGroup.id
     })
-    expect(cardAccRes.ok).toBe(true)
-    if (!cardAccRes.ok) return
+    expect(rejectedCardAccRes).toMatchObject({ ok: false, error: 'VALIDATION_ERROR' })
 
-    const cardRes = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, {
-      accountId: cardAccRes.data.id,
-      cardName: '招行经典白',
-      issuer: '招商银行',
-      last4: '8888',
-      creditLimitMinor: 10_000_000,
+    const recRes = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_RECURRING, {
+      name: '月度固定必付',
+      kind: 'other_mandatory',
+      linkedCashAccountId: accountId,
+      amountMinor: 100_000,
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: accountId,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1, 0],
-      remindTimeHhmm: '09:00'
+      remindTimeHhmm: '09:00',
+      active: true
     })
-    expect(cardRes.ok).toBe(true)
-    if (!cardRes.ok) return
+    expect(recRes.ok).toBe(true)
+    if (!recRes.ok) return
 
-    const stmtRes = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_STATEMENT, {
-      cardId: cardRes.data.id,
-      cycleKey: '2026-12',
-      statementDate: '2026-12-05',
-      dueDate: '2026-12-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: accountId,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: 100_000,
-      adjustmentsMinor: 0,
-      unbilledAmountMinor: 0
-    })
-    expect(stmtRes.ok).toBe(true)
-    if (!stmtRes.ok) return
+    const instRes = await h.invoke<Array<{ id: string; obligationId: string }>>(
+      IPC_CHANNELS.OBLIGATIONS_LIST_INSTANCES,
+      { cycleKey: '2026-12' }
+    )
+    expect(instRes.ok).toBe(true)
+    if (!instRes.ok) return
+    const targetInst = instRes.data.find((i) => i.obligationId === recRes.data.id)!
+    expect(targetInst).toBeDefined()
 
     const repayRes = await h.invoke(IPC_CHANNELS.OBLIGATIONS_RECORD_REPAYMENT, {
-      targetKind: 'card_statement',
-      cardId: cardRes.data.id,
-      statementId: stmtRes.data.id,
+      targetKind: 'obligation_instance',
+      obligationInstanceId: targetInst.id,
       cashAccountId: accountId,
       billCurrency: 'CNY',
       billOffsetMinor: 40_000,
@@ -624,8 +611,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(ovAfterRepay.ok).toBe(true)
     if (!ovAfterRepay.ok) return
     expect(ovAfterRepay.data.cashTotalBaseMinor).toBe(659_500) // 6,995 - 400
-    expect(ovAfterRepay.data.creditCardDebtBaseMinor).toBe(60_000) // 1,000 - 400
-    expect(ovAfterRepay.data.netWorthBaseMinor).toBe(899_500) // 6,595 + 3,000 - 600
+    expect(ovAfterRepay.data.creditCardDebtBaseMinor).toBe(0)
+    expect(ovAfterRepay.data.netWorthBaseMinor).toBe(959_500) // 6,595 + 3,000
 
     // 5. Auto VACUUM INTO backup
     const snapBackup = await h.invoke<{ fileName: string; fullPath: string }>(
@@ -692,7 +679,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       expect(ovMutated.data.cashTotalBaseMinor).toBe(459_500)
     }
 
-    // Restore from encrypted .gsbackup -> reverts cleanly back to 659,500 cash & 60,000 debt!
+    // Restore from encrypted .gsbackup -> reverts cleanly back to 659,500 cash & 959,500 net worth!
     const restoreRes = await h.invoke<BootstrapState>(IPC_CHANNELS.BACKUP_RESTORE_FROM_FILE, {
       filePath: encryptedPath,
       passphrase: 'StrongPassword!2026'
@@ -706,8 +693,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(ovRestored.ok).toBe(true)
     if (ovRestored.ok) {
       expect(ovRestored.data.cashTotalBaseMinor).toBe(659_500)
-      expect(ovRestored.data.creditCardDebtBaseMinor).toBe(60_000)
-      expect(ovRestored.data.netWorthBaseMinor).toBe(899_500)
+      expect(ovRestored.data.creditCardDebtBaseMinor).toBe(0)
+      expect(ovRestored.data.netWorthBaseMinor).toBe(959_500)
     }
   })
 
@@ -917,17 +904,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       includeInInvestment: true,
       groupId: invGroup.id
     })
-    const cardAcc = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
-      name: '停用信用卡户',
-      institution: '招商银行',
-      accountType: 'credit_card',
-      defaultCurrency: 'CNY',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: invGroup.id
-    })
-    expect(cashAcc.ok && cardAcc.ok).toBe(true)
-    if (!cashAcc.ok || !cardAcc.ok) return
+    expect(cashAcc.ok).toBe(true)
+    if (!cashAcc.ok) return
 
     const asset = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ASSET, {
       symbol: '600519',
@@ -944,29 +922,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(asset.ok).toBe(true)
     if (!asset.ok) return
 
-    // Paused (active: false) card & recurring obligation MUST remain visible in list IPCs
-    expect(
-      (
-        await h.invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, {
-          accountId: cardAcc.data.id,
-          cardName: '已停用测试卡',
-          issuer: '招商银行',
-          last4: '1111',
-          creditLimitMinor: 5_000_000,
-          currency: 'CNY',
-          statementDay: 5,
-          dueDayType: 'fixed_day',
-          dueDayValue: 25,
-          dueMonthOffset: 'same_month',
-          defaultCashAccountId: cashAcc.data.id,
-          repayMode: 'manual',
-          remindDays: [3],
-          remindTimeHhmm: '09:00',
-          active: false
-        })
-      ).ok
-    ).toBe(true)
-
+    // Paused (active: false) recurring obligation MUST remain visible in list IPCs
     expect(
       (
         await h.invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_RECURRING, {
@@ -983,14 +939,6 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
         })
       ).ok
     ).toBe(true)
-
-    const cardsList = await h.invoke<Array<{ cardName: string; active: boolean }>>(
-      IPC_CHANNELS.OBLIGATIONS_LIST_CARDS
-    )
-    expect(cardsList.ok).toBe(true)
-    if (cardsList.ok) {
-      expect(cardsList.data.some((c) => c.cardName === '已停用测试卡' && !c.active)).toBe(true)
-    }
 
     const recurringList = await h.invoke<Array<{ name: string; active: boolean }>>(
       IPC_CHANNELS.OBLIGATIONS_LIST_RECURRING
@@ -1368,12 +1316,12 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       expect(pendingRes.data[0].assetId).toBe(fundAsset.data.id)
     }
 
-    // Invariant: OBLIGATIONS_LIST_STATEMENTS_WITH_REMAINING returns cleanly
-    const stRemRes = await h.invoke<StatementRemainingInfo[]>(
-      IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS_WITH_REMAINING,
+    // Invariant: OBLIGATIONS_LIST_INSTANCES returns cleanly
+    const instListRes = await h.invoke(
+      IPC_CHANNELS.OBLIGATIONS_LIST_INSTANCES,
       {}
     )
-    expect(stRemRes.ok).toBe(true)
+    expect(instListRes.ok).toBe(true)
 
     // Invariant: Report export privacy race — blur turns ON while save dialog is open!
     const reportPath = path.join(h.tmpDir, 'privacy-race-report.md')
@@ -1712,17 +1660,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       includeInInvestment: false,
       groupId: invGroup.id
     })
-    const eurCardAcc = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
-      name: '欧元信用卡',
-      institution: '招行',
-      accountType: 'credit_card',
-      defaultCurrency: 'EUR',
-      isLiquidCash: false,
-      includeInInvestment: false,
-      groupId: invGroup.id
-    })
-    expect(cnAcc.ok && jpyAcc.ok && eurCardAcc.ok).toBe(true)
-    if (!cnAcc.ok || !jpyAcc.ok || !eurCardAcc.ok) return
+    expect(cnAcc.ok && jpyAcc.ok).toBe(true)
+    if (!cnAcc.ok || !jpyAcc.ok) return
 
     const stock = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ASSET, {
       symbol: '600519',
@@ -1783,39 +1722,20 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
         })
       ).ok
     ).toBe(true)
-    const eurCard = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, {
-      accountId: eurCardAcc.data.id,
-      cardName: '欧洲卡',
-      issuer: '招行',
-      last4: '4321',
-      creditLimitMinor: 500_000,
+    const eurRecurring = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_RECURRING, {
+      name: '欧洲保费预留',
+      kind: 'other_mandatory',
+      linkedCashAccountId: cnAcc.data.id,
+      amountMinor: 10_000, // €100.00
       currency: 'EUR',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: cnAcc.data.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3],
       remindTimeHhmm: '09:00',
       active: true
     })
-    expect(eurCard.ok).toBe(true)
-    if (!eurCard.ok) return
-    expect(
-      (
-        await h.invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_STATEMENT, {
-          cardId: eurCard.data.id,
-          cycleKey: '2026-12',
-          statementDate: '2026-12-05',
-          dueDate: '2026-12-25',
-          currency: 'EUR',
-          linkedCashAccountIdSnapshot: cnAcc.data.id,
-          priorBalanceCarriedMinor: 0,
-          newChargesMinor: 10_000 // €100.00
-        })
-      ).ok
-    ).toBe(true)
+    expect(eurRecurring.ok).toBe(true)
+    if (!eurRecurring.ok) return
 
     // 1. Hardening: Slow quote batch started at epoch N -> lock (N+1) -> unlock (N+2) MUST NOT push!
     h.emitted.quotes.length = 0
@@ -3854,39 +3774,25 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     })
     expect(calLiab.ok).toBe(true)
 
-    // Add a non-investment credit card statement (¥3,000 due within window) linked to bankRes (non-investment)
-    const cardRes = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, {
-      accountId: bankRes.data.id,
-      cardName: '招行经典白',
-      issuer: 'CMB',
-      last4: '8888',
-      creditLimitMinor: 5_000_000,
+    // Add a non-investment mandatory recurring obligation (¥3,000 due within window) linked to bankRes (non-investment)
+    const recRes = await h.invoke<{ id: string }>(IPC_CHANNELS.OBLIGATIONS_UPSERT_RECURRING, {
+      name: '月度固定房租',
+      kind: 'other_mandatory',
+      linkedCashAccountId: bankRes.data.id,
+      amountMinor: 300_000, // ¥3,000
       currency: 'CNY',
-      statementDay: 5,
-      dueDayType: 'fixed_day',
-      dueDayValue: 25,
-      dueMonthOffset: 'same_month',
-      defaultCashAccountId: bankRes.data.id,
+      dayOfMonth: 25,
       repayMode: 'manual',
       remindDays: [3, 1],
       remindTimeHhmm: '09:00',
       active: true
     })
-    expect(cardRes.ok).toBe(true)
-    if (!cardRes.ok) return
+    expect(recRes.ok).toBe(true)
+    if (!recRes.ok) return
 
-    const stmtRes = await h.invoke(IPC_CHANNELS.OBLIGATIONS_UPSERT_STATEMENT, {
-      cardId: cardRes.data.id,
-      cycleKey: '2026-12',
-      statementDate: '2026-12-05',
-      dueDate: '2026-12-25',
-      currency: 'CNY',
-      linkedCashAccountIdSnapshot: bankRes.data.id,
-      priorBalanceCarriedMinor: 0,
-      newChargesMinor: 300_000, // ¥3,000
-      adjustmentsMinor: 0
-    })
-    expect(stmtRes.ok).toBe(true)
+    // Ensure December instance is materialized for 2026-12
+    const matRes = await h.invoke(IPC_CHANNELS.OBLIGATIONS_LIST_INSTANCES, { cycleKey: '2026-12' })
+    expect(matRes.ok).toBe(true)
 
     // 1. [P1-01 & P1-02] Stress Test: inverse FX (¥8,000 not ¥1,000), liability 0%-shock invariant, scope-consistent reserves
     const zeroShockScenario = {

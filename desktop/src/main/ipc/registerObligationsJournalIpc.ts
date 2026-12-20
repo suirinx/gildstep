@@ -21,7 +21,6 @@ import {
   importManualAgentResultSchema,
   listDecisionSignalsSchema,
   listResearchReportsSchema,
-  listStatementsWithRemainingSchema,
   recordRepaymentSchema,
   reverseRepaymentSchema,
   runLocalAgentAnalysisSchema,
@@ -29,10 +28,8 @@ import {
   updateLocalAgentConfigSchema,
   updateObligationInstanceSchema,
   upsertAlertRuleSchema,
-  upsertCardSchema,
   upsertJournalSchema,
-  upsertRecurringObligationSchema,
-  upsertStatementSchema
+  upsertRecurringObligationSchema
 } from '../../shared/schemas/ipc'
 import {
   resolveAgentPrivacyFlags,
@@ -50,12 +47,6 @@ import type {
 } from '../services/agent/localAgentService'
 import type { OhlcvService } from '../services/quotes/ohlcvService'
 import type { DesktopDialogsLike, IpcRegisterFn } from './registerIpc'
-
-const listStatementsOptSchema = z
-  .object({
-    cardId: idSchema.optional()
-  })
-  .optional()
 
 const listInstancesOptSchema = z
   .object({
@@ -115,7 +106,7 @@ export interface RegisterObligationsJournalIpcDeps {
 }
 
 /**
- * Registers 3-Layer Credit Cards & Recurring Obligations, Trade Journals,
+ * Registers Recurring Obligations, Trade Journals,
  * Alerts, and Local Agent Research Workbench IPC handlers.
  */
 export function registerObligationsJournalIpcHandlers(
@@ -140,41 +131,8 @@ export function registerObligationsJournalIpcHandlers(
   } = deps
 
   // -------------------------------------------------------------------------
-  // 3-Layer Credit Cards & Recurring Obligations
+  // Recurring Obligations (DCA, Fixed Maturity, Mandatory Cash Reserve)
   // -------------------------------------------------------------------------
-
-  register(IPC_CHANNELS.OBLIGATIONS_LIST_CARDS, {}, () =>
-    requireRepos().obligations.listCards({ includeInactive: true })
-  )
-
-  register(IPC_CHANNELS.OBLIGATIONS_UPSERT_CARD, { mutatesDb: true }, (payload) => {
-    const parsed = upsertCardSchema.parse(payload)
-    const saved = requireRepos().obligations.upsertCard(parsed)
-    markLedgerMutated()
-    return saved
-  })
-
-  register(IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS, {}, (payload) => {
-    const parsed = listStatementsOptSchema.parse(payload)
-    return requireRepos().obligations.listStatements(parsed?.cardId)
-  })
-
-  // Invariant: Single source of truth for statement allocations & remaining due
-  register(IPC_CHANNELS.OBLIGATIONS_LIST_STATEMENTS_WITH_REMAINING, {}, (payload) => {
-    const parsed = listStatementsWithRemainingSchema.parse(payload)
-    const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
-    return requireRepos().obligations.listStatementsWithRemaining({
-      cardId: parsed?.cardId,
-      asOfDate: parsed?.asOfDate ?? todayIso
-    })
-  })
-
-  register(IPC_CHANNELS.OBLIGATIONS_UPSERT_STATEMENT, { mutatesDb: true }, (payload) => {
-    const parsed = upsertStatementSchema.parse(payload)
-    const result = requireRepos().obligations.upsertStatement(parsed)
-    markLedgerMutated()
-    return result
-  })
 
   register(IPC_CHANNELS.OBLIGATIONS_LIST_RECURRING, {}, () =>
     requireRepos().obligations.listRecurringObligations({ includeInactive: true })

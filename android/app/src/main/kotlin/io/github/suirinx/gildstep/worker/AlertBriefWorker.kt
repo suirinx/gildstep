@@ -7,8 +7,6 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import io.github.suirinx.gildstep.domain.analytics.CreditCardDueReminderEvent
-import io.github.suirinx.gildstep.domain.analytics.CreditCardReminderEngine
 import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.model.AppLocale
@@ -40,11 +38,6 @@ class AlertBriefWorker(
 
         val prefs = container.preferencesRepo.preferences.value
         val isZh = prefs.locale == AppLocale.ZH_CN
-
-        // 0. 100% Offline-Capable Credit Card Timely Due-Date Reminders (runs BEFORE online gate!)
-        runCatching {
-            evaluateAndDispatchCreditCardDueReminders(container = container, isZh = isZh)
-        }
 
         if (!prefs.allowOnlineSymbolSearch) {
             container.refreshSafeWidgetStatusSuspending()
@@ -168,62 +161,8 @@ class AlertBriefWorker(
     companion object {
         private const val UNIQUE_WORK_NAME = "gildstep_alert_brief_periodic_v1"
 
-        internal suspend fun evaluateAndDispatchCreditCardDueReminders(
-            container: GildstepAppContainer,
-            isZh: Boolean = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN,
-            today: LocalDate = LocalDate.now(),
-        ): List<CreditCardDueReminderEvent> {
-            if (container.recoveryGuard.isWriteBlocked) return emptyList()
-            val prefs = container.preferencesRepo.preferences.value
-            if (!prefs.creditCardFeatureEnabled || !prefs.creditCardRemindersEnabled) return emptyList()
-            val todayIso = today.toString()
-            val accounts = container.accountRepo.listAccounts(includeArchived = false)
-            val events = container.ledgerRepo.listAllEvents()
-            val cashEntries = container.ledgerRepo.listAllCashEntries()
-            val fx = container.ledgerRepo.listFxSnapshots()
-            val usedByCard = CreditCardReminderEngine.computeCardUsedBalancesMinor(
-                accounts = accounts,
-                events = events,
-                cashEntries = cashEntries,
-                todayIso = todayIso,
-                fxSnapshots = fx,
-            )
-            val snapshots = CreditCardReminderEngine.evaluateSnapshots(
-                accounts = accounts,
-                usedBalanceByAccountId = usedByCard,
-                today = today,
-            )
-            val existingFired = container.preferencesRepo.loadFiredCreditCardReminderKeys()
-            val dueReminders = CreditCardReminderEngine.evaluateDueReminders(
-                snapshots = snapshots,
-                firedKeys = existingFired.toSet(),
-                featureEnabled = prefs.creditCardFeatureEnabled,
-                remindersEnabled = prefs.creditCardRemindersEnabled,
-            )
-            if (dueReminders.isEmpty()) return emptyList()
-
-            dueReminders.forEachIndexed { idx, reminder ->
-                val notifId = LiveValuationNotificationManager.NOTIFICATION_ID_CREDIT_CARD_DUE +
-                    ((reminder.accountId.hashCode() and 0x1FF) + idx)
-                container.liveValuationNotificationManager.postCreditCardDueReminder(
-                    notificationId = notifId,
-                    title = if (isZh) reminder.titleZh else reminder.titleEn,
-                    body = if (isZh) reminder.bodyZh else reminder.bodyEn,
-                    isZh = isZh,
-                    bannerDismissKey = CreditCardReminderEngine.bannerDismissKey(
-                        accountId = reminder.accountId,
-                        dueDateIso = reminder.dueDateIso,
-                    ),
-                )
-            }
-            container.preferencesRepo.saveFiredCreditCardReminderKeys(
-                existingFired + dueReminders.map { it.dedupeKey },
-            )
-            return dueReminders
-        }
-
         fun schedule(context: Context) {
-            // No NetworkType.CONNECTED constraint so offline local credit-card due reminders fire reliably!
+            // No NetworkType.CONNECTED constraint: the worker gates online work on allowOnlineSymbolSearch itself.
             val constraints = Constraints.Builder().build()
             val req = PeriodicWorkRequestBuilder<AlertBriefWorker>(2, TimeUnit.HOURS)
                 .setConstraints(constraints)

@@ -139,7 +139,6 @@ data class PortfolioValuationSummary(
     val trueInvestableCashBaseMinor: Long?,
     val liquidAvailableCashBaseMinor: Long = 0L,
     val reservedObligationsBaseMinor: Long = 0L,
-    val unpaidCreditCardBaseMinor: Long = 0L,
     val valuedHoldingCount: Int = holdings.count { it.marketValueBaseMinor != null },
     val totalHoldingCount: Int = holdings.size,
     val missingPriceSymbols: List<String>,
@@ -565,7 +564,6 @@ object LedgerEngine {
         cashEntries: List<CashEntryRecord>,
         quoteSnapshots: Map<String, QuoteSnapshotRecord>,
         fxSnapshots: Map<String, FxSnapshotRecord>,
-        unpaidCreditCardBaseMinor: Long = 0L,
         mandatory30dObligationsBaseMinor: Long = 0L,
         historicalQuotesByInstrument: Map<String, List<QuoteHistoryRecord>>? = null,
         asOfTimestampUtc: String? = null,
@@ -1046,11 +1044,7 @@ object LedgerEngine {
             }
 
             if (balanceBase != null) {
-                if (account.accountType.dbValue == "credit_card" && balanceBase < 0L) {
-                    totalLiabilitiesBase += kotlin.math.abs(balanceBase)
-                } else {
-                    totalCashBase += balanceBase
-                }
+                totalCashBase += balanceBase
             }
             if (availBase != null && account.isLiquidCash) {
                 liquidAvailableCashBase += availBase
@@ -1075,7 +1069,7 @@ object LedgerEngine {
         val trueInvestableCash = if (cashMissingFx) {
             null
         } else {
-            (liquidAvailableCashBase - unpaidCreditCardBaseMinor - mandatory30dObligationsBaseMinor)
+            (liquidAvailableCashBase - mandatory30dObligationsBaseMinor)
                 .coerceAtLeast(0L)
         }
 
@@ -1110,7 +1104,6 @@ object LedgerEngine {
             trueInvestableCashBaseMinor = trueInvestableCash,
             liquidAvailableCashBaseMinor = liquidAvailableCashBase,
             reservedObligationsBaseMinor = mandatory30dObligationsBaseMinor,
-            unpaidCreditCardBaseMinor = unpaidCreditCardBaseMinor,
             valuedHoldingCount = computedHoldings.count { it.marketValueBaseMinor != null },
             totalHoldingCount = computedHoldings.size,
             missingPriceSymbols = missingPriceSymbols.toList(),

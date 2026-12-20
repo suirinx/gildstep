@@ -1099,15 +1099,9 @@ export function getOverviewHelper(
     }
   )
 
-  const cardDebt =
-    input.scope === 'net_worth' && groupScopeKey === ALL_GROUP_SCOPE_KEY
-      ? computeTotalCreditCardDebtBaseMinor(
-          deps.engine,
-          baseCurrency,
-          fxResolved.fxRateMap,
-          asOfDate
-        )
-      : { debtBaseMinor: 0, missingFxCurrencies: [] as CurrencyCode[] }
+  // v1.3.0: Legacy credit_cards / credit_card_statements tables stay untouched in SQLite for
+  // backup compatibility only; live net worth & liabilities exclude credit card debt.
+  const cardDebt = { debtBaseMinor: 0, missingFxCurrencies: [] as CurrencyCode[] }
 
   const snapshots = deps.engine
     .all<SnapshotRow>(
@@ -1208,10 +1202,7 @@ export function recordDailySnapshotHelper(
             todayIso
           )
         : null
-    const todayCardDebt =
-      snapshotDate === todayIso
-        ? computeTotalCreditCardDebtBaseMinor(deps.engine, baseCurrency, data.fxRateMap, todayIso)
-        : null
+    const todayCardDebt = { debtBaseMinor: 0, missingFxCurrencies: [] as CurrencyCode[] }
 
     const allGroups = deps.listGroups()
     const investmentGroups = allGroups.filter((g) => g.scope === 'investment')
@@ -1250,13 +1241,10 @@ export function recordDailySnapshotHelper(
       let fxRateMapForDate: Map<string, FxRateRecord>
       let fxRecordMapForDate: Record<string, number>
 
-      if (isLiveToday && todayPositions && todayCashBalances && todayCardDebt) {
+      if (isLiveToday && todayPositions && todayCashBalances) {
         positions = todayPositions
         cashBalances = todayCashBalances
-        cardDebt =
-          target.scope === 'net_worth' && target.groupScopeKey === ALL_GROUP_SCOPE_KEY
-            ? todayCardDebt
-            : { debtBaseMinor: 0, missingFxCurrencies: [] }
+        cardDebt = todayCardDebt
         fxRateMapForDate = data.fxRateMap
         fxRecordMapForDate = data.fxRecordMap
       } else {
@@ -1297,15 +1285,7 @@ export function recordDailySnapshotHelper(
           data.cashEntries,
           targetDate
         )
-        cardDebt =
-          target.scope === 'net_worth' && target.groupScopeKey === ALL_GROUP_SCOPE_KEY
-            ? computeTotalCreditCardDebtBaseMinor(
-                deps.engine,
-                baseCurrency,
-                fxRateMapForDate,
-                targetDate
-              )
-            : { debtBaseMinor: 0, missingFxCurrencies: [] }
+        cardDebt = { debtBaseMinor: 0, missingFxCurrencies: [] }
       }
 
       const summary = computePortfolioSummary(

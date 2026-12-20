@@ -412,7 +412,6 @@
     "broker": "证券账户",
     "fund_platform": "基金平台",
     "crypto_exchange": "加密资产交易所",
-    "credit_card": "信用卡",
     "cash_wallet": "现金钱包",
     "other": "其他"
   },

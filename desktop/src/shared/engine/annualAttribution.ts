@@ -1391,9 +1391,9 @@ export function computeAnnualAttributionPure(
   const isExternalFlowTx = (tx: NormalizedTx): boolean => {
     if (tx.type === 'DEPOSIT' || tx.type === 'WITHDRAW') return true
     if (tx.type === 'REPAYMENT') {
-      // Credit-card repayment from an investment account is an outflow in 'investment' scope,
-      // and an internal cash-vs-debt transfer (0 external flow) in full 'net_worth' scope.
-      return scope !== 'net_worth'
+      // Gildstep v1.3.0+: Recurring obligation repayments leave cash accounts without offsetting a
+      // tracked balance-sheet liability, so REPAYMENT is an external outflow in both scopes.
+      return true
     }
     return false
   }

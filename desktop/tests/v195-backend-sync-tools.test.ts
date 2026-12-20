@@ -1123,12 +1123,12 @@ describe('Gildstep v1.9.5 Wave 1A — Color Convention, GSPROJ/GSDRAFT v1.1, LAN
   })
 
   it('upgrades MCP manage_asset_or_account (dryRun + batchItems) and get_data_diagnostics (Health Center + unmatched transfers) while keeping exact 46-tool contract', async () => {
-    // Exact MCP tool count contract: 64 = 38 read + 22 write + 2 destructive + 2 broker_trade
+    // Exact MCP tool count contract: 63 = 38 read + 21 write + 2 destructive + 2 broker_trade
     expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
-    expect(MCP_WRITE_TOOLS).toHaveLength(22)
+    expect(MCP_WRITE_TOOLS).toHaveLength(21)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
     expect(MCP_BROKER_TRADE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(63)
 
     const paths = makeTempStorage('gildstep-v195-mcp-')
     const engine = trackEngine(new SqliteEngine(paths.realDbPath))

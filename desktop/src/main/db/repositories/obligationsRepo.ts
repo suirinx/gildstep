@@ -20,10 +20,43 @@ import { DEFAULT_APP_SETTINGS, RECURRING_OBLIGATION_KINDS } from '../../../share
 import type {
   RecordRepaymentInput,
   UpdateObligationInstanceInput,
-  UpsertCardInput,
-  UpsertRecurringObligationInput,
-  UpsertStatementInput
+  UpsertRecurringObligationInput
 } from '../../../shared/types/ipc'
+
+interface UpsertCardInput {
+  id?: string
+  accountId: string
+  cardName: string
+  issuer: string
+  last4: string
+  creditLimitMinor: number
+  currency: CurrencyCode
+  calendarTz?: string
+  statementDay: number
+  dueDayType: CreditCardRecord['dueDayType']
+  dueDayValue: number
+  dueMonthOffset: CreditCardRecord['dueMonthOffset']
+  defaultCashAccountId: string
+  repayMode: CreditCardRecord['repayMode']
+  remindDays: number[]
+  remindTimeHhmm: string
+  active?: boolean
+  notes?: string | null
+}
+
+interface UpsertStatementInput {
+  id?: string
+  cardId: string
+  cycleKey: string
+  statementDate: string
+  dueDate: string
+  currency: CurrencyCode
+  linkedCashAccountIdSnapshot: string
+  priorBalanceCarriedMinor: number
+  newChargesMinor: number
+  adjustmentsMinor?: number
+  unbilledAmountMinor?: number
+}
 import {
   FX_SCALE,
   FX_SCALE_BIGINT,
@@ -869,9 +902,12 @@ export class ObligationsRepository {
   public listRecurringObligations(options?: {
     includeInactive?: boolean
   }): RecurringObligationRecord[] {
-    const whereSql = options?.includeInactive ? '' : 'WHERE active = 1'
+    const clauses = ["kind IN ('dca', 'fixed_maturity', 'other_mandatory')"]
+    if (!options?.includeInactive) {
+      clauses.push('active = 1')
+    }
     const rows = this.engine.all<RecurringRow>(
-      `SELECT * FROM recurring_obligations ${whereSql} ORDER BY day_of_month ASC, name ASC`
+      `SELECT * FROM recurring_obligations WHERE ${clauses.join(' AND ')} ORDER BY day_of_month ASC, name ASC`
     )
     return rows.map(mapRecurringRow)
   }
@@ -1034,19 +1070,23 @@ export class ObligationsRepository {
     cycleKey?: string
     asOfDate?: string
   }): ObligationInstanceWithRemaining[] {
-    const clauses: string[] = []
+    const clauses: string[] = ["ro.kind IN ('dca', 'fixed_maturity', 'other_mandatory')"]
     const params: string[] = []
     if (filter?.obligationId) {
-      clauses.push('obligation_id = ?')
+      clauses.push('oi.obligation_id = ?')
       params.push(filter.obligationId)
     }
     if (filter?.cycleKey) {
-      clauses.push('cycle_key = ?')
+      clauses.push('oi.cycle_key = ?')
       params.push(filter.cycleKey)
     }
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const whereSql = `WHERE ${clauses.join(' AND ')}`
     const rows = this.engine.all<InstanceRow>(
-      `SELECT * FROM obligation_instances ${whereSql} ORDER BY due_date ASC, cycle_key ASC, id ASC`,
+      `SELECT oi.*
+       FROM obligation_instances oi
+       INNER JOIN recurring_obligations ro ON ro.id = oi.obligation_id
+       ${whereSql}
+       ORDER BY oi.due_date ASC, oi.cycle_key ASC, oi.id ASC`,
       ...params
     )
 
@@ -1880,13 +1920,10 @@ export class ObligationsRepository {
       cashEntries,
       effectiveAsOf
     )
-    const cards = this.listCards({ includeInactive: true })
-    const statements = this.listStatements()
-    // Hardening: Historical cash-reserve queries only apply repayments settled on or before effectiveAsOf
-    const payments = this.listPayments().filter((p) => p.paidAt.slice(0, 10) <= effectiveAsOf)
-    const allowedPaymentIds = new Set(payments.map((p) => p.id))
-    const allocations = this.listPaymentAllocations().filter((a) =>
-      allowedPaymentIds.has(a.paymentId)
+    // v1.3.0: Legacy credit_cards / credit_card_statements tables stay untouched in SQLite
+    // for backup compatibility, but live cash metrics & shortfalls include non-card obligations only.
+    const payments = this.listPayments().filter(
+      (p) => p.targetKind === 'obligation_instance' && p.paidAt.slice(0, 10) <= effectiveAsOf
     )
     const recurringObligations = this.listRecurringObligations({ includeInactive: true })
     const obligationInstances = this.listObligationInstancesWithRemaining({
@@ -1897,7 +1934,6 @@ export class ObligationsRepository {
     // before delegating all cash-metric & shortfall math to shared/engine/obligations.ts (single source of truth).
     const currencies = new Set<CurrencyCode>()
     for (const b of cashBalances) currencies.add(b.currency)
-    for (const s of statements) currencies.add(s.currency)
     for (const o of recurringObligations) currencies.add(o.currency)
     for (const inst of obligationInstances) currencies.add(inst.currency)
     for (const ccy of currencies) {
@@ -1913,10 +1949,10 @@ export class ObligationsRepository {
 
     const summary = computeCashMetricsAndShortfalls({
       cashBalances,
-      cards,
-      statements,
+      cards: [],
+      statements: [],
       payments,
-      allocations,
+      allocations: [],
       recurringObligations,
       obligationInstances,
       asOfDate: effectiveAsOf,

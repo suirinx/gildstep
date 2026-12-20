@@ -1,14 +1,11 @@
 import type {
-  CardStatementRecord,
-  CreditCardRecord,
   DbHealthState,
   Market,
   ObligationInstanceRecord,
   RecurringObligationRecord,
-  StatementRemainingInfo,
   WriteGateState
 } from '../../shared/types/domain'
-import { computeNextCardCycleDates, diffDaysIso } from '../../shared/engine/obligations'
+import { diffDaysIso } from '../../shared/engine/obligations'
 import type { PrivacyNotifier, SafeNotificationCategory } from './notifier'
 
 export interface SchedulerGuardView {
@@ -25,16 +22,10 @@ export interface DueReminderCandidate {
 }
 
 export interface ObligationReminderScanInput {
-  cards: readonly CreditCardRecord[]
-  statementsWithRemaining: readonly StatementRemainingInfo[]
   recurringObligations: readonly RecurringObligationRecord[]
   obligationInstances: readonly ObligationInstanceRecord[]
   nowIso: string
   defaultTimeZone?: string
-  /** When false, suppress ALL credit card statement & cycle reminders (default true). */
-  creditCardFeatureEnabled?: boolean
-  /** When false, suppress ALL credit card statement & cycle reminders (default true). */
-  creditCardRemindersEnabled?: boolean
 }
 
 function getLocalDateAndHhmmInTimezone(
@@ -86,9 +77,8 @@ function parseRemindDaysJson(rawJson: string): number[] {
 }
 
 /**
- * Evaluates due & overdue credit card statements, card-level upcoming cycle due dates (even when
- * no manual statement row has been created yet), and recurring obligation instances — strictly
- * honoring each card's `calendarTz` and `remindTimeHhmm` (Invariant:).
+ * Evaluates due & overdue recurring obligation instances, strictly honoring
+ * `remindTimeHhmm` in the configured timezone.
  * Only dispatches reminders once local clock reaches `remindTimeHhmm`, preventing early morning
  * launches from burning the daily deduplication key ahead of schedule.
  */
@@ -100,100 +90,6 @@ export function scanDueObligationRemindersPure(
 
   const defaultTz = input.defaultTimeZone ?? 'Asia/Shanghai'
   const candidates: DueReminderCandidate[] = []
-
-  const creditCardRemindersActive =
-    input.creditCardFeatureEnabled !== false && input.creditCardRemindersEnabled !== false
-
-  if (creditCardRemindersActive) {
-    const cardsById = new Map(input.cards.map((c) => [c.id, c]))
-    // Track statements that already cover a card's due date or billing cycle (whether unpaid and
-    // evaluated below, or already paid/settled) so card-level reminders NEVER double-notify and
-    // NEVER nag after payment.
-    const coveredCardDueKeys = new Set<string>()
-    const coveredCardCycleKeys = new Set<string>()
-
-    for (const st of input.statementsWithRemaining) {
-      if (st.remainingMinor > 0 || st.status === 'paid' || st.status === 'billed') {
-        coveredCardDueKeys.add(`${st.cardId}\u0000${st.dueDate}`)
-        coveredCardCycleKeys.add(`${st.cardId}\u0000${st.cycleKey}`)
-      }
-      if (st.remainingMinor <= 0) continue
-      const card = cardsById.get(st.cardId)
-      if (!card || !card.active) continue
-
-      const tz = card.calendarTz || defaultTz
-      const { isoDate: cardTodayIso, hhmm: cardNowHhmm } = getLocalDateAndHhmmInTimezone(
-        nowDate,
-        tz
-      )
-      const remindTime = card.remindTimeHhmm || '09:00'
-      if (cardNowHhmm < remindTime) {
-        // Not yet reached configured reminder clock time in card's timezone — do NOT fire or consume dedupe key
-        continue
-      }
-
-      const daysUntilDue = diffDaysIso(cardTodayIso, st.dueDate)
-      if (daysUntilDue < 0) {
-        candidates.push({
-          targetKey: `card_statement:${st.statementId}`,
-          triggerKey: `${cardTodayIso}:overdue`,
-          category: 'obligation_overdue'
-        })
-        continue
-      }
-
-      const remindDays = parseRemindDaysJson(card.remindDaysJson)
-      if (remindDays.includes(daysUntilDue)) {
-        candidates.push({
-          targetKey: `card_statement:${st.statementId}`,
-          triggerKey: `${st.dueDate}:T-${daysUntilDue}`,
-          category: 'obligation_due'
-        })
-      }
-    }
-
-    // Card-level due-date reminders for every active credit card whose upcoming cycle is not already
-    // covered by a statement row (unpaid or paid).
-    for (const card of input.cards) {
-      if (!card.active) continue
-      if (
-        !Number.isInteger(card.statementDay) ||
-        card.statementDay < 1 ||
-        card.statementDay > 31 ||
-        !Number.isInteger(card.dueDayValue) ||
-        card.dueDayValue < 1
-      ) {
-        continue
-      }
-
-      const tz = card.calendarTz || defaultTz
-      const { isoDate: cardTodayIso, hhmm: cardNowHhmm } = getLocalDateAndHhmmInTimezone(
-        nowDate,
-        tz
-      )
-      const remindTime = card.remindTimeHhmm || '09:00'
-      if (cardNowHhmm < remindTime) {
-        continue
-      }
-
-      const nextCycle = computeNextCardCycleDates(card, cardTodayIso)
-      if (
-        coveredCardDueKeys.has(`${card.id}\u0000${nextCycle.dueDate}`) ||
-        coveredCardCycleKeys.has(`${card.id}\u0000${nextCycle.cycleKey}`)
-      ) {
-        continue
-      }
-
-      const remindDays = parseRemindDaysJson(card.remindDaysJson)
-      if (remindDays.includes(nextCycle.daysUntilDue)) {
-        candidates.push({
-          targetKey: `card_cycle:${card.id}:${nextCycle.cycleKey}`,
-          triggerKey: `${nextCycle.dueDate}:T-${nextCycle.daysUntilDue}`,
-          category: 'obligation_due'
-        })
-      }
-    }
-  }
 
   const { isoDate: defaultTodayIso, hhmm: defaultNowHhmm } = getLocalDateAndHhmmInTimezone(
     nowDate,
@@ -232,9 +128,6 @@ export function scanDueObligationRemindersPure(
 
   return candidates
 }
-
-// Re-export unused type marker cleanly for callers
-export type _CardStatementTypeAnchor = CardStatementRecord
 
 export interface ReminderDedupeStore {
   hasDispatched: (targetKey: string, triggerKey: string) => Promise<boolean> | boolean
@@ -389,11 +282,6 @@ export interface BackgroundSchedulerOptions {
   isNetworkAllowed?: () => boolean
   /** Round 5: Optional quiet-hours provider suppressing non-urgent OS notifications during local quiet window. */
   getQuietHours?: () => { startHhMm?: string | null; endHhMm?: string | null; timeZone?: string } | null
-  /** Round 7.2b: Optional credit card toggle provider suppressing `card_statement:*` & `card_cycle:*` reminders when disabled. */
-  getCreditCardReminderSettings?: () => {
-    creditCardFeatureEnabled?: boolean
-    creditCardRemindersEnabled?: boolean
-  } | null
   /** Round 5: Background QDII Quota change alert scan (strictly via MarketIntelPolicy). */
   onEvaluateQdiiQuotaAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
   /** Round 5: Background 52W / Peak Drawdown Hysteresis alert evaluation. */
@@ -448,10 +336,6 @@ export class BackgroundScheduler {
   ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
   private readonly isNetworkAllowed?: () => boolean
   private readonly getQuietHours?: () => { startHhMm?: string | null; endHhMm?: string | null; timeZone?: string } | null
-  private readonly getCreditCardReminderSettings?: () => {
-    creditCardFeatureEnabled?: boolean
-    creditCardRemindersEnabled?: boolean
-  } | null
   private readonly onEvaluateQdiiQuotaAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
   private readonly onEvaluateDrawdownAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
   private readonly onCheckDisclosureUpdates?: (nowIso: string) => Promise<DueReminderCandidate[]>
@@ -485,7 +369,6 @@ export class BackgroundScheduler {
     this.onCheckMarketCloseReminder = options.onCheckMarketCloseReminder
     this.isNetworkAllowed = options.isNetworkAllowed
     this.getQuietHours = options.getQuietHours
-    this.getCreditCardReminderSettings = options.getCreditCardReminderSettings
     this.onEvaluateQdiiQuotaAlerts = options.onEvaluateQdiiQuotaAlerts
     this.onEvaluateDrawdownAlerts = options.onEvaluateDrawdownAlerts
     this.onCheckDisclosureUpdates = options.onCheckDisclosureUpdates
@@ -626,20 +509,13 @@ export class BackgroundScheduler {
 
       const candidates: DueReminderCandidate[] = []
 
-      const ccSettings = this.getCreditCardReminderSettings?.()
-      const suppressCardReminders =
-        ccSettings?.creditCardFeatureEnabled === false ||
-        ccSettings?.creditCardRemindersEnabled === false
-
       const dueItems = await this.onScanDueReminders(nowIso)
       candidates.push(
-        ...(suppressCardReminders
-          ? dueItems.filter(
-              (item) =>
-                !item.targetKey.startsWith('card_statement:') &&
-                !item.targetKey.startsWith('card_cycle:')
-            )
-          : dueItems)
+        ...dueItems.filter(
+          (item) =>
+            !item.targetKey.startsWith('card_statement:') &&
+            !item.targetKey.startsWith('card_cycle:')
+        )
       )
 
       if (this.onEvaluateAlerts) {

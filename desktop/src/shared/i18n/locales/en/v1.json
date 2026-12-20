@@ -181,10 +181,10 @@
   },
   "plan": {
     "title": "Financial Plan",
-    "subtitle": "Track long-term goals, recurring DCA plans, bills & obligations, and advanced rebalancing.",
+    "subtitle": "Track long-term goals, recurring DCA plans, bills & reserves, and advanced rebalancing.",
     "openRebalance": "Advanced: Rebalance Lab",
     "tabGoals": "Goals, DCA & Limits",
-    "tabObligations": "Cards & Obligations",
+    "tabObligations": "Recurring Bills",
     "tabDcaBacktest": "DCA Backtest",
     "tabQdiiQuota": "QDII Quotas"
   },
@@ -320,7 +320,6 @@
       "fund_platform": "Fund Platform",
       "crypto_exchange": "Crypto Exchange",
       "cash_wallet": "Cash Wallet",
-      "credit_card": "Credit Card",
       "other": "Other"
     },
     "skipForNow": "Skip for Now",
@@ -1102,7 +1101,7 @@
       "itemShareCardDesc": "Generate privacy-safe performance summary cards",
       "itemGoals": "Wealth Goals & SIP Plans",
       "itemGoalsDesc": "Track target milestones and recurring investment cadence",
-      "itemObligations": "Bills, Credit Cards & Liabilities",
+      "itemObligations": "Recurring Bills & Reserves",
       "itemObligationsDesc": "Track upcoming obligations and true investable cash",
       "itemBackup": "Encrypted Local Backup & Restore",
       "itemBackupDesc": "Export .gsbackup archives or drill restoration safely",
@@ -1110,7 +1109,7 @@
       "itemSyncDesc": "End-to-end encrypted sync between desktop and mobile",
       "itemAboutBrand": "Gildstep · Local-First Multi-Market Wealth Workbench",
       "itemAboutDesc": "Zero demo data, local-first sovereignty, honest accounting, and full privacy masking.",
-      "itemAboutVersion": "Desktop v1.0.0"
+      "itemAboutVersion": "Desktop v1.3.0"
     },
     "overviewR5": {
       "valuationHeroTitle": "Today's Reference Valuation",
@@ -1937,37 +1936,9 @@
       "destructiveTwoStepDesc": "Two-step confirmation protects against accidental deletion.",
       "cancelBtn": "Cancel"
     },
-    "creditCard": {
-      "tabCharge": "Card Charge",
-      "tabRepayment": "Card Repayment",
-      "selectCardLabel": "Credit Card",
-      "fromCashAccountLabel": "Funding Cash Account",
-      "amountLabel": "Amount",
-      "dateLabel": "Date",
-      "noteLabel": "Note",
-      "submitChargeBtn": "Record Card Charge",
-      "submitRepaymentBtn": "Record Card Repayment",
-      "noCreditCardsHint": "No credit card accounts yet. Add one under Plan & Bills -> Credit Cards or Account Management first.",
-      "recordedSuccess": "Credit card activity recorded and statement updated",
+    "nlBookkeeping": {
       "agentFallbackBtn": "Assistant Complex Parse",
-      "agentParsing": "AI Parsing…",
-      "bridgeUnavailable": "Credit card bookkeeping bridge is unavailable.",
-      "cardAccountLabel": "Credit Card Account",
-      "chargeSaved": "Credit card charge recorded and statement updated",
-      "fromCashLabel": "Funding Cash Account (Optional)",
-      "invalidAmountErr": "Please enter a valid positive amount.",
-      "kindAria": "Credit card activity type",
-      "kindCharge": "Card Charge",
-      "kindChargeDesc": "Adds liability and updates current card statement",
-      "kindRepayment": "Card Repayment",
-      "kindRepaymentDesc": "Deducts funding cash and reduces card balance due",
-      "noAccountErr": "Please create a credit card or liability account first.",
-      "noLinkedCashOption": "No linked cash account (reduce card balance only)",
-      "notePlaceholder": "e.g. Grocery purchase / Auto-pay statement",
-      "repaymentSaved": "Credit card repayment recorded and balance updated",
-      "statementAutoOption": "Auto-match current cycle statement",
-      "statementLabel": "Target Statement Cycle (Optional)",
-      "tabLabel": "Credit Card"
+      "agentParsing": "AI Parsing…"
     },
     "rebalance": {
       "addUnheldBtn": "Add Target Asset (Incl. Unheld)",
@@ -1995,7 +1966,7 @@
       "replayOnboardingBtn": "Replay Welcome Guide",
       "noMatch": "No manual chapters match your search. Try another keyword.",
       "ch1Title": "1. Getting Started & Bookkeeping",
-      "ch1Body": "Gildstep is 100% local-first with zero cold-start network calls. Record trades, dividends, cash transfers, and credit card charges/repayments via + Record, or bulk-import broker CSVs and offline OCR screenshots. Edit shares/cost or remove any holding safely via the Holdings row menu.",
+      "ch1Body": "Gildstep is 100% local-first with zero cold-start network calls. Record trades, dividends, and cash transfers via + Record, or bulk-import broker CSVs and offline OCR screenshots. Edit shares/cost or remove any holding safely via the Holdings row menu.",
       "ch2Title": "2. Market Radar & Multi-Source Data",
       "ch2Body": "The Market hub tracks global indices, an 8-dimension US sentiment cockpit, a 3-mode Top-30 US heatmap, a 48h live financial wire, US Top 50 next earnings, and official 13F / Form 4 / House Clerk PTR disclosures. Switch preferred providers or run a 6-source connectivity probe under Settings -> Data Sources.",
       "ch3Title": "3. 360D+ K-Line & Technical Indicators",
@@ -2007,7 +1978,7 @@
       "ch6Title": "6. Privacy, Encrypted Sync & Optional Local Agent",
       "ch6Body": "Toggle the top privacy eye to mask all monetary figures and inputs globally. Sync uses zero-knowledge encryption via Tailscale (6-digit safety code) or BYO Google Drive. Local AI Assistant tools are strictly opt-in with 9 granular per-feature toggles and never auto-commit trades.",
       "ch1Summary": "Create a clean local ledger, pick base currency & tracking mode with zero demo data.",
-      "ch2Summary": "Everyday entry, batch OCR, edit/close-out holdings, and credit card tracking.",
+      "ch2Summary": "Everyday entry, batch OCR, edit/close-out holdings, and cash balance calibration.",
       "ch3Summary": "True FX conversion, isolated QDII reference estimates, and Time Machine replay.",
       "ch4Summary": "8-dim sentiment cockpit, 3-mode Top 30 heatmap, 48h flash wire, Top 50 earnings & filings.",
       "ch5Summary": "Tailscale / Google Drive encrypted sync, automatic backups & read-only recovery.",
@@ -2119,37 +2090,6 @@
         "morningBriefSynthesisTitle": "Daily Morning Brief Synthesis",
         "morningBriefSynthesisDesc": "Synthesize daily holdings context and calendar events into a readable brief."
       }
-    }
-  },
-  "r72": {
-    "creditCard": {
-      "notesLabel": "Manual Notes (Optional)",
-      "notesPlaceholder": "e.g. Primary travel card, 6 swipes/yr fee waiver, auto-debit from main bank…",
-      "dueOverdueBadge": "Overdue",
-      "duePaidBadge": "Paid",
-      "dueTodayBadge": "Due Today!",
-      "dueInDaysBadge": "Due in {{days}}d",
-      "dueBannerTitle": "{{count}} credit card(s) due soon or overdue",
-      "dueBannerRepayBtn": "Record Repayment",
-      "dueBannerViewCardsBtn": "View Cards",
-      "nextDueLabel": "Next due {{date}}",
-      "usedLabel": "Used",
-      "availableLabel": "Available",
-      "recordActivityBtn": "Charge / Repay",
-      "overviewJumpObligationsBtn": "View Bills",
-      "missingProfileHint": "Billing day, due date, credit limit, and reminders are not configured for this account yet.",
-      "configureCardProfileBtn": "Configure Card",
-      "memoLabel": "Manual Note (Optional)",
-      "accountProfileHint": "Configure billing day, due date, credit limit, reminders, and manual notes for this card.",
-      "dismissBannerAria": "Dismiss credit card due-date reminder banner",
-      "dismissBannerTooltip": "Dismiss for this billing cycle",
-      "settingsSectionTitle": "Credit Card Features & Due-Date Reminders",
-      "settingsFeatureLabel": "Enable Credit Card Features",
-      "settingsFeatureDesc": "When turned off, hides credit card bills, card profiles, bookkeeping tab, and reminders without deleting any existing data.",
-      "settingsRemindersLabel": "Enable Credit Card Due-Date Reminders",
-      "settingsRemindersDesc": "When turned off, keeps all credit card management and bookkeeping intact while suppressing in-app banners and OS notifications.",
-      "settingsFeatureSaved": "Credit card feature preference saved",
-      "settingsRemindersSaved": "Credit card due-date reminder preference saved"
     }
   },
   "r73": {

@@ -712,10 +712,6 @@ private fun GildstepMainNavigationShell(
                             },
                             onEditHolding = { h -> overviewEditingHolding = h },
                             onDeleteHolding = { h -> overviewDeletingHolding = h },
-                            onOpenQuickRecordForCard = { ev, cardId ->
-                                quickRecordVm.openForCreditCardAction(ev, cardId)
-                                showQuickRecordSheet = true
-                            },
                         )
                     }
 
@@ -887,10 +883,6 @@ private fun GildstepMainNavigationShell(
                             onOpenAddHolding = {
                                 round5ProVm.onWatchlistSearchQueryChanged("")
                                 showFindFundSheet = true
-                            },
-                            onOpenQuickRecordForCard = { ev, cardId ->
-                                quickRecordVm.openForCreditCardAction(ev, cardId)
-                                showQuickRecordSheet = true
                             },
                             onOpenBrokerConnect = {
                                 navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
@@ -1085,10 +1077,6 @@ private fun GildstepMainNavigationShell(
                             onBack = { navController.popBackStack() },
                             onOpenDataHealth = { navController.navigate(GildstepRoutes.DATA_HEALTH) { launchSingleTop = true } },
                             onOpenStrategyRebalance = { navController.navigate(GildstepRoutes.STRATEGY_REBALANCE) { launchSingleTop = true } },
-                            onOpenQuickRecordForCard = { ev, cardId ->
-                                quickRecordVm.openForCreditCardAction(ev, cardId)
-                                showQuickRecordSheet = true
-                            },
                         )
                     }
 

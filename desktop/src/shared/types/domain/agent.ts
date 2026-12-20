@@ -1411,7 +1411,6 @@ export { CONTRADICTION_RULE_CODES } from '../../engine/ledgerContradictionAudito
 
 export type {
   BeginnerBriefInput,
-  BeginnerCreditCardBillItem,
   BeginnerEarningsScheduleSample,
   BeginnerHealthGrade,
   BeginnerMoverItem,

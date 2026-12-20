@@ -294,7 +294,6 @@
     "owner": "持有人称呼（用于交接包标题）",
     "example": "例如：张先生 / 个人资产清单",
     "holdings": "附主要标的清单（不含金额）",
-    "cards": "附信用卡与扣款银行",
     "contacts": "紧急联系人列表（可选）",
     "contact": "联系人",
     "add": "添加联系人",
@@ -316,11 +315,11 @@
     "enter": "输入该交接包的解密口令",
     "verifying": "验证中…",
     "verify": "验证已有交接包",
-    "result": "验证通过：持有人「{{owner}}」，生成于 {{date}}（{{accounts}} 账户 / {{holdings}} 标的 / {{cards}} 信用卡）",
+    "result": "验证通过：持有人「{{owner}}」，生成于 {{date}}（{{accounts}} 账户 / {{holdings}} 标的）",
     "invalid": "验证失败：{{message}}",
-    "hint": "加密网页文件包含机构、脱敏账户标签、账单周期，以及你填写的联系人备注和处置指引。",
+    "hint": "加密网页文件包含机构、脱敏账户标签、周期计划，以及你填写的联系人备注和处置指引。",
     "sensitive": "请勿在备注或指引中填写密码、安全密码、助记词、私钥或 API 密钥。自动检测可能漏判，导出前请自行核对。",
-    "counts": "已导出 {{accounts}} 个账户、{{holdings}} 项标的和 {{cards}} 张信用卡"
+    "counts": "已导出 {{accounts}} 个账户与 {{holdings}} 项标的"
   },
   "copyFailed": "复制失败，请手动选中复制",
   "mcp": {

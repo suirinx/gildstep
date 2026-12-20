@@ -338,7 +338,7 @@ fun MoreScreen(
                 MoreActionRow(
                     icon = Icons.Rounded.MenuBook,
                     title = if (isZh) "星阶使用指南（6 章操作手册）" else "Gildstep User Manual",
-                    subtitle = if (isZh) "账本口径、信用卡记账、再平衡与安全恢复速查" else "Scopes, credit cards, rebalance & recovery guide",
+                    subtitle = if (isZh) "账本口径、记账导入、再平衡与安全恢复速查" else "Scopes, recording, rebalance & recovery guide",
                     onClick = onOpenUserManual,
                     testTag = "more_item_user_manual",
                 )

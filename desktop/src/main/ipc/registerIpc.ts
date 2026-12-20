@@ -48,7 +48,6 @@ import {
   ipcClientContextSchema,
   localePreferenceSchema,
   openPathInExplorerSchema,
-  recordCreditCardActivitySchema,
   saveManualQuoteOverrideSchema,
   switchProfileSchema,
   translateIntelItemsSchema,
@@ -84,10 +83,8 @@ import {
   PortfolioMaintenanceRepository,
   buildAgentContextPackWithScopeMeta,
   createRepositories,
-  readCreditCardToggleSettings,
   setBackupDrillReader,
   summarizeContextPack,
-  writeCreditCardToggleSettings,
   type DomainRepositories,
   type RepositoryWriteGate
 } from '../db/repositories'
@@ -1595,13 +1592,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
     // Security invariant (Spec §5.3): NEVER return settings/proxy/financial metadata while locked!
     if (!security.isLocked && dbHealth.state === 'healthy' && repositories) {
-      const ccToggles =
-        repositories.settingsAlerts?.getCreditCardToggleSettings?.() ??
-        readCreditCardToggleSettings(profileManager.getCurrentEngine())
-      settings = {
-        ...repositories.portfolio.getSettings(),
-        ...ccToggles
-      }
+      settings = repositories.portfolio.getSettings()
     }
 
     return {
@@ -1719,11 +1710,6 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       for (const bal of repos.portfolio.listCashBalances({ asOfDate: todayIso })) {
         if (bal.totalMinor !== 0) {
           extraCurrencies.push(bal.currency)
-        }
-      }
-      for (const st of repos.obligations.listStatementsWithRemaining({ asOfDate: todayIso })) {
-        if (st.remainingMinor > 0) {
-          extraCurrencies.push(st.currency)
         }
       }
       for (const rec of repos.obligations.listRecurringObligations({ includeInactive: false })) {
@@ -2123,13 +2109,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         }
       }
     }
-    const ccToggles =
-      repos.settingsAlerts?.getCreditCardToggleSettings?.() ??
-      readCreditCardToggleSettings(profileManager.getCurrentEngine())
     return {
       ...settings,
-      valuationTimezone: valuationTimezone || 'Asia/Shanghai',
-      ...ccToggles
+      valuationTimezone: valuationTimezone || 'Asia/Shanghai'
     }
   })
 
@@ -2184,33 +2166,13 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         // Non-fatal mirror write
       }
     }
-    const ccPatch =
-      parsed.creditCardFeatureEnabled !== undefined ||
-      parsed.creditCardRemindersEnabled !== undefined
-        ? {
-            creditCardFeatureEnabled: parsed.creditCardFeatureEnabled,
-            creditCardRemindersEnabled: parsed.creditCardRemindersEnabled
-          }
-        : null
-    const ccToggles = ccPatch
-      ? repos.settingsAlerts?.setCreditCardToggleSettings?.(ccPatch) ??
-        writeCreditCardToggleSettings(
-          profileManager.getCurrentEngine(),
-          ccPatch,
-          nowProvider().toISOString()
-        )
-      : repos.settingsAlerts?.getCreditCardToggleSettings?.() ??
-        readCreditCardToggleSettings(profileManager.getCurrentEngine())
     if (parsed.proxy) {
       await applyProxyAcrossAllSessions(updated.proxy, { throwOnFailure: true })
     }
     if (effectivePatch.quoteRefreshIntervalMinutes !== undefined) {
       scheduler?.updateQuoteInterval(updated.quoteRefreshIntervalMinutes)
     }
-    return {
-      ...updated,
-      ...ccToggles
-    }
+    return updated
   })
 
   register(
@@ -2659,11 +2621,6 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   register(IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE, { mutatesDb: true }, (payload) => {
     const parsed = saveManualQuoteOverrideSchema.parse(payload)
     return createMaintenanceRepo().saveManualQuoteOverride(parsed)
-  })
-
-  register(IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY, { mutatesDb: true }, (payload) => {
-    const parsed = recordCreditCardActivitySchema.parse(payload)
-    return createMaintenanceRepo().recordCreditCardActivity(parsed)
   })
 
   registerBrokerLiveIpcHandlers({

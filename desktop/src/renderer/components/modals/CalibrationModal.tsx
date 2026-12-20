@@ -64,7 +64,7 @@ export interface CalibrationModalProps {
 }
 
 export function CalibrationModal({ open: openProp, onClose }: CalibrationModalProps) {
-  const { t } = useTranslation('cardDialogs')
+  const { t } = useTranslation('obligationDialogs')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const ledgerText = useLedgerText()
   const activeModal = useAppStore((s) => s.activeModal)

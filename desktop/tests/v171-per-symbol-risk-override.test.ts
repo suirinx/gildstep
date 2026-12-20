@@ -924,7 +924,7 @@ describe('v1.7.1 registerIpcHandlers end-to-end risk context assembly', () => {
     const usdCardAcc = repos.portfolio.upsertAccount({
       name: 'USD Credit Card',
       institution: 'Demo Bank',
-      accountType: 'credit_card',
+      accountType: 'other',
       defaultCurrency: 'USD',
       isLiquidCash: false,
       includeInInvestment: false,

@@ -54,15 +54,12 @@ import {
   mapRebalanceTargetRow,
   mapTaxonomyDimensionRow,
   mapTaxonomyNodeRow,
-  type AllocationRow,
   type AssetTaxonomyAssignmentRow,
-  type CardRow,
   type InstanceRow,
   type LedgerDataSnapshot,
   type PaymentRow,
   type RebalanceTargetRow,
   type RecurringRow,
-  type StatementRow,
   type TaxonomyDimensionRow,
   type TaxonomyNodeRow
 } from './portfolioRowMappers'
@@ -95,46 +92,11 @@ function loadObligationTablesForReserves(
   recurringObligations: RecurringObligationRecord[]
   obligationInstances: ObligationInstanceRecord[]
 } {
-  const cards = engine.all<CardRow>('SELECT * FROM credit_cards').map((r): CreditCardRecord => ({
-    id: r.id,
-    accountId: r.account_id,
-    cardName: r.card_name,
-    issuer: r.issuer,
-    last4: r.last4,
-    creditLimitMinor: r.credit_limit_minor,
-    currency: r.currency,
-    calendarTz: r.calendar_tz,
-    statementDay: r.statement_day,
-    dueDayType: r.due_day_type,
-    dueDayValue: r.due_day_value,
-    dueMonthOffset: r.due_month_offset,
-    defaultCashAccountId: r.default_cash_account_id,
-    repayMode: r.repay_mode,
-    remindDaysJson: r.remind_days_json,
-    remindTimeHhmm: r.remind_time_hhmm,
-    active: Number(r.active) === 1,
-    notes: r.notes ?? null
-  }))
-  const statements = engine
-    .all<StatementRow>('SELECT * FROM credit_card_statements')
-    .map((r): CardStatementRecord => ({
-      id: r.id,
-      cardId: r.card_id,
-      cycleKey: r.cycle_key,
-      statementDate: r.statement_date,
-      dueDate: r.due_date,
-      currency: r.currency,
-      linkedCashAccountIdSnapshot: r.linked_cash_account_id_snapshot,
-      priorBalanceCarriedMinor: r.prior_balance_carried_minor,
-      newChargesMinor: r.new_charges_minor,
-      adjustmentsMinor: r.adjustments_minor,
-      statementTotalMinor: r.statement_total_minor,
-      unbilledAmountMinor: r.unbilled_amount_minor,
-      status: r.status
-    }))
+  // v1.3.0: Legacy credit_cards / credit_card_statements & credit_card_bill rows are excluded from live reserves
   const payments = engine
     .all<PaymentRow>(
-      'SELECT * FROM repayment_payments WHERE substr(paid_at, 1, 10) <= ?',
+      `SELECT * FROM repayment_payments
+       WHERE target_kind = 'obligation_instance' AND substr(paid_at, 1, 10) <= ?`,
       asOfDate
     )
     .map((r): RepaymentPaymentRecord => ({
@@ -154,15 +116,11 @@ function loadObligationTablesForReserves(
       status: r.status,
       reversesPaymentId: r.reverses_payment_id
     }))
-  const allocations = engine
-    .all<AllocationRow>('SELECT * FROM payment_allocations')
-    .map((r): PaymentAllocationRecord => ({
-      paymentId: r.payment_id,
-      statementId: r.statement_id,
-      allocatedMinor: r.allocated_minor
-    }))
   const recurringObligations = engine
-    .all<RecurringRow>('SELECT * FROM recurring_obligations')
+    .all<RecurringRow>(
+      `SELECT * FROM recurring_obligations
+       WHERE kind IN ('dca', 'fixed_maturity', 'other_mandatory')`
+    )
     .map((r): RecurringObligationRecord => ({
       id: r.id,
       name: r.name,
@@ -178,7 +136,12 @@ function loadObligationTablesForReserves(
       active: Number(r.active) === 1
     }))
   const obligationInstances = engine
-    .all<InstanceRow>('SELECT * FROM obligation_instances')
+    .all<InstanceRow>(
+      `SELECT oi.*
+       FROM obligation_instances oi
+       INNER JOIN recurring_obligations ro ON ro.id = oi.obligation_id
+       WHERE ro.kind IN ('dca', 'fixed_maturity', 'other_mandatory')`
+    )
     .map((r): ObligationInstanceRecord => ({
       id: r.id,
       obligationId: r.obligation_id,
@@ -190,10 +153,10 @@ function loadObligationTablesForReserves(
       status: r.status
     }))
   return {
-    cards,
-    statements,
+    cards: [],
+    statements: [],
     payments,
-    allocations,
+    allocations: [],
     recurringObligations,
     obligationInstances
   }

@@ -458,11 +458,11 @@ class GildstepAppContainer(
 
     // A01: Default SHOW ALL DATA (privacyDefaultMasked = false on fresh install!)
     // P1 #10: Guard initial default privacy mask with a process-scoped AtomicBoolean so repeated
-    // in-process background `boot()` calls (AlertBriefWorker / CreditCardReminderReceiver) NEVER
+    // in-process background `boot()` calls (AlertBriefWorker / sync workers) NEVER
     // overwrite the user's active manual Privacy Eye mask!
     private val initialPrivacyMaskInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
     // P1-19: Guard initial lock state initialization with the same process-scoped AtomicBoolean so
-    // repeated background `boot()` calls (AlertBriefWorker / CreditCardNotificationDismissReceiver)
+    // repeated background `boot()` calls (AlertBriefWorker / sync workers)
     // NEVER spontaneously lock an already-unlocked foreground session!
     private val initialLockStateInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _privacyMasked = MutableStateFlow(false)

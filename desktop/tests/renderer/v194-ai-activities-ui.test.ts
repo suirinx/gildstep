@@ -251,7 +251,7 @@ describe('Gildstep v1.9.4 AI Drawer, Clean Settings MCP, Inline Activity Edit & 
       }
     })
 
-    it(`2. V5SettingsSections renders collapsible mcp-dev-advanced-toggle and accurate 38/64 tool count with zero stale 21 (${locale})`, () => {
+    it(`2. V5SettingsSections renders collapsible mcp-dev-advanced-toggle and accurate 38/63 tool count with zero stale 21 (${locale})`, () => {
       setLocale(locale)
       applyStoreState({
         settings: DEFAULT_APP_SETTINGS,
@@ -270,7 +270,7 @@ describe('Gildstep v1.9.4 AI Drawer, Clean Settings MCP, Inline Activity Edit & 
       expect(collapsedHtml).toContain('data-testid="mcp-dev-advanced-toggle"')
       expect(collapsedHtml).toContain('aria-expanded="false"')
       expect(collapsedHtml).toContain('38')
-      expect(collapsedHtml).toContain('64')
+      expect(collapsedHtml).toContain('63')
       expect(collapsedHtml).not.toContain('mcp-stdio-bridge.mjs')
       expect(collapsedHtml).not.toMatch(/\b21\b/)
 
@@ -284,7 +284,7 @@ describe('Gildstep v1.9.4 AI Drawer, Clean Settings MCP, Inline Activity Edit & 
       expect(expandedHtml).toContain('aria-expanded="true"')
       expect(expandedHtml).toContain('mcp-stdio-bridge.mjs')
       expect(expandedHtml).toContain('38')
-      expect(expandedHtml).toContain('64')
+      expect(expandedHtml).toContain('63')
       expect(expandedHtml).not.toMatch(/\b21\b/)
       expect(expandedHtml).not.toMatch(UNRESOLVED_SLOT_RE)
       expect(expandedHtml).not.toMatch(EMOJI_RE)
@@ -292,7 +292,7 @@ describe('Gildstep v1.9.4 AI Drawer, Clean Settings MCP, Inline Activity Edit & 
         expect(expandedHtml).not.toMatch(HAN_RE)
       }
 
-      // Full-control mode also reflects accurate 38 / 64 counts
+      // Full-control mode also reflects accurate 38 / 63 counts
       applyStoreState({
         mcpSettings: makeMcpSettingsFixture({ accessMode: 'full_control' }),
         mcpStatus: makeMcpStatusFixture({ accessMode: 'full_control' })
@@ -304,7 +304,7 @@ describe('Gildstep v1.9.4 AI Drawer, Clean Settings MCP, Inline Activity Edit & 
         })
       )
       expect(fullControlHtml).toContain('38')
-      expect(fullControlHtml).toContain('64')
+      expect(fullControlHtml).toContain('63')
       expect(fullControlHtml).not.toMatch(/\b21\b/)
     })
 

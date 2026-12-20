@@ -432,50 +432,6 @@ class PreferencesRepository(
             updated
         }
 
-    suspend fun loadFiredCreditCardReminderKeys(): List<String> = withContext(Dispatchers.IO) {
-        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
-        val raw = getKeyValue(KEY_FIRED_CREDIT_CARD_REMINDERS) ?: return@withContext emptyList()
-        runCatching {
-            json.decodeFromString(ListSerializer(String.serializer()), raw)
-        }.getOrDefault(emptyList())
-    }
-
-    suspend fun saveFiredCreditCardReminderKeys(keys: List<String>): List<String> = withContext(Dispatchers.IO) {
-        recoveryGuard.ensureWritable()
-        val clean = keys
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .takeLast(90)
-        setKeyValue(
-            KEY_FIRED_CREDIT_CARD_REMINDERS,
-            json.encodeToString(ListSerializer(String.serializer()), clean),
-        )
-        clean
-    }
-
-    suspend fun loadDismissedCreditCardBannerKeys(): Set<String> = withContext(Dispatchers.IO) {
-        if (recoveryGuard.isWriteBlocked) return@withContext emptySet()
-        val raw = getKeyValue(KEY_DISMISSED_CREDIT_CARD_BANNERS) ?: return@withContext emptySet()
-        runCatching {
-            json.decodeFromString(ListSerializer(String.serializer()), raw).toSet()
-        }.getOrDefault(emptySet())
-    }
-
-    suspend fun dismissCreditCardBannerKeys(keys: Collection<String>): Set<String> = withContext(Dispatchers.IO) {
-        recoveryGuard.ensureWritable()
-        val existing = loadDismissedCreditCardBannerKeys().toList()
-        val merged = (existing + keys.map { it.trim() }.filter { it.isNotEmpty() })
-            .distinct()
-            .takeLast(90)
-        setKeyValue(
-            KEY_DISMISSED_CREDIT_CARD_BANNERS,
-            json.encodeToString(ListSerializer(String.serializer()), merged),
-        )
-        bumpRevision()
-        merged.toSet()
-    }
-
     @Volatile
     private var cachedBrokerReadableScopes: io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig? = null
 
@@ -592,8 +548,6 @@ class PreferencesRepository(
         const val KEY_DAILY_BRIEF_CONFIG = "daily_brief_config_v1"
         const val KEY_MORNING_BRIEFS = "morning_daily_briefs_v1"
         const val KEY_SAVED_REBALANCE_STRATEGIES = "saved_rebalance_strategies_v1"
-        const val KEY_FIRED_CREDIT_CARD_REMINDERS = "fired_credit_card_reminder_keys_v1"
-        const val KEY_DISMISSED_CREDIT_CARD_BANNERS = "dismissed_credit_card_banner_keys_v1"
         const val KEY_BROKER_READABLE_SCOPES = "broker_readable_scopes_v1"
         // Addendum A1: Default watchlist MUST start EMPTY — zero pre-seeded bare recommended funds!
         val DEFAULT_WATCHLIST_CODES: List<String> = emptyList()

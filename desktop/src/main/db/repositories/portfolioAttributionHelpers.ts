@@ -936,12 +936,9 @@ export function getAnnualAttributionHelper(
       }
 
       case 'REPAYMENT': {
-        // Match ledger.ts classifyExternalCashflow (§4.2):
-        // In full net_worth view (ALL), paying a credit card reduces cash & debt equally (CF = 0).
-        // In investment view or a specific group, cash leaving an in-scope account is an outflow!
-        if (scope === 'net_worth' && groupScopeKey === ALL_GROUP_SCOPE_KEY) {
-          break
-        }
+        // Match ledger.ts classifyExternalCashflow (v1.3.0+):
+        // Credit card liabilities are removed, so REPAYMENT leaving an in-scope cash account
+        // is an external outflow in both investment and net_worth scopes.
         for (const ce of cashEntries) {
           if (!isInScope(ce.includeInInvestmentSnapshot, ce.groupIdSnapshot, scopeFilter)) continue
           const rateMicros = resolveTxRateMicros(ce.currency, ce.txFxRateMicros, ev.eventDate)

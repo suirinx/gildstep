@@ -180,8 +180,8 @@ describe('money exact precision & BigInt-safe kernel', () => {
   it('Hardening: enforces same-currency equality & cross-currency conservation in repayment schema and helper', () => {
     // 1-cent cash settling a ¥100 CNY bill MUST be rejected!
     const oneCentAttack = {
-      targetKind: 'card_statement' as const,
-      cardId: 'card-1',
+      targetKind: 'obligation_instance' as const,
+      obligationInstanceId: 'inst-1',
       cashAccountId: 'acc-1',
       billCurrency: 'CNY' as const,
       billOffsetMinor: 10_000,

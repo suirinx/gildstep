@@ -451,7 +451,6 @@ export async function executeMcpReadTool(
 
   if (toolName === 'get_cashflow_status') {
     const cashMetrics = repos.obligations?.getCashMetrics() ?? null
-    const cards = repos.obligations?.listCards().filter((c) => c.active) ?? []
     const obligations = repos.obligations?.listRecurringObligations().filter((o) => o.active) ?? []
     const shortfalls = cashMetrics?.accountShortfalls.filter((s) => s.shortfallMinor > 0) ?? []
     const overdueCount = (cashMetrics?.accountShortfalls ?? []).reduce(
@@ -465,7 +464,6 @@ export async function executeMcpReadTool(
         hasAnyShortfall: shortfalls.length > 0,
         shortfallAccountCount: shortfalls.length,
         overdueItemCount: overdueCount,
-        activeCardCount: cards.length,
         activeRecurringObligationCount: obligations.length
       }
     }
@@ -482,7 +480,6 @@ export async function executeMcpReadTool(
       hasAnyShortfall: shortfalls.length > 0,
       shortfallAccountCount: shortfalls.length,
       overdueItemCount: overdueCount,
-      activeCardCount: cards.length,
       activeRecurringObligationCount: obligations.length,
       obligationFxComplete,
       totalMandatoryReservedBaseMinor: obligationFxComplete

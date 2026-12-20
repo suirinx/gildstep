@@ -18,6 +18,7 @@ import io.github.suirinx.gildstep.model.UsMarketDataSource
 import io.github.suirinx.gildstep.model.UserPreferences
 import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
 import io.github.suirinx.gildstep.worker.SyncWorkScheduler
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -152,7 +153,31 @@ class SettingsViewModel(
 
     fun setBrokerReadOnlyLock(locked: Boolean) {
         viewModelScope.launch {
-            container.preferencesRepo.update { it.copy(brokerReadOnlyLock = locked) }
+            container.preferencesRepo.update { prefs ->
+                val effectiveLocked = if (!prefs.brokerLiveTradingBetaEnabled) true else locked
+                prefs.copy(brokerReadOnlyLock = effectiveLocked)
+            }
+            container.notifyPreferencesChanged()
+        }
+    }
+
+    fun setBrokerLiveTradingBetaEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                // Always enforce brokerReadOnlyLock = true when toggling Beta (ON or OFF),
+                // so enabling Beta still requires a separate explicit unlock afterwards.
+                prefs.copy(
+                    brokerLiveTradingBetaEnabled = enabled,
+                    brokerReadOnlyLock = true,
+                )
+            }
+            container.notifyPreferencesChanged()
+        }
+    }
+
+    fun recordSoftwareUpdateChecked(timestampIso: String = Instant.now().toString()) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(lastUpdateCheckAt = timestampIso) }
             container.notifyPreferencesChanged()
         }
     }

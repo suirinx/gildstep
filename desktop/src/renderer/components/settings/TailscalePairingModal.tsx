@@ -240,6 +240,9 @@ export function TailscalePairingModal({
     }
     if (ok) {
       setSasConfirmed(true)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gildstep:sync-config-changed'))
+      }
       pushToast({
         tone: 'ok',
         title: t('tailscalePairing.toastConfirmed')
@@ -290,6 +293,9 @@ export function TailscalePairingModal({
     }
     setRevokingDeviceId(null)
     setRevokePassphrase('')
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gildstep:sync-config-changed'))
+    }
     pushToast({
       tone: 'ok',
       title: t('tailscalePairing.toastRevoked', { epoch: nextEpoch })

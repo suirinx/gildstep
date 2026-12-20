@@ -683,6 +683,8 @@ export interface ComputedPosition {
   costBasisBaseMinor: number
   marketPriceScaled: number | null
   priceSource: string | null
+  priceType?: 'close' | 'official_nav' | 'spot' | 'manual' | null
+  isStale?: boolean
   priceUnit: PriceUnit
   quoteAt: string | null
   navDate: string | null

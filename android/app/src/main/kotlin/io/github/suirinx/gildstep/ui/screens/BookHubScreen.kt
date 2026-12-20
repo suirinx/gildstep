@@ -55,6 +55,8 @@ fun BookHubScreen(
     onSelectHolding: (ComputedHolding) -> Unit,
     onOpenAddHolding: () -> Unit,
     onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { _, _ -> },
+    onOpenBrokerConnect: () -> Unit = {},
+    onOpenBrokerOrders: (broker: String) -> Unit = { onOpenBrokerConnect() },
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -124,6 +126,8 @@ fun BookHubScreen(
                     onSelectHolding = onSelectHolding,
                     onOpenAddHolding = onOpenAddHolding,
                     onOpenQuickRecordForCard = onOpenQuickRecordForCard,
+                    onOpenBrokerConnect = onOpenBrokerConnect,
+                    onOpenBrokerOrders = onOpenBrokerOrders,
                     listState = holdingsListState,
                 )
 

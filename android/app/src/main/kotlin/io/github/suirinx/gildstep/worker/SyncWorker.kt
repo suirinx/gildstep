@@ -1,7 +1,7 @@
 package io.github.suirinx.gildstep.worker
 
 import android.content.Context
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -14,6 +14,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.github.suirinx.gildstep.data.database.VaultBootState
 import io.github.suirinx.gildstep.model.VaultStateMode
+import io.github.suirinx.gildstep.sync.DirectPeerEligibility
+import io.github.suirinx.gildstep.sync.DirectPeerTargetValidator
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.GoogleDriveTransport
@@ -93,21 +95,40 @@ class SyncWorker(
                             .onFailure { incomplete = true }
                             .getOrDefault(emptyList())
                             .filter { it.enabled }
+                        val trustedDevices = runCatching { container.syncStateRepo.listTrustedDevices() }
+                            .onFailure { incomplete = true }
+                            .getOrDefault(emptyList())
                         for (cfg in configs) {
                             val cfgObj = runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
-                            val endpoint = cfgObj?.get("endpointUrl")?.jsonPrimitive?.content
                             val safTree = cfgObj?.get("treeUri")?.jsonPrimitive?.content
-                            val peerPub = cfgObj?.get("peerEd25519PubB64")?.jsonPrimitive?.content
                             val transport = runCatching {
                                 when (cfg.transportId) {
-                                    "tailscale" -> endpoint?.let { TailscaleTransport(it, peerServerEd25519PublicKeyB64 = peerPub) }
-                                    "lan" -> endpoint?.let { DirectHttpTransport("lan", NetworkPolicyId.LOCAL_LAN_POLICY, it, peerServerEd25519PublicKeyB64 = peerPub) }
+                                    "tailscale" -> (DirectPeerTargetValidator.evaluate(cfg, trustedDevices) as? DirectPeerEligibility.Eligible)
+                                        ?.target
+                                        ?.let {
+                                            TailscaleTransport(
+                                                rawBaseUrl = it.endpointUrl,
+                                                peerServerEd25519PublicKeyB64 = it.peerEd25519PubB64,
+                                                expectedServerDeviceId = it.serverDeviceId,
+                                            )
+                                        }
+                                    "lan" -> (DirectPeerTargetValidator.evaluate(cfg, trustedDevices) as? DirectPeerEligibility.Eligible)
+                                        ?.target
+                                        ?.let {
+                                            DirectHttpTransport(
+                                                id = "lan",
+                                                policy = NetworkPolicyId.LOCAL_LAN_POLICY,
+                                                rawBaseUrl = it.endpointUrl,
+                                                peerServerEd25519PublicKeyB64 = it.peerEd25519PubB64,
+                                                expectedServerDeviceId = it.serverDeviceId,
+                                            )
+                                        }
                                     "google_drive" -> if (container.googleDriveOAuth.isClientIdConfigured && container.googleDriveOAuth.loadTokens() != null) {
                                         GoogleDriveTransport(ledgerId, container.googleDriveOAuth)
                                     } else {
                                         null
                                     }
-                                    "folder_saf" -> safTree?.let { SafFolderTransport(applicationContext, Uri.parse(it), ledgerId) }
+                                    "folder_saf" -> safTree?.let { SafFolderTransport(applicationContext, it.toUri(), ledgerId) }
                                     else -> null
                                 }
                             }.getOrNull()

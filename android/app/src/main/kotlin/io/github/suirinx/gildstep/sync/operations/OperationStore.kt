@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.sync.operations
 
 import android.content.ContentValues
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.model.SyncConflictRecord
@@ -348,8 +349,7 @@ class OperationStore(
         recoveryGuard.ensureWritable()
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
-        db.beginTransaction()
-        try {
+        db.transaction {
             for (opId in operationIds) {
                 val cv = ContentValues().apply {
                     put("state", "acked")
@@ -357,9 +357,6 @@ class OperationStore(
                 }
                 db.update("sync_outbox", cv, "operation_id = ?", arrayOf(opId))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -403,6 +400,67 @@ class OperationStore(
         return listAllOperations().filter { it.operationId in ids }
             .sortedWith(compareBy({ it.actorId }, { it.actorEpoch }, { it.actorSequence }))
             .also { check(it.size == ids.size) { "Outbox operation missing" } }
+    }
+
+    fun hasDeliveryScope(scope: String): Boolean =
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT 1 FROM local_preferences WHERE key = ?",
+            arrayOf(scope),
+        ).use { it.moveToFirst() }
+
+    fun recordDeliveryVector(scope: String, vector: Map<String, Long>) = runInTransaction {
+        val delivered = deliveryVector(scope).toMutableMap()
+        for ((k, seq) in vector) {
+            delivered[k] = maxOf(delivered[k] ?: 0L, seq)
+        }
+        dbHelper.writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)",
+            arrayOf(scope, json.encodeToString(MapSerializer(String.serializer(), Long.serializer()), delivered), Instant.now().toString()),
+        )
+    }
+
+    /**
+     * Atomically updates both the per-destination delivery vector AND covered `sync_outbox` rows
+     * in a single SQLite transaction so global and per-destination pending counts stay consistent.
+     */
+    fun recordDirectVectorAndAckOutbox(
+        scope: String,
+        ledgerId: String,
+        vector: Map<String, Long>,
+        explicitAckedOpIds: Collection<String> = emptyList(),
+    ) = runInTransaction {
+        val now = Instant.now().toString()
+        val delivered = deliveryVector(scope).toMutableMap()
+        for ((k, seq) in vector) {
+            delivered[k] = maxOf(delivered[k] ?: 0L, seq)
+        }
+        val db = dbHelper.writableDatabase
+        db.execSQL(
+            "INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)",
+            arrayOf(scope, json.encodeToString(MapSerializer(String.serializer(), Long.serializer()), delivered), now),
+        )
+        val opIdsToAck = linkedSetOf<String>()
+        opIdsToAck += explicitAckedOpIds
+        db.rawQuery(
+            """
+            SELECT l.actor_id, l.actor_epoch, l.actor_seq, q.operation_id
+            FROM sync_outbox q
+            JOIN ledger_operations l ON l.operation_id = q.operation_id
+            WHERE l.ledger_id = ? AND q.state IN ('queued', 'failed')
+            """.trimIndent(),
+            arrayOf(ledgerId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val key = "${c.getString(0)}:${c.getInt(1)}"
+                val seq = c.getLong(2)
+                if (seq <= (delivered[key] ?: 0L)) {
+                    opIdsToAck += c.getString(3)
+                }
+            }
+        }
+        if (opIdsToAck.isNotEmpty()) {
+            markOutboxAcked(opIdsToAck)
+        }
     }
 
     fun recordDelivery(scope: String, ops: List<WireLedgerOperation>) = runInTransaction {
@@ -518,8 +576,7 @@ class OperationStore(
         recoveryGuard.ensureWritable()
         val now = Instant.now().toString()
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             for (devId in revokedDeviceIds) {
                 val cv = ContentValues().apply {
                     put("status", "revoked")
@@ -529,9 +586,6 @@ class OperationStore(
                 }
                 db.update("trusted_devices", cv, "device_id = ?", arrayOf(devId))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -546,8 +600,7 @@ class OperationStore(
     ) {
         recoveryGuard.ensureWritable()
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             if (isActive) {
                 db.execSQL("UPDATE vault_key_ring SET is_active = 0")
             }
@@ -562,9 +615,6 @@ class OperationStore(
                 put("is_active", if (isActive) 1 else 0)
             }
             db.insertWithOnConflict("vault_key_ring", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

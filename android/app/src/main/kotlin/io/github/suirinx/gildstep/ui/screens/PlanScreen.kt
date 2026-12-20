@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -269,7 +270,7 @@ fun PlanScreen(
                                 )
                                 if (report != null) {
                                     Text(
-                                        text = stringResource(R.string.health_score_summary, report.passedCount, report.totalCount),
+                                        text = pluralStringResource(R.plurals.health_score_summary, report.totalCount, report.passedCount, report.totalCount),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.inkMuted,
                                     )
@@ -428,7 +429,7 @@ fun PlanScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = if (isZh) {
-                                "共定投 ${res.installmentCount} 期（${res.startDate} → ${res.endDate}）· 基于公网真实历史行情测算。"
+                                "共定投 ${res.installmentCount} 期（${res.startDate} → ${res.endDate}）· 基于真实历史行情测算。"
                             } else {
                                 "${res.installmentCount} runs (${res.startDate} → ${res.endDate}) · Computed from real historical bars."
                             },

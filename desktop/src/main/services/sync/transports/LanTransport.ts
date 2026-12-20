@@ -106,6 +106,10 @@ export class DirectHttpSyncClient implements DirectBidirectionalSyncTransport {
     this.nowProvider = options.nowProvider ?? (() => new Date())
   }
 
+  public get deliveryScope(): string {
+    return `${this.baseUrl}|${this.peerServerEd25519PublicKeyB64 ?? ''}`
+  }
+
   public async connect(): Promise<void> {
     assertPolicyOutboundUrl(this.policy, this.baseUrl, this.policyValidationOptions)
   }

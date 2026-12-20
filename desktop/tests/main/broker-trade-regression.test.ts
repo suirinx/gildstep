@@ -158,6 +158,7 @@ function setupHub() {
     rmSync(securityDir, { recursive: true, force: true })
   })
   hub.updateIbkrGatewayConfig({ enabled: true })
+  hub.setLiveTradingBetaEnabled(true)
   hub.setReadOnlyLock({ readOnlyLock: false })
   const approve = () => {
     const { approvalId, nonce } = hub.listPendingTradeApprovals()[0]

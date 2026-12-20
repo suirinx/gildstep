@@ -707,11 +707,17 @@ class SyncTransportsMockWebServerTest {
                             val sig = SyncCrypto.signHandshakeTranscript("gildstep-handshake-resp-v1:", unsigned, serverIdentity.ed25519SeedRaw)
                             MockResponse().setBody(buildJsonObject { unsigned.forEach { (k, v) -> put(k, v) }; put("signatureB64", JsonPrimitive(sig)) }.toString())
                         }
-                        "/v1/sync/summary" -> MockResponse().setBody(
-                            """{"missingForServer":[{"actorId":"${op.actorId}","actorEpoch":${op.actorEpoch},"fromSeq":1,"toSeq":1}],
-                               "availableForClient":[{"actorId":"${serverIdentity.deviceId}","actorEpoch":1,"fromSeq":1,"toSeq":2}],
-                               "epochBundlesRequired":[],"latestCheckpoint":{"checkpointId":"not-downloaded"}}""",
-                        )
+                        "/v1/sync/summary" -> if (pushMode == "MISSING_SUMMARY_FIELD") {
+                            MockResponse().setBody(
+                                """{"availableForClient":[],"epochBundlesRequired":[],"latestCheckpoint":null}""",
+                            )
+                        } else {
+                            MockResponse().setBody(
+                                """{"missingForServer":[{"actorId":"${op.actorId}","actorEpoch":${op.actorEpoch},"fromSeq":1,"toSeq":1}],
+                                   "availableForClient":[{"actorId":"${serverIdentity.deviceId}","actorEpoch":1,"fromSeq":1,"toSeq":2}],
+                                   "epochBundlesRequired":[],"latestCheckpoint":{"checkpointId":"not-downloaded"}}""",
+                            )
+                        }
                         "/v1/sync/pull" -> {
                             val seq = reqObj["requestedRanges"]!!.jsonArray.first().jsonObject["fromSeq"]!!.jsonPrimitive.content.toInt()
                             pages += seq
@@ -779,6 +785,17 @@ class SyncTransportsMockWebServerTest {
                 assertTrue(e.retryable)
             }
             assertEquals("Unconfirmed push MUST NOT ack outbox", 1, syncRepo.countPendingOutbox())
+
+            // Subcase B2: Malformed summary omitting missingForServer MUST fail closed (INTEGRITY_ERROR) & keep outbox == 1
+            pushMode = "MISSING_SUMMARY_FIELD"
+            try {
+                transport.runDirectBidirectionalSync(activeLedgerId, clientIdentity, opStore, mergeEngine, km)
+                fail("Summary missing missingForServer key MUST throw INTEGRITY_ERROR")
+            } catch (e: SyncTransportException) {
+                assertEquals(SyncTransportErrorCode.INTEGRITY_ERROR, e.code)
+                assertTrue(e.retryable)
+            }
+            assertEquals("Malformed summary MUST NOT ack outbox", 1, syncRepo.countPendingOutbox())
 
             // Subcase C: Accepted batch AND confirmed serverReceivedVector succeeds & clears outbox -> 0!
             pushMode = "ACCEPTED"

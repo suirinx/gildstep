@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.data.repositories
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentity
@@ -50,12 +51,8 @@ class AccountRepository(
         recoveryGuard.ensureWritable()
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
-        db.beginTransaction()
-        try {
+        db.transaction {
             ensureDefaultGroupsInTx(db, now)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         listGroups()
     }
@@ -179,8 +176,7 @@ class AccountRepository(
         )
 
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             val cv = ContentValues().apply {
                 put("id", record.id)
                 put("name", record.name)
@@ -197,9 +193,6 @@ class AccountRepository(
                 put("updated_at", record.updatedAt)
             }
             db.insertOrThrow("accounts", null, cv)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         onAccountSyncOp?.invoke("ACCOUNT_CREATE", record)
         onMutated()
@@ -609,8 +602,7 @@ class AccountRepository(
         }.getOrNull()
 
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             // Collect event IDs exclusively attached to this account (do not delete partner legs of other accounts)
             val exclusiveEventIds = mutableListOf<String>()
             db.rawQuery(
@@ -733,10 +725,6 @@ class AccountRepository(
             // 4. Assets & Account row itself
             db.delete("assets", "account_id = ?", arrayOf(accountId))
             db.delete("accounts", "id = ?", arrayOf(accountId))
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         onMutated()
         backupName
@@ -754,8 +742,7 @@ class AccountRepository(
         }
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
-        db.beginTransaction()
-        try {
+        db.transaction {
             ensureDefaultGroupsInTx(db, now)
             val fallback = DEFAULT_INVESTMENT_GROUP_ID
             db.execSQL(
@@ -776,9 +763,6 @@ class AccountRepository(
             )
             db.execSQL("UPDATE goals SET linked_group_id = NULL WHERE linked_group_id = ?", arrayOf(groupId))
             db.delete("portfolio_groups", "id = ?", arrayOf(groupId))
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         onMutated()
     }

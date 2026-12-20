@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -201,7 +202,7 @@ fun DataHealthScreen(
                                     color = if (report.score >= 85) colors.statusOk else colors.accent,
                                 )
                                 Text(
-                                    text = stringResource(R.string.health_score_summary, report.passedCount, report.totalCount),
+                                    text = pluralStringResource(R.plurals.health_score_summary, report.totalCount, report.passedCount, report.totalCount),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkSecondary,
                                 )

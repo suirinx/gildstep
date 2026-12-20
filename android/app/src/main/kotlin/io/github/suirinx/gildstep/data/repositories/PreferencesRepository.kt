@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.data.repositories
 
 import android.content.ContentValues
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
@@ -20,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -45,32 +48,48 @@ class PreferencesRepository(
     private val _preferencesRevision = MutableStateFlow(0L)
     val preferencesRevision: StateFlow<Long> = _preferencesRevision.asStateFlow()
 
-    suspend fun load(): UserPreferences = withContext(Dispatchers.IO) {
-        if (recoveryGuard.isWriteBlocked) {
-            return@withContext _preferences.value
-        }
-        val db = dbHelper.readableDatabase
-        val map = mutableMapOf<String, String>()
-        db.rawQuery(
-            "SELECT key, value_json FROM local_preferences WHERE key IN (?, ?)",
-            arrayOf(KEY_USER_PREFERENCES, KEY_ONBOARDING_COMPLETED),
-        ).use { c ->
-            while (c.moveToNext()) {
-                map[c.getString(0)] = c.getString(1)
-            }
-        }
-        val loaded = map[KEY_USER_PREFERENCES]?.let { raw ->
-            runCatching { json.decodeFromString(UserPreferences.serializer(), raw) }.getOrNull()
-        } ?: defaultPreferences()
-        val onboardingOverride = map[KEY_ONBOARDING_COMPLETED]?.let { it == "true" }
-        val resolved = if (onboardingOverride != null) {
-            loaded.copy(onboardingCompleted = onboardingOverride)
+    // Serializes load() and update() RMW cycles so concurrent updates never clobber security locks.
+    private val prefsMutex = Mutex()
+
+    private fun enforceTradingLockInvariant(prefs: UserPreferences): UserPreferences =
+        if (!prefs.brokerLiveTradingBetaEnabled && !prefs.brokerReadOnlyLock) {
+            prefs.copy(brokerReadOnlyLock = true)
         } else {
-            loaded
+            prefs
         }
-        _preferences.value = resolved
-        _preferencesRevision.value = _preferencesRevision.value + 1L
-        resolved
+
+    suspend fun load(): UserPreferences = withContext(Dispatchers.IO) {
+        prefsMutex.withLock {
+            if (recoveryGuard.isWriteBlocked) {
+                return@withLock _preferences.value
+            }
+            val db = dbHelper.readableDatabase
+            val map = mutableMapOf<String, String>()
+            db.rawQuery(
+                "SELECT key, value_json FROM local_preferences WHERE key IN (?, ?)",
+                arrayOf(KEY_USER_PREFERENCES, KEY_ONBOARDING_COMPLETED),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    map[c.getString(0)] = c.getString(1)
+                }
+            }
+            val rawPrefs = map[KEY_USER_PREFERENCES]
+            val loaded = rawPrefs?.let { raw ->
+                runCatching { json.decodeFromString(UserPreferences.serializer(), raw) }.getOrNull()
+            } ?: defaultPreferences()
+            val onboardingOverride = map[KEY_ONBOARDING_COMPLETED]?.let { it == "true" }
+            val withOnboarding = if (onboardingOverride != null) {
+                loaded.copy(onboardingCompleted = onboardingOverride)
+            } else {
+                loaded
+            }
+            // Legacy upgrade fail-closed: if brokerLiveTradingBetaEnabled is OFF (or absent from legacy JSON),
+            // brokerReadOnlyLock MUST be enforced as true even if legacy prefs had brokerReadOnlyLock = false.
+            val resolved = enforceTradingLockInvariant(withOnboarding)
+            _preferences.value = resolved
+            _preferencesRevision.value = _preferencesRevision.value + 1L
+            resolved
+        }
     }
 
     fun bumpRevision() {
@@ -78,12 +97,14 @@ class PreferencesRepository(
     }
 
     suspend fun update(transform: (UserPreferences) -> UserPreferences): UserPreferences = withContext(Dispatchers.IO) {
-        recoveryGuard.ensureWritable()
-        val next = transform(_preferences.value)
-        saveInternal(next)
-        _preferences.value = next
-        _preferencesRevision.value = _preferencesRevision.value + 1L
-        next
+        prefsMutex.withLock {
+            recoveryGuard.ensureWritable()
+            val next = enforceTradingLockInvariant(transform(_preferences.value))
+            saveInternal(next)
+            _preferences.value = next
+            _preferencesRevision.value = _preferencesRevision.value + 1L
+            next
+        }
     }
 
     suspend fun setKeyValue(key: String, valueJson: String) = withContext(Dispatchers.IO) {
@@ -511,8 +532,7 @@ class PreferencesRepository(
     private fun saveInternal(prefs: UserPreferences) {
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
-        db.beginTransaction()
-        try {
+        db.transaction {
             val cvPrefs = ContentValues().apply {
                 put("key", KEY_USER_PREFERENCES)
                 put("value_json", json.encodeToString(UserPreferences.serializer(), prefs))
@@ -526,9 +546,6 @@ class PreferencesRepository(
                 put("updated_at", now)
             }
             db.insertWithOnConflict("local_preferences", null, cvOnboard, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

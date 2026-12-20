@@ -8,6 +8,8 @@ import io.github.suirinx.gildstep.model.SyncCursorRecord
 import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
 import io.github.suirinx.gildstep.security.KeystoreResult
+import io.github.suirinx.gildstep.sync.DirectPeerEligibility
+import io.github.suirinx.gildstep.sync.DirectPeerTargetValidator
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.conflicts.ConflictResolutionChoice
@@ -15,6 +17,8 @@ import io.github.suirinx.gildstep.sync.pairing.DevicePairingQrPayload
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.PairingInitiateResult
 import io.github.suirinx.gildstep.sync.transports.SyncTransport
+import io.github.suirinx.gildstep.sync.transports.SyncTransportErrorCode
+import io.github.suirinx.gildstep.sync.transports.SyncTransportException
 import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
 import java.io.File
 import java.net.URI
@@ -33,9 +37,22 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+data class SyncDestinationProgress(
+    val transportId: String,
+    val targetName: String,
+    val endpointUrl: String,
+    val isTailscale: Boolean,
+    val lastSuccessAt: String?,
+    val pendingUploadCount: Int?,
+    val status: String, // "syncing" | "error" | "pending" | "synced" | "paired" | "revoked" | "inactive"
+    val canSync: Boolean = true,
+    val lastErrorCode: String? = null,
+)
+
 data class SyncUiState(
     val isLoading: Boolean = true,
     val isSyncing: Boolean = false,
+    val syncingTransportId: String? = null,
     val isBackupBusy: Boolean = false,
     val ledgerIdShort: String = "",
     val pendingOutboxCount: Int = 0,
@@ -43,6 +60,7 @@ data class SyncUiState(
     val trustedDevices: List<TrustedDeviceRecord> = emptyList(),
     val transportConfigs: List<SyncTransportConfigRecord> = emptyList(),
     val cursors: List<SyncCursorRecord> = emptyList(),
+    val destinationProgress: List<SyncDestinationProgress> = emptyList(),
     val syncAndOAuthLockedByKeystore: Boolean = false,
     val googleDriveClientConfigured: Boolean = false,
     val pendingSasCode: String? = null,
@@ -185,7 +203,7 @@ class SyncViewModel(
                         transportId = transport.id,
                         enabled = true,
                         configJson = cfgJson,
-                        lastSyncAt = Instant.now().toString(),
+                        lastSyncAt = null,
                         lastStatus = "paired",
                         updatedAt = Instant.now().toString(),
                     ),
@@ -227,40 +245,50 @@ class SyncViewModel(
     }
 
     fun syncDirectPeerNow(endpointUrl: String, isTailscale: Boolean) {
-        launchSync { _, localDeviceId ->
-            val transportId = if (isTailscale) "tailscale" else "lan"
-            val pinnedPub = resolvePinnedPeerEd25519PubB64(
+        val transportId = if (isTailscale) "tailscale" else "lan"
+        launchSync(transportId = transportId) { _, _ ->
+            val configs = runCatching { container.syncStateRepo.listTransportConfigs() }.getOrDefault(emptyList())
+            val devices = runCatching { container.syncStateRepo.listTrustedDevices() }.getOrDefault(emptyList())
+            val target = DirectPeerTargetValidator.resolveEligibleForEndpoint(
                 transportId = transportId,
                 endpointUrl = endpointUrl,
-                localDeviceId = localDeviceId,
+                configs = configs,
+                trustedDevices = devices,
+            ) ?: throw SyncTransportException(
+                SyncTransportErrorCode.AUTH_REVOKED,
+                "Direct sync target is disabled, revoked, or missing matching trusted peer key",
+                retryable = false,
             )
             if (isTailscale) {
                 TailscaleTransport(
-                    rawBaseUrl = endpointUrl,
-                    peerServerEd25519PublicKeyB64 = pinnedPub,
+                    rawBaseUrl = target.endpointUrl,
+                    peerServerEd25519PublicKeyB64 = target.peerEd25519PubB64,
+                    expectedServerDeviceId = target.serverDeviceId,
                 )
             } else {
                 DirectHttpTransport(
                     id = "lan",
                     policy = NetworkPolicyId.LOCAL_LAN_POLICY,
-                    rawBaseUrl = endpointUrl,
-                    peerServerEd25519PublicKeyB64 = pinnedPub,
+                    rawBaseUrl = target.endpointUrl,
+                    peerServerEd25519PublicKeyB64 = target.peerEd25519PubB64,
+                    expectedServerDeviceId = target.serverDeviceId,
                 )
             }
         }
     }
 
     internal fun syncWithTransport(transport: SyncTransport) {
-        launchSync { _, _ -> transport }
+        launchSync(transportId = transport.id) { _, _ -> transport }
     }
 
     private fun launchSync(
+        transportId: String? = null,
         buildTransport: suspend (ledgerId: String, localDeviceId: String) -> SyncTransport,
     ) {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
             if (_uiState.value.isSyncing) return@launch
-            _uiState.update { it.copy(isSyncing = true, statusNotice = null) }
+            _uiState.update { it.copy(isSyncing = true, syncingTransportId = transportId, statusNotice = null) }
             runCatching {
                 withContext(Dispatchers.IO) {
                     val ledgerId = container.ledgerRepo.getLedgerId()
@@ -275,6 +303,7 @@ class SyncViewModel(
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
+                        syncingTransportId = null,
                         statusNotice = when {
                             !summary.succeeded -> summary.errorCode?.takeIf { code -> code.isNotBlank() } ?: "SYNC_FAILED"
                             summary.quarantinedConflicts > 0 -> "SYNC_CONFLICTS"
@@ -284,11 +313,16 @@ class SyncViewModel(
                     )
                 }
                 refresh()
-            }.onFailure {
+            }.onFailure { err ->
+                val errorNotice = when (err) {
+                    is SyncTransportException -> err.code.name
+                    else -> "SYNC_FAILED"
+                }
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        statusNotice = "SYNC_FAILED",
+                        syncingTransportId = null,
+                        statusNotice = errorNotice,
                     )
                 }
             }
@@ -434,34 +468,6 @@ class SyncViewModel(
         }
     }
 
-    private suspend fun resolvePinnedPeerEd25519PubB64(
-        transportId: String,
-        endpointUrl: String,
-        localDeviceId: String,
-    ): String? {
-        val normalizedEndpoint = endpointUrl.trim().trimEnd('/')
-        val configs = runCatching { container.syncStateRepo.listTransportConfigs() }.getOrDefault(emptyList())
-        val matchingCfg = configs.firstOrNull { cfg ->
-            val obj = runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
-            val cfgUrl = obj?.get("endpointUrl")?.jsonPrimitive?.content?.trim()?.trimEnd('/')
-            cfgUrl == normalizedEndpoint
-        } ?: configs.firstOrNull { it.transportId == transportId }
-
-        val cfgObj = matchingCfg?.let { cfg ->
-            runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
-        }
-        val directPub = cfgObj?.get("peerEd25519PubB64")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        if (directPub != null) return directPub
-
-        val activePeers = runCatching { container.syncStateRepo.listTrustedDevices() }.getOrDefault(emptyList())
-            .filter { it.status == "active" && it.deviceId != localDeviceId }
-        val serverDevId = cfgObj?.get("serverDeviceId")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        if (serverDevId != null) {
-            activePeers.firstOrNull { it.deviceId == serverDevId }?.ed25519PublicKeyB64?.let { return it }
-        }
-        return activePeers.singleOrNull()?.ed25519PublicKeyB64
-    }
-
     fun refresh() {
         manualTrigger.value += 1L
     }
@@ -473,6 +479,7 @@ class SyncViewModel(
         val trustedDevices: List<TrustedDeviceRecord>,
         val transportConfigs: List<SyncTransportConfigRecord>,
         val cursors: List<SyncCursorRecord>,
+        val destinationProgress: List<SyncDestinationProgress>,
         val syncAndOAuthLockedByKeystore: Boolean,
         val googleDriveClientConfigured: Boolean,
         val lastBackupAt: String?,
@@ -480,19 +487,101 @@ class SyncViewModel(
         val recentBackups: List<File>,
     )
 
+    private fun buildDestinationProgress(
+        ledgerId: String,
+        localDeviceId: String?,
+        configs: List<SyncTransportConfigRecord>,
+        devices: List<TrustedDeviceRecord>,
+    ): List<SyncDestinationProgress> {
+        return configs
+            .filter { it.transportId == "tailscale" || it.transportId == "lan" }
+            .sortedByDescending { it.updatedAt }
+            .mapNotNull { cfg ->
+                val eligibility = DirectPeerTargetValidator.evaluate(cfg, devices)
+                val endpoint = when (eligibility) {
+                    is DirectPeerEligibility.Eligible -> eligibility.target.endpointUrl
+                    is DirectPeerEligibility.Ineligible -> eligibility.endpointUrl.orEmpty()
+                }
+                if (endpoint.isBlank()) return@mapNotNull null
+
+                val peerDevice = when (eligibility) {
+                    is DirectPeerEligibility.Eligible -> eligibility.target.peerDevice
+                    is DirectPeerEligibility.Ineligible -> eligibility.peerDevice
+                }
+                val canSync = eligibility is DirectPeerEligibility.Eligible
+                val hostFallback = runCatching { URI(endpoint).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: endpoint
+                val targetName = peerDevice?.displayName?.takeIf { it.isNotBlank() } ?: hostFallback
+                val isTailscale = cfg.transportId == "tailscale"
+
+                // Direct LAN/Tailscale per-peer delivery scope (null/unknown until first confirmed direct sync!)
+                val perTargetPending: Int? = if (canSync && ledgerId.isNotBlank() && !localDeviceId.isNullOrBlank()) {
+                    val scope = DirectHttpTransport.directDeliveryScopeKey(ledgerId, cfg.transportId, endpoint)
+                    runCatching {
+                        if (container.operationStore.hasDeliveryScope(scope)) {
+                            container.operationStore.listUndelivered(scope, ledgerId, localDeviceId).size
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+
+                // Never treat pairing timestamp as a completed sync timestamp!
+                val lastSuccessAt = cfg.lastSyncAt?.takeIf { it.isNotBlank() && cfg.lastStatus != "paired" }
+                val status = when (eligibility) {
+                    is DirectPeerEligibility.Ineligible -> when (eligibility.reason) {
+                        "revoked" -> "revoked"
+                        else -> "inactive"
+                    }
+                    is DirectPeerEligibility.Eligible -> when {
+                        cfg.lastStatus == "error" -> "error"
+                        perTargetPending != null && perTargetPending > 0 -> "pending"
+                        !lastSuccessAt.isNullOrBlank() -> "synced"
+                        else -> "paired"
+                    }
+                }
+                SyncDestinationProgress(
+                    transportId = cfg.transportId,
+                    targetName = targetName,
+                    endpointUrl = endpoint,
+                    isTailscale = isTailscale,
+                    lastSuccessAt = lastSuccessAt,
+                    pendingUploadCount = perTargetPending,
+                    status = status,
+                    canSync = canSync,
+                    lastErrorCode = cfg.lastErrorCode,
+                )
+            }
+    }
+
     private suspend fun loadState() {
         if (container.recoveryGuard.isWriteBlocked) return
         val snapshot = withContext(Dispatchers.IO) {
             val ledgerId = container.ledgerRepo.getLedgerId().orEmpty()
             val prefs = container.preferencesRepo.preferences.value
             val backups = container.recoveryGuard.listAutomaticBackups()
+            val pendingOutbox = container.syncStateRepo.countPendingOutbox()
+            val openConflicts = container.syncStateRepo.listOpenConflicts()
+            val trustedDevices = container.syncStateRepo.listTrustedDevices()
+            val transportConfigs = container.syncStateRepo.listTransportConfigs()
+            val cursors = container.syncStateRepo.listCursors()
+            // Strictly read-only: NEVER call getOrCreateLocalDeviceIdentity() from loadState()!
+            val localDeviceId = container.readLocalDeviceIdReadOnly()
+            val destinationProgress = buildDestinationProgress(
+                ledgerId = ledgerId,
+                localDeviceId = localDeviceId,
+                configs = transportConfigs,
+                devices = trustedDevices,
+            )
             SyncDbSnapshot(
                 ledgerIdShort = ledgerId.take(8),
-                pendingOutboxCount = container.syncStateRepo.countPendingOutbox(),
-                openConflicts = container.syncStateRepo.listOpenConflicts(),
-                trustedDevices = container.syncStateRepo.listTrustedDevices(),
-                transportConfigs = container.syncStateRepo.listTransportConfigs(),
-                cursors = container.syncStateRepo.listCursors(),
+                pendingOutboxCount = pendingOutbox,
+                openConflicts = openConflicts,
+                trustedDevices = trustedDevices,
+                transportConfigs = transportConfigs,
+                cursors = cursors,
+                destinationProgress = destinationProgress,
                 syncAndOAuthLockedByKeystore = container.lockManager.state.value.syncAndOAuthLocked,
                 googleDriveClientConfigured = container.googleDriveOAuth.isClientIdConfigured,
                 lastBackupAt = prefs.lastBackupAt,
@@ -512,6 +601,7 @@ class SyncViewModel(
                 trustedDevices = snapshot.trustedDevices,
                 transportConfigs = snapshot.transportConfigs,
                 cursors = snapshot.cursors,
+                destinationProgress = snapshot.destinationProgress,
                 syncAndOAuthLockedByKeystore = snapshot.syncAndOAuthLockedByKeystore,
                 googleDriveClientConfigured = snapshot.googleDriveClientConfigured,
                 lastBackupAt = snapshot.lastBackupAt,

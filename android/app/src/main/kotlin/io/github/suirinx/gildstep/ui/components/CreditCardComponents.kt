@@ -776,8 +776,8 @@ fun CreditCardDueReminderBanner(
     isZh: Boolean,
     onRepayCard: (CreditCardCycleSnapshot) -> Unit,
     onEditCard: (CreditCardCycleSnapshot) -> Unit,
-    onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier,
+    onDismiss: () -> Unit = {},
 ) {
     if (urgentCards.isEmpty()) return
     val colors = GildstepThemeTokens.colors

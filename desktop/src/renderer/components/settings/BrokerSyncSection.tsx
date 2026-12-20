@@ -242,6 +242,36 @@ export function BrokerSyncSection({
   const [lastGatewayTest, setLastGatewayTest] = useState<IbkrGatewayTestResult | null>(null)
   const [lastGatewayTickle, setLastGatewayTickle] = useState<IbkrGatewayTickleResult | null>(null)
 
+  // Broker Live Trading (Beta) Opt-In Gate state (default OFF)
+  const [betaConfirmOpen, setBetaConfirmOpen] = useState(false)
+  const [togglingLiveBeta, setTogglingLiveBeta] = useState(false)
+  const liveTradingBetaEnabled = brokerLiveConfig?.liveTradingBetaEnabled === true
+
+  const handleSetLiveTradingBeta = async (nextEnabled: boolean) => {
+    if (togglingLiveBeta) return
+    const marketBridge = window.gildstepMarket
+    if (typeof marketBridge?.setBrokerReadOnlyLock !== 'function') return
+    setTogglingLiveBeta(true)
+    try {
+      const res = (await marketBridge.setBrokerReadOnlyLock({
+        readOnlyLock: true,
+        liveTradingBetaEnabled: nextEnabled
+      })) as { ok?: boolean } | null | undefined
+      if (res && res.ok) {
+        setBetaConfirmOpen(false)
+        await getBrokerLiveConfig()
+        pushToast({
+          tone: nextEnabled ? 'warn' : 'ok',
+          title: nextEnabled
+            ? t('v1:lab11.brokerBeta.enabledToast')
+            : t('v1:lab11.brokerBeta.disabledToast')
+        })
+      }
+    } finally {
+      setTogglingLiveBeta(false)
+    }
+  }
+
   // Preview selection & cash calibration state (bound to previewToken so new previews auto-initialize cleanly)
   const [selectionOverrides, setSelectionOverrides] = useState<{
     previewToken: string
@@ -1043,6 +1073,110 @@ export function BrokerSyncSection({
             style={{ color: 'var(--status-ok)' }}
           />
           <span className="leading-relaxed">{t('brokerSync.zeroPasswordNotice')}</span>
+        </div>
+
+        {/* Broker Live Trading (Beta) Explicit Opt-In Gate — Default OFF */}
+        <div
+          data-testid="broker-live-beta-gate-card"
+          className="space-y-2.5 rounded-[6px] border px-3.5 py-3 text-[12px]"
+          style={{
+            backgroundColor: liveTradingBetaEnabled
+              ? 'var(--status-warn-soft, var(--bg-subtle))'
+              : 'var(--bg-subtle)',
+            borderColor: liveTradingBetaEnabled
+              ? 'var(--status-warn-border, var(--border-strong))'
+              : 'var(--border-hairline)',
+            color: 'var(--ink-primary)'
+          }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:lab11.brokerBeta.toggleTitle')}
+                </span>
+                <Badge tone={liveTradingBetaEnabled ? 'warn' : 'neutral'}>
+                  {liveTradingBetaEnabled
+                    ? t('v1:lab11.brokerBeta.badgeEnabled')
+                    : t('v1:lab11.brokerBeta.badgeOff')}
+                </Badge>
+              </div>
+              <p className="m-0 text-[11.5px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                {t('v1:lab11.brokerBeta.toggleDesc')}
+              </p>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-medium whitespace-nowrap">
+              <input
+                type="checkbox"
+                data-testid="broker-live-beta-toggle"
+                disabled={togglingLiveBeta}
+                checked={liveTradingBetaEnabled}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setBetaConfirmOpen(true)
+                  } else {
+                    void handleSetLiveTradingBeta(false)
+                  }
+                }}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              <span>
+                {liveTradingBetaEnabled
+                  ? t('v1:lab11.brokerBeta.switchOn')
+                  : t('v1:lab11.brokerBeta.switchOff')}
+              </span>
+            </label>
+          </div>
+
+          {betaConfirmOpen && !liveTradingBetaEnabled ? (
+            <div
+              role="alertdialog"
+              data-testid="broker-live-beta-confirm-dialog"
+              className="space-y-2.5 rounded-[6px] border p-3 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--status-warn-border, var(--border-strong))'
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  size={15}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: 'var(--status-warn)' }}
+                />
+                <div className="space-y-1">
+                  <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:lab11.brokerBeta.confirmTitle')}
+                  </div>
+                  <p className="m-0 leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                    {t('v1:lab11.brokerBeta.confirmBody')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="broker-live-beta-cancel-btn"
+                  disabled={togglingLiveBeta}
+                  onClick={() => setBetaConfirmOpen(false)}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  {t('v1:lab11.brokerBeta.confirmCancelBtn')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="broker-live-beta-confirm-btn"
+                  disabled={togglingLiveBeta}
+                  onClick={() => void handleSetLiveTradingBeta(true)}
+                  className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  {t('v1:lab11.brokerBeta.confirmEnableBtn')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {/* Fail-closed safeStorage Warning */}

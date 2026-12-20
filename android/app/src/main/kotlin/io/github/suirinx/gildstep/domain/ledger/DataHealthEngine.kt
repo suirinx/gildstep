@@ -304,15 +304,15 @@ object DataHealthEngine {
             count = if (hasDbAnomaly) 1 else 0,
             critical = hasDbAnomaly,
             dismissed = false, // Database anomalies can NEVER be silently dismissed
-            titleZh = "本地数据库完整性",
-            titleEn = "Local Database Integrity",
-            okZh = "本地账本数据库完整性校验正常",
-            okEn = "Local SQLite WAL ledger passed integrity verification",
-            warnZh = "检测到数据库异常，已保护原始文件并暂停写入",
-            warnEn = "Database anomaly detected; original files preserved in read-only mode",
+            titleZh = "本机账本完整性",
+            titleEn = "Local Ledger Integrity",
+            okZh = "本机账本完整性校验正常",
+            okEn = "Local ledger passed integrity verification",
+            warnZh = "检测到本机账本异常，已保护原始文件并暂停写入",
+            warnEn = "Ledger anomaly detected; original files preserved in read-only mode",
             actionZh = "进入恢复中心",
             actionEn = "Open recovery",
-            affected = if (hasDbAnomaly) listOf("gildstep_ledger.db") else emptyList(),
+            affected = if (hasDbAnomaly) listOf("本机账本") else emptyList(),
             detail = databaseCorruptedOrWarning,
         )
 

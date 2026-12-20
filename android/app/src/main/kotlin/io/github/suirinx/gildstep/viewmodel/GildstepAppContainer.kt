@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.viewmodel
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import android.os.Build
 import io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient
 import io.github.suirinx.gildstep.broker.AndroidIbkrLiveClient
@@ -80,11 +81,11 @@ private class SharedPrefsPinStorage(
 ) : PinEnvelopeStorage {
     override fun loadEnvelopeJson(): String? = prefs.getString(KEY_PIN, null)
     override fun saveEnvelopeJson(json: String) {
-        prefs.edit().putString(KEY_PIN, json).apply()
+        prefs.edit { putString(KEY_PIN, json) }
     }
 
     override fun clearEnvelope() {
-        prefs.edit().remove(KEY_PIN).apply()
+        prefs.edit { remove(KEY_PIN) }
     }
 
     companion object {
@@ -114,6 +115,8 @@ class GildstepAppContainer(
     private val marketQuoteServiceOverride: MarketQuoteService? = null,
     private val publicMarketChartServiceOverride: PublicMarketChartService? = null,
     private val marketRadarServiceOverride: MarketRadarService? = null,
+    private val schwabClientOverride: AndroidSchwabClient? = null,
+    private val androidIbkrLiveClientOverride: AndroidIbkrLiveClient? = null,
 ) {
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -267,11 +270,14 @@ class GildstepAppContainer(
     }
 
     val schwabClient: AndroidSchwabClient by lazy {
-        AndroidSchwabClient(
+        schwabClientOverride ?: AndroidSchwabClient(
             context = appContext,
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
-            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked },
+            isReadOnlyLocked = {
+                val p = preferencesRepo.preferences.value
+                !p.brokerLiveTradingBetaEnabled || p.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked
+            },
             readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().schwab },
         )
     }
@@ -285,11 +291,14 @@ class GildstepAppContainer(
     }
 
     val androidIbkrLiveClient: AndroidIbkrLiveClient by lazy {
-        AndroidIbkrLiveClient(
+        androidIbkrLiveClientOverride ?: AndroidIbkrLiveClient(
             context = appContext,
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
-            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked },
+            isReadOnlyLocked = {
+                val p = preferencesRepo.preferences.value
+                !p.brokerLiveTradingBetaEnabled || p.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked
+            },
             readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().ibkrGateway },
         )
     }
@@ -555,30 +564,52 @@ class GildstepAppContainer(
         )
 
     /**
+     * Strictly read-only lookup of the local device ID (`cachedDeviceIdentity` or `app_meta.local_actor_id`).
+     * NEVER generates, caches, or overwrites any persisted device identity.
+     */
+    fun readLocalDeviceIdReadOnly(): String? {
+        cachedDeviceIdentity?.let { return it.deviceId }
+        if (recoveryGuard.isWriteBlocked) return null
+        return runCatching {
+            ledgerDbHelper.readableDatabase.rawQuery(
+                "SELECT value_json FROM app_meta WHERE key = ?",
+                arrayOf("local_actor_id"),
+            ).use { c ->
+                if (!c.moveToFirst()) null
+                else c.getString(0)?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    internal val deviceIdentityPrefsName: String =
+        if (dbName == GildstepConstants.LEDGER_DB_NAME) "gildstep_device_identity_v1" else "gildstep_device_identity_v1_$dbName"
+
+    /**
      * Loads or generates the local Android device's permanent Ed25519 + X25519 identity,
      * wrapped strictly through Android Keystore (NEVER written to disk in plaintext).
+     * Fail-closed: if a persisted wrapped identity exists and cannot be unwrapped/decoded,
+     * throws instead of generating or overwriting it.
      */
     fun getOrCreateLocalDeviceIdentity(): DeviceIdentityKeys {
         cachedDeviceIdentity?.let { return it }
         synchronized(this) {
             cachedDeviceIdentity?.let { return it }
-            val prefs = appContext.getSharedPreferences("gildstep_device_identity_v1", Context.MODE_PRIVATE)
+            val prefs = appContext.getSharedPreferences(deviceIdentityPrefsName, Context.MODE_PRIVATE)
             val existingWrapped = prefs.getString("identity_wrapped_b64", null)
             if (existingWrapped != null) {
                 val unwrapped = keyWrapper.unwrapSecretString(existingWrapped)
-                if (unwrapped is KeystoreResult.Ok) {
-                    val blob = runCatching {
-                        json.decodeFromString(PersistedDeviceIdentityBlob.serializer(), unwrapped.value)
-                    }.getOrNull()
-                    if (blob != null) {
-                        val loaded = SyncCrypto.deriveDeviceIdentityKeys(
-                            ed25519SeedRaw = SyncCrypto.b64Decode(blob.ed25519SeedB64),
-                            x25519PrivRaw = SyncCrypto.b64Decode(blob.x25519PrivB64),
-                        )
-                        cachedDeviceIdentity = loaded
-                        return loaded
-                    }
+                if (unwrapped !is KeystoreResult.Ok) {
+                    throw IllegalStateException("PERSISTED_DEVICE_IDENTITY_UNAVAILABLE")
                 }
+                val blob = runCatching {
+                    json.decodeFromString(PersistedDeviceIdentityBlob.serializer(), unwrapped.value)
+                }.getOrNull() ?: throw IllegalStateException("PERSISTED_DEVICE_IDENTITY_CORRUPT")
+                val loaded = SyncCrypto.deriveDeviceIdentityKeys(
+                    ed25519SeedRaw = SyncCrypto.b64Decode(blob.ed25519SeedB64),
+                    x25519PrivRaw = SyncCrypto.b64Decode(blob.x25519PrivB64),
+                )
+                cachedDeviceIdentity = loaded
+                return loaded
             }
             val fresh = SyncCrypto.generateDeviceIdentityKeys()
             val blobJson = json.encodeToString(
@@ -589,9 +620,10 @@ class GildstepAppContainer(
                 ),
             )
             val wrapped = keyWrapper.wrapSecretString(blobJson)
-            if (wrapped is KeystoreResult.Ok) {
-                prefs.edit().putString("identity_wrapped_b64", wrapped.value).apply()
+            if (wrapped !is KeystoreResult.Ok) {
+                throw IllegalStateException("DEVICE_IDENTITY_KEYSTORE_UNAVAILABLE")
             }
+            prefs.edit { putString("identity_wrapped_b64", wrapped.value) }
             cachedDeviceIdentity = fresh
             return fresh
         }
@@ -724,7 +756,7 @@ class GildstepAppContainer(
             runCatching {
                 val legacySocialPrefs = appContext.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE)
                 if (legacySocialPrefs.all.isNotEmpty()) {
-                    legacySocialPrefs.edit().clear().apply()
+                    legacySocialPrefs.edit { clear() }
                 }
                 appContext.deleteSharedPreferences("gildstep_social_tokens_enc_v1")
             }

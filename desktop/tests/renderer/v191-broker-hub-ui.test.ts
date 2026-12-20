@@ -68,6 +68,7 @@ function setPrivacyBlur(privacyBlur: boolean): void {
 function makeBrokerLiveConfig(withCanary = false): BrokerLiveConfigSnapshot {
   return {
     mode: 'demo',
+    liveTradingBetaEnabled: true,
     ibkrFlexConfigured: true,
     ibkrFlexQueryId: withCanary ? PRIVACY_CANARY : '994210',
     ibkrGateway: {

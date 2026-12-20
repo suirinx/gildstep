@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.data.repositories
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
@@ -327,8 +328,7 @@ class LedgerRepository(
         var skippedReversed = 0
         var skippedOverlapReconcile = 0
         val resolvedAccountsInTx = hashMapOf<String, String>()
-        db.beginTransaction()
-        try {
+        db.transaction {
             val rows = items.map { (spec, input) ->
                 if (spec != null) {
                     check(spec.institutionCode.trim().equals(input.institutionCode?.trim(), true) &&
@@ -528,9 +528,6 @@ class LedgerRepository(
                 }
                 db.insertOrThrow("import_batches", null, batchCv)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         if (committed.isNotEmpty()) {
             notifyChanged()
@@ -1703,8 +1700,7 @@ class LedgerRepository(
             val db = dbHelper.writableDatabase
             val now = Instant.now().toString()
             val identity = resolveIdentity()
-            db.beginTransaction()
-            try {
+            db.transaction {
                 val heldQty = queryActiveHeldQuantityInTx(db, existing.accountId, existing.instrumentId)
                 if (heldQty > 0L) {
                     val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
@@ -1750,9 +1746,6 @@ class LedgerRepository(
                     put("updated_at", now)
                 }
                 db.update("assets", archCv, "id = ?", arrayOf(existing.id))
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
             }
             notifyChanged()
             return@withContext null
@@ -1767,8 +1760,7 @@ class LedgerRepository(
         }.getOrNull()
 
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             val exclusiveEventIds = mutableListOf<String>()
             db.rawQuery(
                 """
@@ -1818,9 +1810,6 @@ class LedgerRepository(
                 db.delete("ledger_events", "id = ?", arrayOf(eid))
             }
             db.delete("assets", "id = ?", arrayOf(existing.id))
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         notifyChanged()
         backupName
@@ -1845,8 +1834,7 @@ class LedgerRepository(
         var deletedAssets = 0
         var deletedAccounts = 0
 
-        db.beginTransaction()
-        try {
+        db.transaction {
             deletedEvents = db.rawQuery("SELECT COUNT(*) FROM ledger_events", null)
                 .use { if (it.moveToFirst()) it.getInt(0) else 0 }
             deletedAssets = db.rawQuery("SELECT COUNT(*) FROM assets", null)
@@ -1894,9 +1882,6 @@ class LedgerRepository(
                 db.delete("accounts", null, null)
                 accountRepo.ensureDefaultGroupsInTx(db, now)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         notifyChanged()
         ClearLedgerHistoryReport(
@@ -2037,8 +2022,7 @@ class LedgerRepository(
         val today = java.time.LocalDate.now().toString()
         val identity = resolveIdentity()
 
-        db.beginTransaction()
-        try {
+        db.transaction {
             val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
             val keyManager = resolveKeyManager(ledgerId)
             val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
@@ -2078,9 +2062,6 @@ class LedgerRepository(
                 previousHash = prevHash,
             )
             insertWireOperationAndOutboxInTx(db, signedOp, keyManager, now)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -2201,8 +2182,7 @@ class LedgerRepository(
         }
 
         var mutated = false
-        db.beginTransaction()
-        try {
+        db.transaction {
             removeOrphanBrokerAliasesInTx(db)
             accountRepo.ensureDefaultGroupsInTx(db, now)
 
@@ -2623,10 +2603,6 @@ class LedgerRepository(
             }
             db.releaseReversedBrokerClaims()
             db.linkBrokerWithholding(eventByEntity)
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
 
         if (mutated && !db.inTransaction()) {
@@ -3813,8 +3789,7 @@ class LedgerRepository(
     suspend fun deleteObligation(obligationId: String) = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.execSQL(
                 "UPDATE repayment_payments SET reverses_payment_id = NULL WHERE obligation_instance_id IN (SELECT id FROM obligation_instances WHERE obligation_id = ?)",
                 arrayOf(obligationId),
@@ -3825,9 +3800,6 @@ class LedgerRepository(
             )
             db.delete("obligation_instances", "obligation_id = ?", arrayOf(obligationId))
             db.delete("obligations", "id = ?", arrayOf(obligationId))
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         notifyChanged()
     }

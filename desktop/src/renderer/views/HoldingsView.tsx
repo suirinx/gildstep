@@ -64,6 +64,8 @@ import { getAssetClassLabels, getMarketLabels } from '@shared/engine/riskExposur
 import { formatDate, formatPercent, formatPrice, resources, tShared } from '@shared/i18n'
 import type { ViewSlotProps } from '../App'
 import { Badge } from '../components/common/Badge'
+import { formatQuoteFreshnessLabel } from '@shared/engine/quoteFreshness'
+import { PendingOrderCheckBanner } from '../components/v191/PendingOrderCheckBanner'
 import { Dialog } from '../components/common/Dialog'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedNumberInput } from '../components/common/MaskedNumberInput'
@@ -503,6 +505,13 @@ export function HoldingsView({
   const pushToast = useAppStore((s) => s.pushToast)
   const pendingViewTab = useAppStore((s) => s.pendingViewTab)
   const consumePendingViewTab = useAppStore((s) => s.consumePendingViewTab)
+  const activeProfile = useAppStore((s) => s.activeProfile)
+  const ledgerGeneration = useAppStore((s) => s.ledgerGeneration)
+  const getBrokerLiveConfig = useAppStore((s) => s.getBrokerLiveConfig)
+
+  useEffect(() => {
+    void getBrokerLiveConfig()
+  }, [getBrokerLiveConfig, activeProfile, ledgerGeneration])
 
   const [activeTab, setActiveTab] = useState<HoldingsTab>(() => {
     if (pendingViewTab?.view === 'holdings') {
@@ -1983,6 +1992,26 @@ export function HoldingsView({
                   value={formatUnitPriceReadable(pos.avgCostUnitPriceScaled)}
                 />
               </div>
+              {!pos.missingPrice ? (
+                <div
+                  data-testid={`holding-quote-freshness-${pos.asset.symbol}`}
+                  className="text-[10.5px]"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  {
+                    formatQuoteFreshnessLabel(
+                      {
+                        source: pos.priceSource,
+                        asOfIso: pos.quoteAt ?? pos.navDate,
+                        isManualOverride: pos.isManualOverride,
+                        priceType: pos.priceType ?? null,
+                        stale: pos.isStale === true
+                      },
+                      locale
+                    ).combinedLabel
+                  }
+                </div>
+              ) : null}
             </div>
           )}
         </td>
@@ -2576,6 +2605,7 @@ export function HoldingsView({
 
   return (
     <div className="fv-page-container flex flex-col gap-4 px-4 py-4 lg:px-6 2xl:px-8">
+      {activeTab !== 'broker_live' ? <PendingOrderCheckBanner /> : null}
       {/* Top-Level Segmented View Switcher: Positions | Live Brokers | Activities | Insights | Accounts & Cash (+ More Tools dropdown in Simple mode) */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">

@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.broker
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
@@ -77,8 +78,11 @@ class AndroidIbkrFlexClient(
         synchronized(credentialLock) {
             val encryptedToken = encrypt(cleanToken)
             val encryptedQuery = encrypt(cleanQueryId)
-            prefs.edit().putString(KEY_FLEX_TOKEN, encryptedToken).putString(KEY_QUERY_ID, encryptedQuery)
-                .remove(KEY_ACCOUNT_LABEL).apply()
+            prefs.edit {
+                putString(KEY_FLEX_TOKEN, encryptedToken)
+                putString(KEY_QUERY_ID, encryptedQuery)
+                remove(KEY_ACCOUNT_LABEL)
+            }
             credentialVersion++
         }
     }
@@ -120,7 +124,7 @@ class AndroidIbkrFlexClient(
     fun disconnect() {
         synchronized(credentialLock) {
             credentialVersion++
-            prefs.edit().clear().apply()
+            prefs.edit { clear() }
         }
     }
 
@@ -234,7 +238,7 @@ class AndroidIbkrFlexClient(
                 if (credentialVersion != generation) {
                     throw BrokerApiException("SESSION_ENDPOINT_CHANGED", "Flex credentials changed during refresh")
                 }
-                prefs.edit().putString(KEY_ACCOUNT_LABEL, encrypt(parsed.account.accountName)).apply()
+                prefs.edit { putString(KEY_ACCOUNT_LABEL, encrypt(parsed.account.accountName)) }
             }
             return@withContext parsed
         }

@@ -848,6 +848,40 @@ export class OperationStore implements IOperationStore {
     })
   }
 
+  public recordDeliveryVector(
+    scope: string,
+    appliedVector: Record<string, number>,
+    syncedAtUtc?: string
+  ): void {
+    const nowIso = syncedAtUtc ?? this.nowProvider().toISOString()
+    this.engine.transaction(() => {
+      const row = this.engine.get<{ value_json: string }>(
+        'SELECT value_json FROM local_preferences WHERE key = ?',
+        scope
+      )
+      const vector: Record<string, number> = row ? JSON.parse(row.value_json) : {}
+      for (const [actorKey, seq] of Object.entries(appliedVector)) {
+        if (!Number.isSafeInteger(seq) || seq < 0) continue
+        vector[actorKey] = Math.max(vector[actorKey] ?? 0, seq)
+      }
+      this.engine.run(
+        'INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',
+        scope,
+        JSON.stringify(vector),
+        nowIso
+      )
+      if (scope.startsWith('sync.delivery.')) {
+        const metaKey = 'sync.dest.meta.' + scope.slice('sync.delivery.'.length)
+        this.engine.run(
+          'INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',
+          metaKey,
+          JSON.stringify({ lastSuccessfulSyncAt: nowIso, lastError: null }),
+          nowIso
+        )
+      }
+    })
+  }
+
   public countPendingOutbox(): number {
     const row = this.engine.get<{ cnt: number }>(
       `SELECT COUNT(*) AS cnt FROM sync_outbox WHERE state != 'acked'`

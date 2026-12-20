@@ -122,10 +122,10 @@ private fun GildstepAdaptiveWidgetContent(
         VaultStateMode.EMPTY -> context.getString(R.string.widget_state_empty) to inkMuted
         VaultStateMode.LOCKED -> context.getString(R.string.widget_state_locked) to champagne
         VaultStateMode.CORRUPTED -> context.getString(R.string.widget_state_recovery) to warn
-        VaultStateMode.UNSYNCED -> context.getString(R.string.widget_state_pending, status.pendingOutboxCount) to champagne
+        VaultStateMode.UNSYNCED -> context.resources.getQuantityString(R.plurals.widget_state_pending, status.pendingOutboxCount, status.pendingOutboxCount) to champagne
         VaultStateMode.UNKNOWN -> context.getString(R.string.widget_state_unknown) to inkMuted
         VaultStateMode.READY -> if (status.openConflictCount > 0) {
-            context.getString(R.string.widget_state_conflict, status.openConflictCount) to warn
+            context.resources.getQuantityString(R.plurals.widget_state_conflict, status.openConflictCount, status.openConflictCount) to warn
         } else {
             context.getString(R.string.widget_state_ready) to sage
         }

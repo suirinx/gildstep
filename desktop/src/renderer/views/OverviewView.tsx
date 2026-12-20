@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatQuoteFreshnessLabel } from '@shared/engine/quoteFreshness'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
 import { formatDate, formatNumber, formatPercent, normalizeLocale } from '@shared/i18n'
 import { localizedAlert } from '@renderer/i18n/localizedAlert'
@@ -1155,7 +1156,14 @@ export function OverviewView({
           bucket,
           marketValueBaseMinor: p.marketValueBaseMinor,
           returnRatio: p.returnRatio,
-          hasPrice: p.marketPriceScaled !== null && p.marketPriceScaled > 0
+          hasPrice: p.marketPriceScaled !== null && p.marketPriceScaled > 0,
+          missingPrice: p.missingPrice,
+          priceSource: p.priceSource,
+          priceType: p.priceType ?? null,
+          isStale: p.isStale === true,
+          quoteAt: p.quoteAt,
+          navDate: p.navDate,
+          isManualOverride: p.isManualOverride
         }
       })
       .sort((a, b) => (b.marketValueBaseMinor ?? 0) - (a.marketValueBaseMinor ?? 0))
@@ -1682,6 +1690,23 @@ export function OverviewView({
                 </div>
                 <div className="font-mono text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
                   {row.symbol}
+                  {!row.missingPrice ? (
+                    <span className="ml-1.5 font-sans">
+                      ·{' '}
+                      {
+                        formatQuoteFreshnessLabel(
+                          {
+                            source: row.priceSource,
+                            asOfIso: row.quoteAt ?? row.navDate,
+                            isManualOverride: row.isManualOverride,
+                            priceType: row.priceType ?? null,
+                            stale: row.isStale === true
+                          },
+                          locale
+                        ).combinedLabel
+                      }
+                    </span>
+                  ) : null}
                 </div>
               </div>
               <div className="shrink-0 text-right font-mono tabular-nums">
@@ -2088,13 +2113,13 @@ export function OverviewView({
               )}
             </button>
 
-            {/* Compact Subtle Portfolio X-Ray Health Score Pill */}
+            {/* Compact Subtle Portfolio Checkup Health Score Pill */}
             <button
               type="button"
               data-testid="overview-xray-score-pill"
               onClick={handleJumpToXray}
               title={t('ov.xrayScorePillHint', {
-                defaultValue: 'Open Portfolio X-Ray health checks, correlation matrix & fee drag'
+                defaultValue: 'Open Portfolio Checkup health checks, correlation matrix & fee drag'
               })}
               className="inline-flex items-center gap-1 rounded-full border px-2 py-[1px] text-[11px] font-medium whitespace-nowrap tabular-nums transition-colors hover:bg-[var(--bg-hover)]"
               style={{
@@ -2129,11 +2154,32 @@ export function OverviewView({
                 {portfolioXray != null
                   ? t('ov.xrayScorePill', {
                       score: portfolioXray.score,
-                      defaultValue: 'X-Ray {{score}}/100'
+                      defaultValue: 'Checkup {{score}}/100'
                     })
-                  : t('ov.xrayScorePillPending', { defaultValue: 'X-Ray' })}
+                  : t('ov.xrayScorePillPending', { defaultValue: 'Checkup' })}
               </span>
             </button>
+
+            {positions.some((p) => p.missingPrice) ? (
+              <button
+                type="button"
+                data-testid="overview-missing-prices-btn"
+                onClick={() => openModal('health_center')}
+                className="inline-flex items-center gap-1 rounded-full border px-2 py-[1px] text-[11px] font-medium whitespace-nowrap transition-colors hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--status-warn-soft, var(--bg-subtle))',
+                  borderColor: 'var(--status-warn-border, var(--border-strong))',
+                  color: 'var(--status-warn)'
+                }}
+              >
+                <AlertTriangle size={11} strokeWidth={2} />
+                <span>
+                  {t('v1:lab11.quotes.viewMissingPricesBtn', {
+                    count: positions.filter((p) => p.missingPrice).length
+                  })}
+                </span>
+              </button>
+            ) : null}
 
             <button
               type="button"

@@ -549,7 +549,8 @@ export function createGildstepSyncApi(ipc: IpcRendererLike) {
 
   return {
     getStatus: () => invoke<unknown>('syncV1:getStatus'),
-    syncNow: (input?: { transportId?: string }) => invoke<unknown>('syncV1:syncNow', input),
+    syncNow: (input?: { transportId?: string; expectedDeliveryScope?: string }) =>
+      invoke<unknown>('syncV1:syncNow', input),
     listConflicts: () => invoke<unknown>('syncV1:listConflicts'),
     resolveConflict: (decision: unknown) => invoke<unknown>('syncV1:resolveConflict', decision),
     listTrustedDevices: () => invoke<unknown>('syncV1:listTrustedDevices'),
@@ -607,8 +608,12 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       targetLocale: 'zh-CN' | 'en'
       items: Array<{ id: string; title: string; summary?: string }>
     }) => invoke<unknown>('intel:translateItems', input),
-    setBrokerReadOnlyLock: (input: { readOnlyLock: boolean; confirmPhrase?: string | null }) =>
-      invoke<unknown>('brokerLive:setReadOnlyLock', input),
+    setBrokerReadOnlyLock: (input: {
+      readOnlyLock: boolean
+      confirmPhrase?: string | null
+      liveTradingBetaEnabled?: boolean
+      acknowledgePendingCheckId?: string | null
+    }) => invoke<unknown>('brokerLive:setReadOnlyLock', input),
     getBrokerPriceHistory: (input: {
       provider: 'ibkr' | 'schwab'
       symbol: string

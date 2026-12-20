@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.viewmodel
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
@@ -662,7 +663,7 @@ class Round5ProViewModel(
                                         renderer.openPage(pageIdx).use { page ->
                                             val w = (page.width * 2).coerceIn(600, 1800)
                                             val h = (page.height * 2).coerceIn(800, 2400)
-                                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                            val bmp = createBitmap(w, h)
                                             var handedToOcr = false
                                             try {
                                                 val canvas = Canvas(bmp)

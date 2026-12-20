@@ -575,6 +575,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     })
 
     hub.updateIbkrGatewayConfig({ enabled: true })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // P0-4: Conflicting external conid MUST be rejected
@@ -874,6 +875,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub.updateIbkrGatewayConfig({ enabled: true })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Empty working orders MUST reject CANCEL and REPLACE (never allow approval on empty cache!)
@@ -1150,6 +1152,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub.updateIbkrGatewayConfig({ enabled: true })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Official What-If payload parses exact monetary amounts & official `warn`
@@ -1327,6 +1330,9 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     expect(cancelReceipt2.status).toBe('unverified_reconcile_required')
     expect(cancelReceipt2.brokerStatus).toBe('UNKNOWN')
     expect(hub.getReadOnlyLock()).toBe(true)
+    for (const chk of hub.getBrokerLiveConfig().pendingOrderChecks ?? []) {
+      hub.setReadOnlyLock({ readOnlyLock: true, acknowledgePendingCheckId: chk.id })
+    }
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     cancelResp = { order_id: '99999', msg: 'Cancelled' }
@@ -1456,6 +1462,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         return { ok: true, status: 200, text: async () => '{}' }
       }
     })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // P1 #7: Multi-account Schwab fetches working orders for ALL verified hashes, marks missing-hash account non-tradable
@@ -1554,6 +1561,9 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       })
     ).resolves.toMatchObject({ status: 'unverified_reconcile_required', brokerStatus: 'UNKNOWN' })
     expect(hub.getReadOnlyLock()).toBe(true)
+    for (const chk of hub.getBrokerLiveConfig().pendingOrderChecks ?? []) {
+      hub.setReadOnlyLock({ readOnlyLock: true, acknowledgePendingCheckId: chk.id })
+    }
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Also test CANCEL with canary orderId `8362517001`
@@ -1970,6 +1980,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub.updateIbkrGatewayConfig({ enabled: true })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // P0 #1: Missing side/conid working orders MUST be rejected on CANCEL/REPLACE!
@@ -2334,6 +2345,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     const approvals: BrokerPendingTradeApproval[] = []
@@ -3010,6 +3022,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Verify all 3 IBKR orders are rejected BEFORE any approval/DELETE!
@@ -3207,6 +3220,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
 
     // Start on port 5009 and launch delayed keepalive
     hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5009' })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
     const ticklePromise = hub.tickleIbkrGateway()
     await tickleStarted
@@ -3795,6 +3809,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         return { ok: true, status: 200, headers: new Headers(), text: async () => '[]' }
       }
     })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
     const snap = await hub.getBrokerLiveSnapshot({ providers: ['schwab'] })
     expect(snap.workingOrders).toHaveLength(2)
@@ -3938,6 +3953,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // 1. IBKR getBrokerLiveQuotes with quotes=true & contractInfo=false -> DISABLED_BY_USER, ZERO HTTP calls!
@@ -4056,6 +4072,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     })
 
     hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5009' })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Start approval request on port 5009 -> blocks inside listAccounts()
@@ -4760,6 +4777,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     })
 
     hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5009' })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
     const snapPromise = hub.getBrokerLiveSnapshot({ providers: ['ibkr'] })
     await snapAStarted
@@ -4833,6 +4851,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     hub2.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5009' })
+    hub2.setLiveTradingBetaEnabled(true)
     hub2.setReadOnlyLock({ readOnlyLock: false })
 
     const replacePromise = hub2.requestLiveTradeApproval({
@@ -5380,6 +5399,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       allowSelfSignedLoopbackTls: true,
       defaultAccountId: 'U5000'
     })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Step 1: Initial snapshot verifies U5000
@@ -6431,6 +6451,7 @@ describe('Verified live broker identity', () => {
     hub.updateIbkrGatewayConfig({
       enabled: true, baseUrl: 'https://127.0.0.1:5000', allowSelfSignedLoopbackTls: true
     })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
     const request = (accountId: string, quantity = 1) => hub.requestLiveTradeApproval({
       provider: 'ibkr', accountId, symbol: 'AAPL', action: 'BUY', quantity, orderType: 'LMT', limitPrice: 100

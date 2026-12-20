@@ -98,6 +98,7 @@ open class DirectHttpTransport(
     override val policy: NetworkPolicyId,
     rawBaseUrl: String,
     private var peerServerEd25519PublicKeyB64: String? = null,
+    val expectedServerDeviceId: String? = null,
     private val validationOptions: PolicyValidationOptions = PolicyValidationOptions(),
     private val client: OkHttpClient = NetworkPolicies.buildClient(policy),
     private val nowProvider: () -> Instant = { Instant.now() },
@@ -112,6 +113,10 @@ open class DirectHttpTransport(
     )
 
     protected val baseUrl: String
+    val endpointUrl: String
+        get() = baseUrl
+    val pinnedServerEd25519PublicKeyB64: String?
+        get() = peerServerEd25519PublicKeyB64?.trim()?.takeIf { it.isNotBlank() }
     private var session: DirectSessionState? = null
     private val json = Json {
         encodeDefaults = true
@@ -495,9 +500,18 @@ open class DirectHttpTransport(
                 },
             )
 
-            val missingForServer = summary["missingForServer"]?.let {
-                json.decodeFromString(ListSerializer(ActorSeqRange.serializer()), it.toString())
-            } ?: emptyList()
+            val missingForServerEl = summary["missingForServer"]
+            if (missingForServerEl == null || missingForServerEl !is JsonArray) {
+                throw SyncTransportException(
+                    SyncTransportErrorCode.INTEGRITY_ERROR,
+                    "Peer summary missing required 'missingForServer' array",
+                    retryable = true,
+                )
+            }
+            val missingForServer = json.decodeFromString(
+                ListSerializer(ActorSeqRange.serializer()),
+                missingForServerEl.toString(),
+            )
             val availableForClient = summary["availableForClient"]?.let {
                 json.decodeFromString(ListSerializer(ActorSeqRange.serializer()), it.toString())
             } ?: emptyList()
@@ -505,9 +519,17 @@ open class DirectHttpTransport(
                 it.jsonPrimitive.intOrNull
             } ?: emptyList()
 
+            val directScope = directDeliveryScopeKey(ledgerId, id, baseUrl)
+
             // 2. Push local operations missing on Desktop (strictly verify pushResp before ACKing outbox!)
             var uploadedOps = 0
-            if (missingForServer.isNotEmpty()) {
+            if (missingForServer.isEmpty()) {
+                operationStore.recordDirectVectorAndAckOutbox(
+                    scope = directScope,
+                    ledgerId = ledgerId,
+                    vector = localVector,
+                )
+            } else {
                 val opsToPush = operationStore.listOperationsByRanges(missingForServer)
                 if (opsToPush.isNotEmpty()) {
                     val plain = json.encodeToString(WireOpsEnvelope.serializer(), WireOpsEnvelope(opsToPush))
@@ -573,8 +595,22 @@ open class DirectHttpTransport(
                         emptyList()
                     }
 
-                    if (confirmedOps.isNotEmpty()) {
-                        operationStore.markOutboxAcked(confirmedOps.map { it.operationId })
+                    val confirmedVec = buildMap {
+                        serverReceivedVector?.entries?.forEach { (k, v) ->
+                            v.jsonPrimitive.longOrNull?.let { put(k, it) }
+                        }
+                        confirmedOps.forEach { op ->
+                            val k = "${op.actorId}:${op.actorEpoch}"
+                            put(k, maxOf(get(k) ?: 0L, op.actorSequence))
+                        }
+                    }
+                    if (confirmedOps.isNotEmpty() || confirmedVec.isNotEmpty()) {
+                        operationStore.recordDirectVectorAndAckOutbox(
+                            scope = directScope,
+                            ledgerId = ledgerId,
+                            vector = confirmedVec,
+                            explicitAckedOpIds = confirmedOps.map { it.operationId },
+                        )
                     }
                     uploadedOps = confirmedOps.size
 
@@ -777,4 +813,13 @@ open class DirectHttpTransport(
     private fun JsonObject.reqString(key: String): String =
         this[key]?.jsonPrimitive?.content
             ?: throw SyncTransportException(SyncTransportErrorCode.SERVER_ERROR, "Missing required response field '$key'", retryable = false)
+
+    companion object {
+        fun directDeliveryScopeKey(ledgerId: String, transportId: String, rawEndpointUrl: String): String {
+            val normalizedEndpoint = rawEndpointUrl.trim().trimEnd('/')
+            return "sync.delivery.direct." + SyncCrypto.sha256Hex(
+                "$ledgerId:$transportId:$normalizedEndpoint".toByteArray(Charsets.UTF_8),
+            )
+        }
+    }
 }

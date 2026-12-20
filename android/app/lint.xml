@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+      Architectural & Offline-Build Lint Configuration (Gildstep Android):
+      - InsecureBaseConfiguration: Scoped ONLY to src/main/res/xml/network_security_config.xml
+        (no module-wide ignore!) so opt-in RFC1918 LAN Wi-Fi Sync & local NAS WebDAV work
+        while Kotlin NetworkPolicies.kt enforces fail-closed HTTPS on all public hosts.
+      - ObsoleteSdkInt: Scoped ONLY to src/main/res/mipmap-anydpi-v26 (verified by scripts/verify-icons.mjs).
+      - ChromeOsAbiSupport: Release APKs intentionally target ARM mobile ABIs (arm64-v8a, armeabi-v7a)
+        to keep offline OCR bundle size compact.
+      - OldTargetApi: targetSdk is intentionally pinned at 35 for verified Android 15 compatibility.
+      - GradleDependency: Dependency versions are pinned in gradle/libs.versions.toml for reproducible
+        offline Gradle builds (`-PgildstepLab=true --offline`).
+    -->
+    <issue id="InsecureBaseConfiguration">
+        <ignore path="src/main/res/xml/network_security_config.xml" />
+    </issue>
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+    <issue id="OldTargetApi" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+</lint>

@@ -100,6 +100,13 @@ android {
         shaders = false
     }
 
+    bundle {
+        language {
+            // In-app dynamic locale switching (zh-CN / en) is bundled directly in the APK/AAB.
+            enableSplit = false
+        }
+    }
+
     lint {
         abortOnError = true
         checkReleaseBuilds = false

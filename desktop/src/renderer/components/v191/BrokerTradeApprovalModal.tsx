@@ -256,7 +256,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
         } else if (receipt.status === 'unverified_reconcile_required') {
           pushToast({
             tone: 'warn',
-            title: t('v1:r73.broker.reconcileRequiredToast', { symbol: receipt.symbol })
+            title: t('v1:lab11.pendingCheck.reconcileToastGeneric')
           })
         } else if (receipt.status === 'approved_executed') {
           pushToast({
@@ -641,7 +641,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
       } else if (normalizedStatus === 'unverified_reconcile_required') {
         pushToast({
           tone: 'warn',
-          title: t('v1:r73.broker.reconcileRequiredToast', { symbol: receipt.symbol })
+          title: t('v1:lab11.pendingCheck.reconcileToastGeneric')
         })
       } else if (normalizedStatus === 'approved_executed') {
         pushToast({

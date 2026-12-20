@@ -58,8 +58,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,6 +104,7 @@ import io.github.suirinx.gildstep.ui.screens.QrScannerScreen
 import io.github.suirinx.gildstep.ui.screens.QuickRecordSheet
 import io.github.suirinx.gildstep.ui.screens.RecoveryScreen
 import io.github.suirinx.gildstep.ui.screens.SettingsScreen
+import io.github.suirinx.gildstep.ui.screens.SoftwareUpdatesScreen
 import io.github.suirinx.gildstep.ui.screens.StrategyRebalanceScreen
 import io.github.suirinx.gildstep.ui.screens.SyncSettingsScreen
 import io.github.suirinx.gildstep.ui.screens.UiCustomizationScreen
@@ -178,6 +180,7 @@ private object GildstepRoutes {
     const val QR_SCANNER = "qr_scanner"
     const val CONFLICTS = "conflicts"
     const val SETTINGS = "settings"
+    const val SOFTWARE_UPDATES = "software_updates"
     const val BROKER_CONNECT = "broker_connect"
 
     fun importOcr(tab: String = "ocr"): String = "import_ocr/$tab"
@@ -330,8 +333,9 @@ private fun GildstepMainNavigationShell(
     val colors = GildstepThemeTokens.colors
     val haptic = LocalHapticFeedback.current
     val navController = rememberNavController()
-    val configuration = LocalConfiguration.current
-    val isTabletOrWide = configuration.screenWidthDp >= 600
+    val density = LocalDensity.current
+    val windowWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val isTabletOrWide = windowWidthDp >= 600.dp
 
     // P1 #19: Lifecycle-managed ViewModelStore cleared on DisposableEffect dispose (lock/sign-out/shell exit)
     // so EVERY authenticated ViewModel has `onCleared()` invoked and its `viewModelScope` cancelled with zero leaks!
@@ -819,6 +823,13 @@ private fun GildstepMainNavigationShell(
                                 quickRecordVm.openForCreditCardAction(ev, cardId)
                                 showQuickRecordSheet = true
                             },
+                            onOpenBrokerConnect = {
+                                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                            },
+                            onOpenBrokerOrders = { broker ->
+                                brokerConnectVmLazy.value.focusBrokerOrders(broker)
+                                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                            },
                         )
                     }
 
@@ -832,6 +843,7 @@ private fun GildstepMainNavigationShell(
                             onToggleHideTrendCharts = { settingsVm.setHideTrendCharts(it) },
                             onTogglePersistentNotification = { settingsVm.setPersistentTickerNotification(it) },
                             onOpenSettings = { navController.navigate(GildstepRoutes.SETTINGS) { launchSingleTop = true } },
+                            onOpenSoftwareUpdates = { navController.navigate(GildstepRoutes.SOFTWARE_UPDATES) { launchSingleTop = true } },
                             onOpenUiCustomization = { navController.navigate(GildstepRoutes.UI_CUSTOMIZATION) { launchSingleTop = true } },
                             onOpenFindFund = {
                                 round5ProVm.onWatchlistSearchQueryChanged("")
@@ -985,9 +997,13 @@ private fun GildstepMainNavigationShell(
                                     navController.popBackStack()
                                     openBookAt(BookSegment.LEDGER)
                                 },
-                                onTradeViaBroker = { sym ->
-                                    brokerConnectVmLazy.value.prefillOrderDraft(symbol = sym)
-                                    navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                                onTradeViaBroker = if (prefs.brokerLiveTradingBetaEnabled) {
+                                    { sym ->
+                                        brokerConnectVmLazy.value.prefillOrderDraft(symbol = sym)
+                                        navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -1083,6 +1099,7 @@ private fun GildstepMainNavigationShell(
                     composable(GildstepRoutes.SYNC) {
                         SyncSettingsScreen(
                             viewModel = syncVmLazy.value,
+                            privacyMasked = privacyMasked,
                             onBack = { navController.popBackStack() },
                             onOpenConflicts = { navController.navigate(GildstepRoutes.CONFLICTS) { launchSingleTop = true } },
                             onOpenQrScanner = { navController.navigate(GildstepRoutes.QR_SCANNER) { launchSingleTop = true } },
@@ -1121,6 +1138,16 @@ private fun GildstepMainNavigationShell(
                             onOpenUserManual = {
                                 navController.navigate(GildstepRoutes.USER_MANUAL) { launchSingleTop = true }
                             },
+                            onOpenSoftwareUpdates = {
+                                navController.navigate(GildstepRoutes.SOFTWARE_UPDATES) { launchSingleTop = true }
+                            },
+                        )
+                    }
+
+                    composable(GildstepRoutes.SOFTWARE_UPDATES) {
+                        SoftwareUpdatesScreen(
+                            viewModel = settingsVm,
+                            onBack = { navController.popBackStack() },
                         )
                     }
 

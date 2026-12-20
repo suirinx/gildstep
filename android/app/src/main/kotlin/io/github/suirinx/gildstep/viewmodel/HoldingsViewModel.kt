@@ -95,6 +95,16 @@ class HoldingsViewModel(
     private val _uiState = MutableStateFlow(HoldingsUiState())
     val uiState: StateFlow<HoldingsUiState> = _uiState.asStateFlow()
 
+    internal val orderNeedsCheck get() = container.brokerOrderGuard.needsCheck
+    internal val pendingOrderCheck get() = container.brokerOrderGuard.pendingCheck
+
+    fun acknowledgeOrderCheck() {
+        if (container.lockManager.isLocked) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { container.brokerOrderGuard.acknowledge() }
+        }
+    }
+
     private val triggerFlow = MutableStateFlow(0L)
     private val detailChartLoadSeq = AtomicLong(0L)
 
@@ -386,7 +396,7 @@ class HoldingsViewModel(
                         isLoadingChart = false,
                         chartSnapshot = snapshot,
                         chartError = if (snapshot == null) {
-                            if (isZh) "暂无公网实时行情或 K 线数据，请检查网络后重试。" else "Unable to fetch live public quote or K-line. Check network and retry."
+                            if (isZh) "暂无实时行情或 K 线数据，请检查网络后重试。" else "Unable to fetch live quote or K-line. Check network and retry."
                         } else {
                             null
                         },

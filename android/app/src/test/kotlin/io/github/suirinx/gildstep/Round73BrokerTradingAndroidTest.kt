@@ -593,6 +593,16 @@ class Round73BrokerTradingAndroidTest {
         val vm = BrokerConnectViewModel(container)
         waitUntil { !vm.uiState.value.isBusy }
 
+        // Default Beta live trading gate is OFF and safety lock is ON
+        assertFalse(vm.uiState.value.brokerLiveTradingBetaEnabled)
+        vm.toggleReadOnlyLock(locked = false)
+        assertEquals("LIVE_TRADING_BETA_DISABLED", vm.uiState.value.statusCode)
+        assertTrue(vm.uiState.value.brokerReadOnlyLock)
+
+        // Opt into Beta live trading to exercise read-only lock & preview checks
+        container.preferencesRepo.update { it.copy(brokerLiveTradingBetaEnabled = true) }
+        waitUntil { vm.uiState.value.brokerLiveTradingBetaEnabled }
+
         // Default safety lock is ON
         vm.toggleReadOnlyLock(locked = true)
         waitUntil { vm.uiState.value.brokerReadOnlyLock && vm.uiState.value.statusCode == "READ_ONLY_LOCK_ON" }
@@ -1176,6 +1186,8 @@ class Round73BrokerTradingAndroidTest {
         assertNull(vm.uiState.value.pendingIbkrReply)
 
         // P1 #15: Privacy mask blocks submitLiveOrder, confirmIbkrOrderReply, and cancelLiveOrder at VM level
+        container.preferencesRepo.update { it.copy(brokerLiveTradingBetaEnabled = true) }
+        waitUntil { vm.uiState.value.brokerLiveTradingBetaEnabled }
         vm.toggleReadOnlyLock(false)
         waitUntil { !vm.uiState.value.brokerReadOnlyLock }
         vm.submitLiveOrder(privacyMasked = true)

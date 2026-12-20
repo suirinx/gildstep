@@ -29,7 +29,7 @@
   "push": "WebDAV upload",
   "pull": "WebDAV download",
   "restore": "Refresh the remote status before confirming a restore. Verified expectedRevision and expectedSha256 values are required.",
-  "realOnly": "Switch to the real ledger (gildstep.db) before restoring an encrypted cloud snapshot.",
+  "realOnly": "Switch to the local ledger before restoring an encrypted cloud snapshot.",
   "drill": "Choose an encrypted backup for an isolated recovery drill (.gsbackup)",
   "update": "update check",
   "cli": "Choose a local AI command-line executable",

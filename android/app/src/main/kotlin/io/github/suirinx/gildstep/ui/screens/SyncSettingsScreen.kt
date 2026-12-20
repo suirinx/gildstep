@@ -36,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,25 +66,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
+import io.github.suirinx.gildstep.ui.components.formatLocalTimestamp
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedDeviceStatus
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.SyncViewModel
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncSettingsScreen(
     viewModel: SyncViewModel,
+    privacyMasked: Boolean = false,
     onBack: () -> Unit,
     onOpenConflicts: () -> Unit,
     onOpenQrScanner: () -> Unit = {},
@@ -120,18 +122,10 @@ fun SyncSettingsScreen(
         }
     }
 
-    // Status-only rows can coexist with a paired device. An empty row must
-    // never hide an existing connection or make a new install look paired.
-    val peer = state.transportConfigs
-        .filter { it.transportId == "tailscale" || it.transportId == "lan" }
-        .sortedByDescending { it.updatedAt }
-        .firstNotNullOfOrNull { cfg ->
-            runCatching {
-                Json.parseToJsonElement(cfg.configJson).jsonObject["endpointUrl"]?.jsonPrimitive?.content
-            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { cfg to it }
-        }
-    val pairedPeerConfig = peer?.first
-    val pairedEndpoint = peer?.second
+    // Use ONLY the shared DirectPeerTargetValidator-approved active destination for the hero card!
+    // Never allow a revoked, disabled, or key-mismatched peer to show as syncable from the hero card.
+    val activeHeroPeer = state.destinationProgress.firstOrNull { it.canSync }
+    val hasIneligiblePeer = activeHeroPeer == null && state.destinationProgress.isNotEmpty()
 
     Scaffold(
         modifier = Modifier
@@ -194,8 +188,8 @@ fun SyncSettingsScreen(
             state.pendingSasCode?.let { sas ->
                 item {
                     SectionCard(
-                        title = if (isZh) "核对 6 位配对验证码" else "Verify 6-Digit Pairing Code",
-                        subtitle = state.pendingPeerEndpoint.orEmpty(),
+                        title = if (isZh) "核对 6 位安全确认码" else "Verify 6-Digit Safety Code",
+                        subtitle = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else state.pendingPeerEndpoint.orEmpty(),
                         borderColor = colors.accent,
                     ) {
                         Text(
@@ -293,9 +287,11 @@ fun SyncSettingsScreen(
                 val pendingLabel = when {
                     state.syncAndOAuthLockedByKeystore -> if (isZh) "已暂停" else "Paused"
                     state.isSyncing -> if (isZh) "同步中" else "Syncing"
-                    peer == null -> if (isZh) "未配对" else "Not paired"
-                    pairedPeerConfig?.lastStatus == "error" -> if (isZh) "未完成" else "Incomplete"
-                    state.pendingOutboxCount > 0 -> if (isZh) "待同步" else "Pending"
+                    hasIneligiblePeer -> if (isZh) "需重新配对" else "Re-pair required"
+                    activeHeroPeer == null -> if (isZh) "未配对" else "Not paired"
+                    activeHeroPeer.status == "error" -> if (isZh) "未完成" else "Incomplete"
+                    (activeHeroPeer.pendingUploadCount ?: state.pendingOutboxCount) > 0 -> if (isZh) "待同步" else "Pending"
+                    activeHeroPeer.status == "synced" -> if (isZh) "已同步" else "Synced"
                     else -> if (isZh) "已配对" else "Paired"
                 }
                 SectionCard(
@@ -354,12 +350,12 @@ fun SyncSettingsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (!pairedEndpoint.isNullOrBlank()) {
+                        if (activeHeroPeer != null) {
                             OutlinedButton(
                                 onClick = {
                                     viewModel.syncDirectPeerNow(
-                                        endpointUrl = pairedEndpoint,
-                                        isTailscale = pairedPeerConfig?.transportId == "tailscale",
+                                        endpointUrl = activeHeroPeer.endpointUrl,
+                                        isTailscale = activeHeroPeer.isTailscale,
                                     )
                                 },
                                 enabled = !state.syncAndOAuthLockedByKeystore && !state.isSyncing,
@@ -378,6 +374,138 @@ fun SyncSettingsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Per-Destination Sync Progress (one clean row per configured peer/target)
+            if (state.destinationProgress.isNotEmpty()) {
+                item(key = "card_sync_destinations") {
+                    SectionCard(
+                        title = if (isZh) "逐目标同步进度" else "Sync Destinations",
+                        subtitle = if (isZh) {
+                            "按已配对设备分别展示上次成功同步与待上传状态（隐私模式下隐藏设备名与地址）。"
+                        } else {
+                            "Per-target last successful sync and pending upload status (device names & hosts masked in Privacy Mode)."
+                        },
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            state.destinationProgress.forEachIndexed { idx, dest ->
+                                if (idx > 0) HorizontalDivider(color = colors.border)
+                                val isTargetSyncing = state.isSyncing && state.syncingTransportId == dest.transportId
+                                val statusLabel = when {
+                                    state.syncAndOAuthLockedByKeystore -> if (isZh) "已暂停" else "Paused"
+                                    dest.status == "revoked" -> if (isZh) "已撤销" else "Revoked"
+                                    dest.status == "inactive" -> if (isZh) "未激活" else "Inactive"
+                                    isTargetSyncing -> if (isZh) "同步中" else "Syncing"
+                                    dest.status == "error" -> if (isZh) "需重试" else "Needs retry"
+                                    (dest.pendingUploadCount ?: 0) > 0 -> if (isZh) "待上传" else "Pending"
+                                    dest.status == "synced" -> if (isZh) "已同步" else "Synced"
+                                    else -> if (isZh) "已配对" else "Paired"
+                                }
+                                val pillColor = when {
+                                    dest.status == "error" || !dest.canSync -> colors.statusDanger
+                                    (dest.pendingUploadCount ?: 0) > 0 || isTargetSyncing -> colors.statusWarn
+                                    else -> colors.statusOk
+                                }
+                                val pillBg = when {
+                                    dest.status == "error" || !dest.canSync -> colors.statusDangerSoft
+                                    (dest.pendingUploadCount ?: 0) > 0 || isTargetSyncing -> colors.statusWarnSoft
+                                    else -> colors.statusOkSoft
+                                }
+                                val channelTag = if (dest.isTailscale) "Tailscale" else if (isZh) "局域网" else "LAN"
+                                val displayTarget = formatSyncDestinationDisplayLabel(
+                                    index = idx + 1,
+                                    targetName = dest.targetName,
+                                    channelTag = channelTag,
+                                    privacyMasked = privacyMasked,
+                                    isZh = isZh,
+                                )
+                                val lastSyncText = dest.lastSuccessAt?.let {
+                                    formatLocalTimestamp(it, ZoneId.systemDefault())
+                                } ?: if (isZh) "尚未同步" else "Never synced"
+                                val pendingText = when (val pending = dest.pendingUploadCount) {
+                                    null -> if (isZh) "待上传：首次同步后确认" else "Pending: confirmed after first sync"
+                                    0 -> if (isZh) "待上传：0 条" else "Pending: 0"
+                                    else -> if (isZh) "待上传：$pending 条" else "Pending: $pending"
+                                }
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("row_sync_dest_${dest.transportId}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = displayTarget,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (isZh) "上次成功同步：$lastSyncText" else "Last synced: $lastSyncText",
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (!dest.canSync) {
+                                                    if (isZh) "设备授权已失效，请重新扫码配对。" else "Device authorization inactive — pair again."
+                                                } else {
+                                                    pendingText
+                                                },
+                                                style = GildstepType.tabularLabel,
+                                                color = if (!dest.canSync) colors.statusDanger else colors.inkSecondary,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        StatusPill(
+                                            text = statusLabel,
+                                            color = pillColor,
+                                            backgroundColor = pillBg,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.syncDirectPeerNow(
+                                                    endpointUrl = dest.endpointUrl,
+                                                    isTailscale = dest.isTailscale,
+                                                )
+                                            },
+                                            enabled = dest.canSync && !state.syncAndOAuthLockedByKeystore && !state.isSyncing,
+                                            modifier = Modifier
+                                                .heightIn(min = 42.dp)
+                                                .testTag("btn_sync_dest_${dest.transportId}"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, colors.accentBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                        ) {
+                                            Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = when {
+                                                    !dest.canSync -> if (isZh) "需重新配对" else "Re-pair required"
+                                                    dest.status == "error" -> if (isZh) "重试同步" else "Retry"
+                                                    else -> if (isZh) "立即同步" else "Sync"
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -460,7 +588,7 @@ fun SyncSettingsScreen(
                             color = colors.inkMuted,
                         )
                     } else {
-                        state.trustedDevices.forEach { dev ->
+                        state.trustedDevices.forEachIndexed { idx, dev ->
                             val platformName = when (dev.platform.lowercase()) {
                                 "windows" -> "Windows"
                                 "macos" -> "macOS"
@@ -476,7 +604,16 @@ fun SyncSettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("${dev.displayName} ($platformName)", color = colors.inkPrimary)
+                                Text(
+                                    text = formatTrustedDeviceDisplayLabel(
+                                        index = idx + 1,
+                                        displayName = dev.displayName,
+                                        platformName = platformName,
+                                        privacyMasked = privacyMasked,
+                                        isZh = isZh,
+                                    ),
+                                    color = colors.inkPrimary,
+                                )
                                 StatusPill(
                                     text = localizedDeviceStatus(dev.status, isZh),
                                     color = if (dev.status == "active") colors.statusOk else colors.inkMuted,
@@ -490,10 +627,11 @@ fun SyncSettingsScreen(
 
             // P0-18: Clear Separation of Local Quick Snapshot (.sqlite.bak) vs Portable Encrypted Backup (.gsbackup)
             item {
-                val lastBackupLabel = if (state.lastBackupAt.isNullOrBlank()) {
+                val lastBackupFormatted = state.lastBackupAt?.let { formatLocalTimestamp(it, ZoneId.systemDefault()) }
+                val lastBackupLabel = if (lastBackupFormatted.isNullOrBlank()) {
                     if (isZh) "上次备份：暂无" else "Last backup: Never"
                 } else {
-                    if (isZh) "上次备份：${state.lastBackupAt}" else "Last backup: ${state.lastBackupAt}"
+                    if (isZh) "上次备份：$lastBackupFormatted" else "Last backup: $lastBackupFormatted"
                 }
                 SectionCard(
                     title = stringResource(R.string.settings_backups),
@@ -653,6 +791,30 @@ fun SyncSettingsScreen(
     }
 }
 
+internal fun formatSyncDestinationDisplayLabel(
+    index: Int,
+    targetName: String,
+    channelTag: String,
+    privacyMasked: Boolean,
+    isZh: Boolean,
+): String = if (privacyMasked) {
+    if (isZh) "已配对设备 #$index · $channelTag" else "Paired Device #$index · $channelTag"
+} else {
+    "$targetName · $channelTag"
+}
+
+internal fun formatTrustedDeviceDisplayLabel(
+    index: Int,
+    displayName: String,
+    platformName: String,
+    privacyMasked: Boolean,
+    isZh: Boolean,
+): String = if (privacyMasked) {
+    if (isZh) "设备 #$index ($platformName)" else "Device #$index ($platformName)"
+} else {
+    "$displayName ($platformName)"
+}
+
 internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "BACKUP_SAVED" -> if (isZh) "已完成本机快照备份。" else "Local snapshot backup saved."
     raw.startsWith("SQLITE_SNAPSHOT_SAVED:") -> if (isZh) "已保存本机快照。" else "Local snapshot saved."
@@ -660,12 +822,12 @@ internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "GSBACKUP_RESTORED" -> if (isZh) "已从加密备份安全恢复账本。" else "Ledger restored cleanly from encrypted backup."
     raw == "PASSPHRASE_TOO_SHORT" -> if (isZh) "恢复口令至少需要 8 个字符。" else "Passphrase must be at least 8 characters."
     raw == "PAIRING_COMPLETE" -> if (isZh) "设备配对完成，后续同步无需再次扫码。" else "Device paired permanently. Future syncs need no QR code."
-    raw == "SAS_READY" -> if (isZh) "请核对上方 6 位验证码是否与电脑端一致。" else "Compare the 6-digit code above with your computer."
+    raw == "SAS_READY" -> if (isZh) "请核对上方 6 位安全确认码是否与电脑端一致。" else "Compare the 6-digit safety code above with your computer."
     raw == "CONFLICT_RESOLVED" -> if (isZh) "冲突已处理并重新计算账本。" else "Conflict resolved and ledger updated."
     raw == "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，同步已锁定保护。" else "Hardware keystore unavailable; sync remains locked."
     raw == "GDRIVE_BYO_SAVED" -> if (isZh) "已保存自有云盘配置。" else "Custom Drive client ID saved."
     raw == "PAIRING_FAILED" -> if (isZh) "配对连接失败，请检查网络与二维码后重试。" else "Pairing failed. Check network reachability and retry."
-    raw == "SAS_CONFIRM_FAILED" -> if (isZh) "验证码确认未完成，请重新扫码配对。" else "Verification code confirmation failed. Please scan again."
+    raw == "SAS_CONFIRM_FAILED" -> if (isZh) "安全确认码核对未完成，请重新扫码配对。" else "Safety code confirmation failed. Please scan again."
     raw == "INTEGRITY_ERROR" -> if (isZh) "有些记录未能确认，请检查两端的同步状态后重试。" else "Some changes could not be confirmed. Check both devices and try again."
     raw == "SYNC_PENDING" -> if (isZh) "还有记录未收齐，请让两台设备保持联网后再次同步。" else "Some changes are still missing. Keep both devices online and sync again."
     raw == "SYNC_CONFLICTS" -> if (isZh) "部分记录需要你确认，请查看上方的冲突提醒。" else "Some changes need your review. Open the conflicts above."

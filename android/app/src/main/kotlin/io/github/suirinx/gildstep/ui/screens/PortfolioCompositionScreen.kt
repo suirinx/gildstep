@@ -440,8 +440,8 @@ private fun CompositionDonutCanvas(
 private fun CompositionKpiTile(
     label: String,
     valueContent: @Composable () -> Unit,
-    subLabel: String? = null,
     modifier: Modifier = Modifier,
+    subLabel: String? = null,
 ) {
     val colors = GildstepThemeTokens.colors
     Surface(

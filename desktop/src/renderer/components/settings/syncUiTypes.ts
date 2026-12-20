@@ -93,12 +93,32 @@ export interface DualVaultSummary {
   baseCurrency: string
 }
 
+export type SyncDestinationTransportId =
+  | 'tailscale'
+  | 'lan'
+  | 'google_drive'
+  | 'webdav'
+  | 'folder_saf'
+
+export interface SyncDestinationProgress {
+  id: string
+  transportId: SyncDestinationTransportId
+  deliveryScope?: string | null
+  label: string
+  lastSyncedAt: string | null
+  pendingUploadCount: number | null
+  status: 'synced' | 'not_synced' | 'pending' | 'listening' | 'reauth_required' | 'error' | 'idle'
+  canRetry?: boolean
+  lastError?: string | null
+}
+
 export interface GildstepSyncStatusSnapshot {
   ledgerId: string | null
   activeKeyEpoch: number
   openConflicts: number
   pendingOutboxCount: number
   trustedDevices: TrustedDeviceRecord[]
+  destinations?: SyncDestinationProgress[]
   directServer: {
     running: boolean
     policy: 'TailscalePolicy' | 'LocalLanPolicy' | null
@@ -126,6 +146,7 @@ export interface GildstepSyncBridge {
   getStatus: () => Promise<GildstepSyncIpcResult<GildstepSyncStatusSnapshot>>
   syncNow: (input?: {
     transportId?: 'google_drive' | 'tailscale' | 'lan' | 'webdav' | 'folder_saf'
+    expectedDeliveryScope?: string
   }) => Promise<GildstepSyncIpcResult<Array<{ transportId: string; uploadedOps: number; appliedOps: number; quarantinedConflicts: number }>>>
   listConflicts: () => Promise<GildstepSyncIpcResult<SyncConflictRecord[]>>
   resolveConflict: (

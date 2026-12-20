@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.suirinx.gildstep.BuildConfig
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
@@ -111,6 +114,7 @@ fun SettingsScreen(
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
     onOpenBrokerConnect: () -> Unit = {},
     onOpenUserManual: () -> Unit = {},
+    onOpenSoftwareUpdates: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
@@ -120,11 +124,12 @@ fun SettingsScreen(
 
     var newPin by rememberSaveable { mutableStateOf("") }
     var showCreateAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var showEnableBetaLiveConfirm by rememberSaveable { mutableStateOf(false) }
     var showUnlockBrokerConfirm by rememberSaveable { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountRecord?>(null) }
     var deletingAccount by remember { mutableStateOf<AccountRecord?>(null) }
     var deletingAccountCounts by remember { mutableStateOf<AccountLinkedCounts?>(null) }
-    var deletingAccountStep by rememberSaveable { mutableStateOf(1) }
+    var deletingAccountStep by rememberSaveable { mutableIntStateOf(1) }
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(deletingAccount?.id) {
@@ -232,7 +237,31 @@ fun SettingsScreen(
                 }
             }
 
-            item(key = "software-update") { SoftwareUpdateCard(isZh) }
+            item(key = "software-update") {
+                SectionCard(
+                    title = if (isZh) "软件更新" else "Software Updates",
+                    subtitle = if (isZh) {
+                        "当前版本 v${BuildConfig.VERSION_NAME}"
+                    } else {
+                        "Current version v${BuildConfig.VERSION_NAME}"
+                    },
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenSoftwareUpdates,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_settings_software_updates"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isZh) "检查与管理软件更新" else "Check & Manage Software Updates")
+                    }
+                }
+            }
 
             // 2. Live Quotes, Online Search, Real-Time News Translation & Broker Quote Switch (A06/A15/C01/T24/T25)
             item {
@@ -324,17 +353,63 @@ fun SettingsScreen(
                         labelProvider = { localizedUsMarketDataSource(it, isZh) },
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    SettingToggleRow(
-                        title = if (isZh) "券商只读模式（默认开启）" else "Read-only broker access (default)",
-                        checked = prefs.brokerReadOnlyLock,
-                        onCheckedChange = { wantLocked ->
-                            if (wantLocked) {
-                                viewModel.setBrokerReadOnlyLock(true)
-                            } else {
-                                showUnlockBrokerConfirm = true
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = if (isZh) "券商实盘下单（Beta）" else "Broker Live Trading (Beta)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkPrimary,
+                            )
+                            StatusPill(
+                                text = "Beta",
+                                color = colors.statusWarn,
+                                backgroundColor = colors.statusWarnSoft,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = prefs.brokerLiveTradingBetaEnabled,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable) {
+                                    showEnableBetaLiveConfirm = true
+                                } else {
+                                    viewModel.setBrokerLiveTradingBetaEnabled(false)
+                                }
+                            },
+                            modifier = Modifier.testTag("switch_settings_broker_live_beta"),
+                        )
+                    }
+                    Text(
+                        text = if (isZh) {
+                            "默认关闭。开启后可在券商页面解锁并发送实盘委托或撤单（仅建议用于测试）；关闭时仍可正常查账、导入对账单、看期权链与行情。"
+                        } else {
+                            "Off by default. Opt in to test live order placement and cancellation; read-only sync, statement imports, option chains, and quotes remain available when off."
                         },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
                     )
+                    if (prefs.brokerLiveTradingBetaEnabled) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SettingToggleRow(
+                            title = if (isZh) "券商只读模式（默认开启）" else "Read-only broker access (default)",
+                            checked = prefs.brokerReadOnlyLock,
+                            onCheckedChange = { wantLocked ->
+                                if (wantLocked) {
+                                    viewModel.setBrokerReadOnlyLock(true)
+                                } else {
+                                    showUnlockBrokerConfirm = true
+                                }
+                            },
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onOpenBrokerConnect,
@@ -667,7 +742,7 @@ fun SettingsScreen(
 
             item {
                 Text(
-                    text = stringResource(R.string.footer_version_clean),
+                    text = stringResource(R.string.footer_version_clean, BuildConfig.VERSION_NAME),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
                     textAlign = TextAlign.Center,
@@ -677,6 +752,50 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    // Explicit Beta opt-in confirmation dialog before enabling Broker Live Trading (Beta)
+    if (showEnableBetaLiveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEnableBetaLiveConfirm = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = if (isZh) "开启券商实盘下单（Beta）？" else "Enable Broker Live Trading (Beta)?",
+                    color = colors.inkPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isZh) {
+                        "此功能目前为 Beta 测试版本，仍在持续验证中，可能存在边界场景问题，仅建议用于测试目的。\n\n" +
+                            "如提交委托或撤单后响应超时、结果不明，请务必先登录券商官方客户端核对实际委托与成交，切勿盲目重试。"
+                    } else {
+                        "This is a Beta experimental feature currently under testing and may have edge-case bugs. It is recommended for testing purposes only.\n\n" +
+                            "If an order or cancellation times out or returns an unclear status, always verify orders and fills directly at your broker before retrying."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.setBrokerLiveTradingBetaEnabled(true)
+                        showEnableBetaLiveConfirm = false
+                    },
+                    modifier = Modifier.testTag("btn_confirm_enable_broker_live_beta"),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusWarn, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "了解风险并开启 Beta" else "Understand & Enable Beta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEnableBetaLiveConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 
     // Risk confirmation dialog before disabling Read-only broker access (default)

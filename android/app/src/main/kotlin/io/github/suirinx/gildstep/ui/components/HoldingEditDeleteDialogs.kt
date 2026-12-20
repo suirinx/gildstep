@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -191,7 +192,7 @@ fun DeleteHoldingPositionDialog(
 ) {
     val colors = GildstepThemeTokens.colors
     var purgeAll by rememberSaveable(holding.assetId) { mutableStateOf(false) }
-    var step by rememberSaveable(holding.assetId) { mutableStateOf(1) }
+    var step by rememberSaveable(holding.assetId) { mutableIntStateOf(1) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -348,7 +349,7 @@ fun ClearAllLedgerHistoryDialog(
     onConfirmClear: (keepAccounts: Boolean) -> Unit,
 ) {
     val colors = GildstepThemeTokens.colors
-    var step by rememberSaveable { mutableStateOf(1) }
+    var step by rememberSaveable { mutableIntStateOf(1) }
     var keepAccounts by rememberSaveable { mutableStateOf(true) }
     var confirmInput by rememberSaveable { mutableStateOf("") }
     val phraseValid = confirmInput.trim().equals("清空", ignoreCase = true) ||

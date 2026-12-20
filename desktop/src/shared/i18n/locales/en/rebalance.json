@@ -126,7 +126,7 @@
   "tabs": {
     "simulator": "Rebalancing Simulator",
     "attribution": "Annual Attribution & Tax",
-    "xray": "X-Ray & Correlation"
+    "xray": "Portfolio Checkup & Correlation"
   },
   "attribution": {
     "title": "Annual Return Attribution & Tax Summary",
@@ -323,7 +323,7 @@
       }
     },
     "emptyHint": "Run a check once holdings and balances are loaded to inspect concentration, FX, quote freshness, and fee drag.",
-    "emptyTitle": "Calculating Portfolio X-Ray…",
+    "emptyTitle": "Calculating Portfolio Checkup…",
     "failCounter": "{{count}} Issues",
     "fixAction": "Inspect & Fix",
     "gradeAction": "Action Recommended",
@@ -336,7 +336,7 @@
     "statusPass": "Pass",
     "statusWarn": "Warn",
     "subtitle": "8 deterministic portfolio hygiene checks. Click any warning or issue to jump directly to the fix.",
-    "title": "Portfolio X-Ray Health Check",
+    "title": "Portfolio Checkup Health Check",
     "viewAction": "Inspect",
     "warnCounter": "{{count}} Watch"
   }

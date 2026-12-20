@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -562,7 +563,7 @@ fun ImportAndOcrScreen(
                                     contentColor = colors.onAccent,
                                 ),
                             ) {
-                                Text(stringResource(R.string.import_commit_batch, preview.importableCount))
+                                Text(pluralStringResource(R.plurals.import_commit_batch, preview.importableCount, preview.importableCount))
                             }
                         }
                     }

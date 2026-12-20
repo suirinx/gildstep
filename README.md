@@ -6,7 +6,13 @@
 
 See your investments, cash and upcoming bills in one place.
 
-**[Download for Windows or Android](https://github.com/suirinx/gildstep/releases/latest) · [What’s new](./CHANGELOG.md) · [简体中文](./README.zh-CN.md)**
+[![Release](https://img.shields.io/github/v/release/suirinx/gildstep?style=flat-square&color=d6b872&label=Release)](https://github.com/suirinx/gildstep/releases/latest)
+[![Windows CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/ci.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/suirinx/gildstep/actions/workflows/ci.yml)
+[![Android CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/android-ci.yml?branch=main&style=flat-square&label=Android%20CI)](https://github.com/suirinx/gildstep/actions/workflows/android-ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-75b89a?style=flat-square)](./LICENSE)
+[![Privacy: Local-First](https://img.shields.io/badge/Privacy-Local--First-14191b?style=flat-square)](./PRIVACY.md)
+
+**[Downloads](#downloads-and-updates) · [What’s new](./CHANGELOG.md) · [简体中文](./README.zh-CN.md)**
 
 <img src="./docs/screenshots/desktop-overview-en.png" alt="Gildstep overview" width="100%" />
 
@@ -20,11 +26,11 @@ A transfer from savings and a dividend can both make your balance go up. Gildste
 
 1. Choose a base currency and add an account. Enter opening positions if you don’t have your full trading history.
 2. Import a statement and review the entries before saving. You can also add a trade on your phone as it happens.
-3. Open the overview to see your allocation and returns. Data Health flags missing prices and stale exchange rates so you can check them.
+3. Open the overview to see your allocation and returns. Each quote shows its source and freshness, and missing prices are highlighted with a one-click jump to review or fill them in.
 
-Windows and Android each work on their own. No sign-up is required, and you can keep records offline. Your ledger stays on your device by default. Turn on end-to-end encrypted sync to use both devices. Before switching devices, export an encrypted backup and keep the passphrase somewhere safe.
+Windows and Android each work on their own. No sign-up is required, and you can keep records offline. Your ledger stays on your device by default. Turn on end-to-end encrypted sync to use both devices, see sync progress per device or folder, and resume if a sync is interrupted. Before switching devices, export an encrypted backup and keep the passphrase somewhere safe.
 
-### A look inside
+### Desktop showcase
 
 <table>
   <tr>
@@ -41,8 +47,7 @@ Windows and Android each work on their own. No sign-up is required, and you can 
   </tr>
 </table>
 
-<details>
-<summary>See the Android app</summary>
+### Android companion
 
 <table>
   <tr>
@@ -57,22 +62,26 @@ Windows and Android each work on their own. No sign-up is required, and you can 
   </tr>
 </table>
 
-</details>
-
 ## Downloads and updates
 
-Choose the Windows installer, portable edition or Android APK on the [releases page](https://github.com/suirinx/gildstep/releases/latest). In the 1.1 test edition, open **Settings → Software updates** to review the latest stable release. Downloads are verified before installation. Lab and stable editions use separate ledgers and update packages.
+| Package | Platform | Notes |
+| :--- | :--- | :--- |
+| **Windows Installer** | Windows 10 / 11 (x64) | Standard setup wizard on the [releases page](https://github.com/suirinx/gildstep/releases/latest) |
+| **Windows Portable** | Windows 10 / 11 (x64) | Single executable without installation; updates open the verified download folder |
+| **Android APK** | Android 8.0+ | Standalone offline app with optional encrypted sync |
+
+In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and choose when to download, verify and install updates. Lab (1.1 test) and stable editions stay completely separate with their own ledgers and update packages.
 
 ## Connecting a broker
 
-Schwab and Interactive Brokers connections are optional and start in read-only mode. Quotes may be delayed. A submitted order may still be unfilled. If a response is unclear, check orders and fills at your broker before trying again.
+Schwab and Interactive Brokers connections are optional and start in read-only mode. Live order placement is turned off by default behind an opt-in Beta switch for testing purposes only. Quotes may be delayed, and a submitted order may still be unfilled. If a broker response is unclear or times out, Gildstep pauses further orders and highlights a Pending Order Check reminder so you can verify orders and fills directly with your broker before retrying.
 
 ## Open source and privacy
 
 Gildstep uses the [MIT license](./LICENSE). Read the [privacy guide](./PRIVACY.md), [security policy](./SECURITY.md) and [third-party notices](./desktop/THIRD-PARTY-LICENSES.txt), or [contribute](./CONTRIBUTING.md).
 
 <details>
-<summary>Build the separate Lab edition</summary>
+<summary>Build the separate Lab edition from source</summary>
 
 ```powershell
 npm --prefix desktop ci

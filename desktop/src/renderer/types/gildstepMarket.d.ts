@@ -278,6 +278,8 @@ export interface GildstepMarketBridge {
   setBrokerReadOnlyLock: (input: {
     readOnlyLock: boolean
     confirmPhrase?: string | null
+    liveTradingBetaEnabled?: boolean
+    acknowledgePendingCheckId?: string | null
   }) => Promise<IpcResult<BrokerLiveConfigSnapshot>>
   getBrokerPriceHistory: (input: {
     provider: 'ibkr' | 'schwab'

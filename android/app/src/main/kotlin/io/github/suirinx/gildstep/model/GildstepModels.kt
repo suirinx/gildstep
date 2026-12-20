@@ -151,6 +151,8 @@ data class UserPreferences(
     val marketDataSourcePreference: MarketDataSourcePreference = MarketDataSourcePreference.AUTO,
     val preferredHeatmapAreaMode: String = "change_abs",
     val brokerReadOnlyLock: Boolean = true,
+    val brokerLiveTradingBetaEnabled: Boolean = false,
+    val lastUpdateCheckAt: String? = null,
     // Round 5 Batch 2 & 3: UI Customization & Fund Tools Persistence
     val defaultLandingTab: String = "valuation", // "valuation" | "market" | "book" | "more"
     val hideTrendCharts: Boolean = false,

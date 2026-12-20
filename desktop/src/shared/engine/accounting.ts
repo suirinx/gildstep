@@ -1173,6 +1173,8 @@ export function computeAssetPositions(
       costBasisBaseMinor: toSafeNumber(state.costBasisBaseMinor, 'costBasisBaseMinor'),
       marketPriceScaled,
       priceSource,
+      priceType: isManualOverride ? 'manual' : (quote?.priceType ?? null),
+      isStale: isManualOverride ? false : Boolean(quote?.isStale),
       priceUnit: quote?.priceUnit ?? asset.priceUnit,
       quoteAt: quote?.quoteAt ?? null,
       navDate: quote?.navDate ?? null,

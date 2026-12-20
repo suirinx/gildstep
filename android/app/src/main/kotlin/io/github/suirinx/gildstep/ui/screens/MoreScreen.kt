@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Warning
@@ -73,6 +74,7 @@ fun MoreScreen(
     onToggleHideTrendCharts: (Boolean) -> Unit,
     onTogglePersistentNotification: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit,
+    onOpenSoftwareUpdates: () -> Unit = {},
     onOpenUiCustomization: () -> Unit,
     onOpenFindFund: () -> Unit,
     onOpenOcrImport: () -> Unit,
@@ -143,10 +145,18 @@ fun MoreScreen(
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
                     icon = Icons.Rounded.Palette,
-                    title = if (isZh) "设置与软件更新" else "Settings and updates",
+                    title = if (isZh) "系统设置" else "Settings",
                     subtitle = if (isZh) "主题、涨跌色、隐私锁与桌面小组件" else "Themes, colors, app lock and widgets",
                     onClick = onOpenSettings,
                     testTag = "more_item_settings",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = if (isZh) "软件更新" else "Software Updates",
+                    subtitle = if (isZh) "检查新版本、校验安装包与查看发布说明" else "Check releases, verify packages & view notes",
+                    onClick = onOpenSoftwareUpdates,
+                    testTag = "more_item_software_updates",
                 )
             }
         }
@@ -180,8 +190,8 @@ fun MoreScreen(
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
                     icon = Icons.Rounded.AccountBalance,
-                    title = if (isZh) "券商直连与实盘交易" else "Brokers & Live Trading",
-                    subtitle = if (isZh) "嘉信与盈透默认只读，可按需开启交易" else "Schwab and IBKR start in read-only mode",
+                    title = if (isZh) "券商连接（嘉信 / 盈透）" else "Broker Connections (Schwab / IBKR)",
+                    subtitle = if (isZh) "默认只读同步与对账导入；实盘下单（Beta）默认关闭" else "Read-only sync & statements by default; Live Trading (Beta) off",
                     onClick = onOpenBrokerConnect,
                     testTag = "more_item_brokers",
                 )

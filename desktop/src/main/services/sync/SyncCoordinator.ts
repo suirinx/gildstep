@@ -124,7 +124,13 @@ export class SyncCoordinator implements ISyncCoordinator {
    * Serializes sync runs via a single shared async mutex so concurrent triggers
    * across transports or timers never race on cursors/outbox/checkpoints.
    */
-  public async syncNow(transportId?: SyncTransportId): Promise<SyncRunSummary[]> {
+  public async syncNow(
+    transportId?: SyncTransportId,
+    expectedScope?: {
+      expectedLedgerId?: string
+      expectedDeliveryScope?: string
+    }
+  ): Promise<SyncRunSummary[]> {
     const run = async (): Promise<SyncRunSummary[]> => {
       if (this.isLocked()) {
         throw new SyncTransportError('LOCKED', 'Cannot sync while vault is locked', {
@@ -139,13 +145,44 @@ export class SyncCoordinator implements ISyncCoordinator {
         )
       }
 
+      if (
+        expectedScope?.expectedLedgerId &&
+        this.deviceRegistry.getLedgerId() !== expectedScope.expectedLedgerId
+      ) {
+        throw new SyncTransportError(
+          'POLICY_VIOLATION',
+          'Active ledger changed while sync was queued.',
+          { retryable: false }
+        )
+      }
+
       const targets = transportId
         ? [this.transports.get(transportId)].filter((t): t is SyncTransport => Boolean(t))
         : [...this.transports.values()]
 
       if (transportId && !targets.length) {
+        if (expectedScope?.expectedDeliveryScope !== undefined) {
+          throw new SyncTransportError(
+            'POLICY_VIOLATION',
+            'Sync destination configuration changed while sync was queued.',
+            { retryable: false }
+          )
+        }
         throw new SyncTransportError('NOT_FOUND', 'Sync destination is unavailable')
       }
+
+      if (transportId && expectedScope?.expectedDeliveryScope !== undefined) {
+        const activeTarget = targets[0]
+        const activeScope = activeTarget?.deliveryScope ?? activeTarget?.id ?? null
+        if (activeScope !== expectedScope.expectedDeliveryScope) {
+          throw new SyncTransportError(
+            'POLICY_VIOLATION',
+            'Sync destination configuration changed while sync was queued.',
+            { retryable: false }
+          )
+        }
+      }
+
       const summaries: SyncRunSummary[] = []
       for (const transport of targets) {
         const summary = await this.syncSingleTransport(transport)
@@ -167,25 +204,131 @@ export class SyncCoordinator implements ISyncCoordinator {
     }
   }
 
+  private computeDeliveryScopeKey(ledgerId: string, transport: SyncTransport): string {
+    return (
+      'sync.delivery.' +
+      crypto
+        .createHash('sha256')
+        .update(JSON.stringify([ledgerId, transport.id, transport.deliveryScope ?? transport.id]))
+        .digest('hex')
+    )
+  }
+
+  private computeDestinationMetaKey(scopeKey: string): string {
+    return 'sync.dest.meta.' + scopeKey.slice('sync.delivery.'.length)
+  }
+
+  private readDestinationMeta(scopeKey: string): {
+    lastSuccessfulSyncAt: string | null
+    lastError: string | null
+  } {
+    const row = this.engine.get<{ value_json: string }>(
+      'SELECT value_json FROM local_preferences WHERE key = ?',
+      this.computeDestinationMetaKey(scopeKey)
+    )
+    if (!row?.value_json) {
+      return { lastSuccessfulSyncAt: null, lastError: null }
+    }
+    try {
+      const parsed = JSON.parse(row.value_json) as {
+        lastSuccessfulSyncAt?: unknown
+        lastError?: unknown
+      }
+      return {
+        lastSuccessfulSyncAt:
+          typeof parsed.lastSuccessfulSyncAt === 'string' && parsed.lastSuccessfulSyncAt.trim()
+            ? parsed.lastSuccessfulSyncAt
+            : null,
+        lastError:
+          typeof parsed.lastError === 'string' && parsed.lastError.trim() ? parsed.lastError : null
+      }
+    } catch {
+      return { lastSuccessfulSyncAt: null, lastError: null }
+    }
+  }
+
+  private writeDestinationMeta(
+    scopeKey: string,
+    patch: { lastSuccessfulSyncAt?: string | null; lastError?: string | null }
+  ): void {
+    if (this.engine.isFrozenReadOnly()) return
+    const prev = this.readDestinationMeta(scopeKey)
+    const next = {
+      lastSuccessfulSyncAt:
+        patch.lastSuccessfulSyncAt !== undefined
+          ? patch.lastSuccessfulSyncAt
+          : prev.lastSuccessfulSyncAt,
+      lastError: patch.lastError !== undefined ? patch.lastError : prev.lastError
+    }
+    this.engine.run(
+      `INSERT INTO local_preferences (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      this.computeDestinationMetaKey(scopeKey),
+      JSON.stringify(next),
+      this.nowProvider().toISOString()
+    )
+  }
+
+  private sanitizeSyncErrorMessage(err: unknown): string {
+    const msg = err instanceof Error ? err.message : String(err ?? 'Sync failed')
+    return msg.replace(/[\r\n]+/g, ' ').slice(0, 180)
+  }
+
   private async syncSingleTransport(transport: SyncTransport): Promise<SyncRunSummary> {
     const identity = this.getLocalIdentity()
 
     if (isDirectTransport(transport)) {
-      return transport.runDirectBidirectionalSync({
-        operationStore: this.operationStore,
-        mergeEngine: this.mergeEngine,
-        checkpointService: this.checkpointService,
-        deviceRegistry: this.deviceRegistry,
-        keyManager: this.keyManager,
-        localIdentity: identity
-      })
+      const directScope = this.computeDeliveryScopeKey(identity.ledgerId, transport)
+      // Capture operations present prior to direct sync so confirmed completion marks exact delivered scope
+      const preSyncOps = this.operationStore.listUndelivered(directScope, identity.ledgerId)
+      try {
+        const summary = await transport.runDirectBidirectionalSync({
+          operationStore: this.operationStore,
+          mergeEngine: this.mergeEngine,
+          checkpointService: this.checkpointService,
+          deviceRegistry: this.deviceRegistry,
+          keyManager: this.keyManager,
+          localIdentity: identity
+        })
+        if (!this.engine.isFrozenReadOnly()) {
+          // Always write the direct delivery scope marker (even when 0 ops needed push) so pendingUploadCount = 0 is reliable
+          this.operationStore.recordDelivery(directScope, preSyncOps)
+          const existingRow = this.engine.get<{ key: string }>(
+            'SELECT key FROM local_preferences WHERE key = ?',
+            directScope
+          )
+          if (!existingRow) {
+            this.engine.run(
+              `INSERT INTO local_preferences (key, value_json, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+              directScope,
+              JSON.stringify(this.operationStore.getVersionVector()),
+              summary.completedAtUtc
+            )
+          }
+          this.writeDestinationMeta(directScope, {
+            lastSuccessfulSyncAt: summary.completedAtUtc,
+            lastError: null
+          })
+        }
+        return summary
+      } catch (err) {
+        try {
+          this.writeDestinationMeta(directScope, {
+            lastError: this.sanitizeSyncErrorMessage(err)
+          })
+        } catch {
+          // Non-fatal metadata write
+        }
+        throw err
+      }
     }
 
     // Object-Store Transport Pipeline (Google Drive / WebDAV / Folder-SAF)
-    await transport.connect()
     try {
-      const scope = 'sync.delivery.' + crypto.createHash('sha256')
-        .update(JSON.stringify([identity.ledgerId, transport.id, transport.deliveryScope])).digest('hex')
+      await transport.connect()
+      try {
+        const scope = this.computeDeliveryScopeKey(identity.ledgerId, transport)
       const seenSet = this.seenRemoteObjectsByTransport.get(scope) ?? new Set<string>()
       this.seenRemoteObjectsByTransport.set(scope, seenSet)
 
@@ -402,6 +545,12 @@ export class SyncCoordinator implements ISyncCoordinator {
         }
       }
 
+      const completedAtUtc = this.nowProvider().toISOString()
+      this.writeDestinationMeta(scope, {
+        lastSuccessfulSyncAt: completedAtUtc,
+        lastError: null
+      })
+
       return {
         transportId: transport.id,
         uploadedOps,
@@ -410,10 +559,22 @@ export class SyncCoordinator implements ISyncCoordinator {
         pendingOps,
         quarantinedConflicts,
         activeKeyEpoch: this.keyManager.activeKeyEpoch,
-        completedAtUtc: this.nowProvider().toISOString()
+        completedAtUtc
       }
-    } finally {
-      await transport.disconnect()
+      } finally {
+        await transport.disconnect()
+      }
+    } catch (err) {
+      try {
+        // Recompute from current transport.deliveryScope so error lands on the exact scope getStatus() reads!
+        const errorScope = this.computeDeliveryScopeKey(identity.ledgerId, transport)
+        this.writeDestinationMeta(errorScope, {
+          lastError: this.sanitizeSyncErrorMessage(err)
+        })
+      } catch {
+        // Non-fatal metadata write
+      }
+      throw err
     }
   }
 
@@ -464,6 +625,62 @@ export class SyncCoordinator implements ISyncCoordinator {
     return batches
   }
 
+  public getDestinationStatuses(): Array<{
+    transportId: SyncTransportId
+    deliveryScope: string
+    pendingUploadCount: number | null
+    lastSyncedAt: string | null
+    lastError: string | null
+    status: 'synced' | 'not_synced' | 'pending' | 'error'
+  }> {
+    const ledgerId = this.deviceRegistry.getLedgerId()
+    const out: Array<{
+      transportId: SyncTransportId
+      deliveryScope: string
+      pendingUploadCount: number | null
+      lastSyncedAt: string | null
+      lastError: string | null
+      status: 'synced' | 'not_synced' | 'pending' | 'error'
+    }> = []
+
+    for (const transport of this.transports.values()) {
+      const scope = this.computeDeliveryScopeKey(ledgerId, transport)
+      const meta = this.readDestinationMeta(scope)
+      let pendingUploadCount: number | null
+      if (isDirectTransport(transport)) {
+        const hasDirectAckRecord = Boolean(
+          this.engine.get<{ key: string }>(
+            'SELECT key FROM local_preferences WHERE key = ?',
+            scope
+          )
+        )
+        pendingUploadCount = hasDirectAckRecord
+          ? this.operationStore.listUndelivered(scope, ledgerId).length
+          : null
+      } else {
+        pendingUploadCount = this.operationStore.listUndelivered(scope, ledgerId).length
+      }
+
+      const status: 'synced' | 'not_synced' | 'pending' | 'error' = meta.lastError
+        ? 'error'
+        : !meta.lastSuccessfulSyncAt
+          ? 'not_synced'
+          : pendingUploadCount !== null && pendingUploadCount > 0
+            ? 'pending'
+            : 'synced'
+
+      out.push({
+        transportId: transport.id,
+        deliveryScope: transport.deliveryScope ?? transport.id,
+        pendingUploadCount,
+        lastSyncedAt: meta.lastSuccessfulSyncAt,
+        lastError: meta.lastError,
+        status
+      })
+    }
+    return out
+  }
+
   public getStatus(): {
     ledgerId: string
     activeKeyEpoch: number
@@ -471,6 +688,14 @@ export class SyncCoordinator implements ISyncCoordinator {
     pendingOutboxCount: number
     cursors: SyncCursorRecord[]
     trustedDevices: TrustedDeviceRecord[]
+    destinations: Array<{
+      transportId: SyncTransportId
+      deliveryScope: string
+      pendingUploadCount: number | null
+      lastSyncedAt: string | null
+      lastError: string | null
+      status: 'synced' | 'not_synced' | 'pending' | 'error'
+    }>
   } {
     const openConflicts = this.conflictResolver
       .listConflicts()
@@ -481,7 +706,8 @@ export class SyncCoordinator implements ISyncCoordinator {
       openConflicts,
       pendingOutboxCount: this.operationStore.countPendingOutbox(),
       cursors: this.operationStore.getCursors(),
-      trustedDevices: this.deviceRegistry.listTrustedDevices()
+      trustedDevices: this.deviceRegistry.listTrustedDevices(),
+      destinations: this.getDestinationStatuses()
     }
   }
 

@@ -1979,6 +1979,16 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         Math.round(parsed.quoteRefreshIntervalSec / 60)
       )
     }
+    if (parsed.brokerReadOnlyLock !== undefined) {
+      if (parsed.brokerReadOnlyLock === false) {
+        throw new GuardIpcError(
+          'VALIDATION_ERROR',
+          'Broker live order lock can only be unlocked through the dedicated broker lock flow.'
+        )
+      }
+      brokerLiveHubService.setReadOnlyLock({ readOnlyLock: true })
+      effectivePatch.brokerReadOnlyLock = true
+    }
     const repos = requireRepos()
     const updated = repos.portfolio.updateSettings(effectivePatch)
     if (parsed.valuationTimezone !== undefined) {
@@ -2017,9 +2027,6 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     }
     if (effectivePatch.quoteRefreshIntervalMinutes !== undefined) {
       scheduler?.updateQuoteInterval(updated.quoteRefreshIntervalMinutes)
-    }
-    if (parsed.brokerReadOnlyLock !== undefined) {
-      brokerLiveHubService.setReadOnlyLock({ readOnlyLock: parsed.brokerReadOnlyLock })
     }
     return {
       ...updated,
@@ -2702,15 +2709,23 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     { allowWhenDbUnhealthy: true },
     (payload) => {
       const parsed = updateBrokerReadOnlyLockSchema.parse(payload)
+      if (typeof parsed.acknowledgePendingCheckId === 'string' && parsed.acknowledgePendingCheckId.trim()) {
+        if (guard.isPrivacyBlurred()) {
+          throw new GuardIpcError(
+            'VALIDATION_ERROR',
+            'Disable Privacy Mode before acknowledging pending broker order checks.'
+          )
+        }
+      }
       const updated = brokerLiveHubService.setReadOnlyLock(parsed)
       if (repositories) {
         try {
-          repositories.portfolio.updateSettings({ brokerReadOnlyLock: parsed.readOnlyLock })
+          repositories.portfolio.updateSettings({ brokerReadOnlyLock: updated.readOnlyLock })
         } catch {
           // Non-fatal if DB read-only
         }
       }
-      onSafeLog?.('broker_live_read_only_lock', parsed.readOnlyLock ? 'locked' : 'unlocked')
+      onSafeLog?.('broker_live_read_only_lock', updated.readOnlyLock ? 'locked' : 'unlocked')
       return updated
     }
   )

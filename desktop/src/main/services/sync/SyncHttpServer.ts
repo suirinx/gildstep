@@ -1028,9 +1028,19 @@ export class SyncHttpServer {
       this.deps.operationStore.recordCheckpointAck(acknowledgedCheckpointId, session.deviceId)
     }
 
+    const serverAcknowledgedAtUtc = this.nowProvider().toISOString()
+    const ledgerId = this.deps.deviceRegistry.getLedgerId()
+    const peerScope =
+      'sync.delivery.' +
+      crypto
+        .createHash('sha256')
+        .update(JSON.stringify([ledgerId, this.deps.transportId, `peer:${session.deviceId}`]))
+        .digest('hex')
+    this.deps.operationStore.recordDeliveryVector(peerScope, appliedVector, serverAcknowledgedAtUtc)
+
     return {
       ok: true,
-      serverAcknowledgedAtUtc: this.nowProvider().toISOString()
+      serverAcknowledgedAtUtc
     }
   }
 

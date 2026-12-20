@@ -90,6 +90,11 @@ data class ComputedHolding(
     val missingPrice: Boolean,
     val missingFx: Boolean,
     val quarantined: Boolean = false,
+    val quoteSource: String? = null,
+    val quotePriceType: String? = null,
+    val quoteObservedAtUtc: String? = null,
+    val quoteFetchedAtUtc: String? = null,
+    val quoteQuality: String? = null,
 )
 
 data class ComputedAccountCash(
@@ -535,6 +540,11 @@ object LedgerEngine {
 
             // Resolve spot or point-in-time historical price (No Look-Ahead Bias + P0-12 unified key resolution!)
             val qKeys = candidateQuoteKeys(asset)
+            var matchedQuoteSource: String? = null
+            var matchedQuotePriceType: String? = null
+            var matchedQuoteObservedAt: String? = null
+            var matchedQuoteFetchedAt: String? = null
+            var matchedQuoteQuality: String? = null
             val resolvedQuotePrice: Pair<Long?, Long?> = if (historicalQuotesByInstrument != null && asOfTimestampUtc != null) {
                 val obsList = qKeys.firstNotNullOfOrNull { k ->
                     historicalQuotesByInstrument[k]?.takeIf { it.isNotEmpty() }
@@ -544,9 +554,24 @@ object LedgerEngine {
                     valuationDate = asOfDate,
                     asOfTimestampUtc = asOfTimestampUtc,
                 )
+                val histTypeNorm = hist?.priceType?.trim()?.lowercase()
+                matchedQuoteSource = hist?.source
+                matchedQuotePriceType = hist?.priceType
+                matchedQuoteObservedAt = hist?.observedAt
+                matchedQuoteFetchedAt = hist?.firstAvailableAt
+                matchedQuoteQuality = when {
+                    hist == null -> null
+                    histTypeNorm in setOf("prev_close", "previous_close", "eod", "close", "official_nav") -> "prev_close"
+                    else -> "cached_stale"
+                }
                 hist?.priceScaled to hist?.prevCloseScaled
             } else {
                 val snap = qKeys.firstNotNullOfOrNull { k -> quoteSnapshots[k] }
+                matchedQuoteSource = snap?.source
+                matchedQuotePriceType = snap?.priceType
+                matchedQuoteObservedAt = snap?.observedAt
+                matchedQuoteFetchedAt = snap?.fetchedAt
+                matchedQuoteQuality = snap?.quality
                 snap?.priceScaled to snap?.prevCloseScaled
             }
 
@@ -673,6 +698,11 @@ object LedgerEngine {
                 missingPrice = missingPrice,
                 missingFx = missingFx,
                 quarantined = isQuarantined,
+                quoteSource = matchedQuoteSource,
+                quotePriceType = matchedQuotePriceType,
+                quoteObservedAtUtc = matchedQuoteObservedAt,
+                quoteFetchedAtUtc = matchedQuoteFetchedAt,
+                quoteQuality = matchedQuoteQuality,
             )
         }
 

@@ -127,6 +127,23 @@ class SyncCoordinator(
                 }
             }
             val summary = if (transport is DirectHttpTransport) {
+                val freshConfigs = syncStateRepo.listTransportConfigs()
+                val freshTrustedDevices = syncStateRepo.listTrustedDevices()
+                val verifiedTarget = DirectPeerTargetValidator.resolveEligibleForTarget(
+                    transportId = transport.id,
+                    endpointUrl = transport.endpointUrl,
+                    expectedServerDeviceId = transport.expectedServerDeviceId,
+                    expectedPeerEd25519PubB64 = transport.pinnedServerEd25519PublicKeyB64,
+                    configs = freshConfigs,
+                    trustedDevices = freshTrustedDevices,
+                )
+                if (verifiedTarget == null) {
+                    throw SyncTransportException(
+                        SyncTransportErrorCode.AUTH_REVOKED,
+                        "Direct sync target is disabled, revoked, or changed before handshake",
+                        retryable = false,
+                    )
+                }
                 val res = transport.runDirectBidirectionalSync(
                     ledgerId = ledgerId,
                     localIdentity = localIdentity,

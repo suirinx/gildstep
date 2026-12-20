@@ -1206,6 +1206,7 @@ describe('v1.9.1 Agent Broker MCP Toolset (46 Tools), Plan A Hard Gate & Context
         { callerAuthOk: true }
       )
       expect(lockedOrderRes.ok).toBe(false)
+      realHub.setLiveTradingBetaEnabled(true)
       realHub.setReadOnlyLock({ readOnlyLock: false })
 
       // Plan A BUY via MCP -> creates pending approval in realHub, broadcasts modal event, NEVER leaks nonce to MCP!

@@ -23,13 +23,18 @@ import {
 function computeWebdavDraftTargetKey(
   rawUrl: string,
   rawUsername: string,
-  allowLan: boolean
+  allowLan: boolean,
+  rawRemoteDir = ''
 ): string {
   const trimmedUrl = rawUrl.trim()
   const trimmedUser = rawUsername.trim()
+  const trimmedDir = rawRemoteDir.trim().replace(/^\/+|\/+$/g, '')
+  const fullUrl = trimmedDir
+    ? `${trimmedUrl.replace(/\/+$/, '')}/${trimmedDir}`
+    : trimmedUrl
   const lanFlag = allowLan ? 'lan' : 'https'
   try {
-    const parsed = new URL(trimmedUrl)
+    const parsed = new URL(fullUrl)
     const protocol = parsed.protocol.toLowerCase()
     const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
     const defaultPort = protocol === 'https:' ? '443' : protocol === 'http:' ? '80' : ''
@@ -37,7 +42,7 @@ function computeWebdavDraftTargetKey(
     const basePath = parsed.pathname.replace(/\/+$/, '') || '/'
     return JSON.stringify([protocol, host, port, trimmedUser, basePath, lanFlag])
   } catch {
-    return JSON.stringify(['raw', trimmedUrl, trimmedUser, lanFlag])
+    return JSON.stringify(['raw', fullUrl, trimmedUser, lanFlag])
   }
 }
 import { useAppStore } from '../../stores/useAppStore'
@@ -148,7 +153,8 @@ export function SyncMirrorSection() {
   const currentWebdavDraftTargetKey = computeWebdavDraftTargetKey(
     webdavUrl,
     webdavUsername,
-    allowLocalHttpWebdav
+    allowLocalHttpWebdav,
+    webdavRemoteDir
   )
 
   // P0-02-B-2: Auto-clear WebDAV password draft whenever mode/URL/username/protocol changes away from the bound target
@@ -251,6 +257,9 @@ export function SyncMirrorSection() {
       setConflictState(null)
       setConfirmedOverwriteBinding(null)
       setPendingRestoreTarget(null)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gildstep:sync-config-changed'))
+      }
       pushToast({ tone: 'ok', title: t('sync.saved') })
     } finally {
       setSaving(false)
@@ -268,6 +277,9 @@ export function SyncMirrorSection() {
         setPassphraseDraft('')
         setWebdavPasswordDraft('')
         setWebdavPasswordDraftTargetKey(null)
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('gildstep:sync-config-changed'))
+        }
         pushToast({ tone: 'ok', title: t('sync.cleared') })
       }
     } finally {

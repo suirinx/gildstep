@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.market
 
 import android.content.Context
+import androidx.core.content.edit
 import android.content.SharedPreferences
 import io.github.suirinx.gildstep.domain.analytics.CongressTradeDisclosure
 import io.github.suirinx.gildstep.domain.analytics.DataCredibility
@@ -573,7 +574,7 @@ class MarketRadarService(
                 MapSerializer(String.serializer(), ManualFundDisclosureOverride.serializer()),
                 updated,
             )
-            sp.edit().putString(KEY_MANUAL_DISCLOSURES_JSON, encoded).apply()
+            sp.edit { putString(KEY_MANUAL_DISCLOSURES_JSON, encoded) }
         }
         return updated
     }
@@ -1076,7 +1077,7 @@ class MarketRadarService(
             sourceLabelZh = "历史行情拉取失败",
             sourceLabelEn = "Historical Fetch Failed",
             isAvailable = false,
-            errorReasonZh = "未能从公网拉取 $cleanSym 的真实历史行情，请检查网络或标的代码后点击重试。",
+            errorReasonZh = "未能拉取 $cleanSym 的真实历史行情，请检查网络或标的代码后点击重试。",
             errorReasonEn = "Unable to load real historical market bars for $cleanSym. Check network/ticker and tap Retry.",
             dataQuality = DataQuality.UNAVAILABLE,
         )

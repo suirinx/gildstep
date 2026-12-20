@@ -1,3 +1,4 @@
+import { useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowLeftRight,
@@ -64,6 +65,39 @@ export function Sidebar() {
   const { t } = useTranslation('shell')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const setLocale = useAppStore((s) => s.setLocale)
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection)
+  const appUpdateState = useAppStore((s) => s.appUpdateState)
+  const githubUpdateCheck = useAppStore((s) => s.githubUpdateCheck)
+
+  const detectedUpdateVersion =
+    (appUpdateState?.lastCheck?.updateAvailable
+      ? appUpdateState.lastCheck.latestVersion
+      : null) ??
+    (githubUpdateCheck?.updateAvailable ? githubUpdateCheck.latestVersion : null) ??
+    null
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined'
+        ? window.sessionStorage.getItem('gildstep.dismissedUpdateBadgeVersion')
+        : null
+    } catch {
+      return null
+    }
+  })
+  const showUpdateBadge = Boolean(
+    detectedUpdateVersion && dismissedUpdateVersion !== detectedUpdateVersion
+  )
+
+  const handleDismissUpdateBadge = (e: MouseEvent) => {
+    e.stopPropagation()
+    if (!detectedUpdateVersion) return
+    setDismissedUpdateVersion(detectedUpdateVersion)
+    try {
+      window.sessionStorage.setItem('gildstep.dismissedUpdateBadgeVersion', detectedUpdateVersion)
+    } catch {
+      // ignore storage error
+    }
+  }
   const activeView = useAppStore((s) => s.activeView)
   const setActiveView = useAppStore((s) => s.setActiveView)
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
@@ -233,12 +267,18 @@ export function Sidebar() {
         <button
           type="button"
           data-nav-id="settings"
-          onClick={() => setActiveView('settings')}
+          onClick={() => {
+            if (showUpdateBadge) {
+              openSettingsSection('updates')
+            } else {
+              setActiveView('settings')
+            }
+          }}
           aria-current={settingsActive ? 'page' : undefined}
           aria-label={settingsLabel}
           title={settingsLabel}
           className={`relative flex h-9 w-full items-center rounded-[8px] border transition-colors ${
-            sidebarCollapsed ? 'justify-center px-0' : 'justify-start gap-2.5 px-2.5'
+            sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
           } ${settingsActive ? '' : 'hover:bg-[var(--bg-hover)]'}`}
           style={{
             backgroundColor: settingsActive ? 'var(--accent-soft)' : 'transparent',
@@ -247,13 +287,51 @@ export function Sidebar() {
             fontWeight: settingsActive ? 600 : 500
           }}
         >
-          <Settings
-            size={18}
-            strokeWidth={settingsActive ? 1.9 : 1.75}
-            className="shrink-0"
-            style={{ color: settingsActive ? 'var(--accent)' : 'var(--ink-muted)' }}
-          />
-          {!sidebarCollapsed ? <span className="truncate text-[13px]">{settingsLabel}</span> : null}
+          <span className="flex min-w-0 items-center gap-2.5">
+            <Settings
+              size={18}
+              strokeWidth={settingsActive ? 1.9 : 1.75}
+              className="shrink-0"
+              style={{ color: settingsActive ? 'var(--accent)' : 'var(--ink-muted)' }}
+            />
+            {!sidebarCollapsed ? <span className="truncate text-[13px]">{settingsLabel}</span> : null}
+          </span>
+          {showUpdateBadge && sidebarCollapsed ? (
+            <span
+              data-testid="sidebar-settings-update-badge"
+              aria-hidden="true"
+              className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: 'var(--accent)' }}
+            />
+          ) : null}
+          {showUpdateBadge && !sidebarCollapsed ? (
+            <span
+              data-testid="sidebar-settings-update-badge"
+              className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                color: 'var(--accent)'
+              }}
+            >
+              <span>{t('v1:lab11.updates.newBadge')}</span>
+              <span
+                role="button"
+                tabIndex={0}
+                data-testid="sidebar-settings-update-dismiss"
+                aria-label={t('v1:lab11.updates.dismissBadge')}
+                onClick={handleDismissUpdateBadge}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    handleDismissUpdateBadge(e as unknown as MouseEvent)
+                  }
+                }}
+                className="ml-0.5 cursor-pointer opacity-75 hover:opacity-100"
+              >
+                ×
+              </span>
+            </span>
+          ) : null}
         </button>
 
         {!sidebarCollapsed ? (

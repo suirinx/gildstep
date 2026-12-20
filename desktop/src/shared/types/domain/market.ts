@@ -68,6 +68,8 @@ export interface QuoteCacheRecord {
   fetchedAt: string
   navDate: string | null
   source: string
+  priceType?: 'close' | 'official_nav' | 'spot' | 'manual' | null
+  isStale?: boolean
   manualOverridePriceScaled: number | null
   manualOverrideAt: string | null
 }

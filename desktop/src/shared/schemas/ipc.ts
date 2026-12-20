@@ -3203,7 +3203,16 @@ export const getBrokerPriceHistorySchema = z
 export const updateBrokerReadOnlyLockSchema = z
   .object({
     readOnlyLock: z.boolean(),
-    confirmPhrase: z.string().trim().max(64).nullable().optional()
+    confirmPhrase: z.string().trim().max(64).nullable().optional(),
+    liveTradingBetaEnabled: z.boolean().optional(),
+    acknowledgePendingCheckId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .refine((v) => v.toLowerCase() !== 'all', 'Bulk acknowledgement is not permitted')
+      .nullable()
+      .optional()
   })
   .strict()
 

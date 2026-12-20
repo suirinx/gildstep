@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.sync.transports
 
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import io.github.suirinx.gildstep.BuildConfig
 import io.github.suirinx.gildstep.security.KeystoreResult
 import io.github.suirinx.gildstep.security.KeystoreVaultKeyWrapper
@@ -53,11 +54,11 @@ class SharedPrefsGoogleDriveSecretStore(
 ) : GoogleDriveSecretStore {
     override fun loadEncrypted(key: String): String? = prefs.getString(key, null)
     override fun saveEncrypted(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        prefs.edit { putString(key, value) }
     }
 
     override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit { remove(key) }
     }
 }
 

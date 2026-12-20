@@ -1324,11 +1324,12 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(otcWorkbenchHtml).not.toContain('data-testid="public-kline-interval-30m"')
     expect(otcWorkbenchHtml).toContain('data-testid="public-kline-interval-1d"')
 
-    // 3. BrokerLiveHubPanel empty order ticket defaults + header Read-Only Safety Lock quick-toggle
+    // 3. BrokerLiveHubPanel empty order ticket defaults + header Read-Only Safety Lock quick-toggle (with Beta opted in)
     const baseBrokerConfig = {
       ibkrFlexConfigured: false,
       schwabConfigured: false,
       readOnlyLock: true,
+      liveTradingBetaEnabled: true,
       ibkrGateway: {
         enabled: false,
         host: '127.0.0.1',

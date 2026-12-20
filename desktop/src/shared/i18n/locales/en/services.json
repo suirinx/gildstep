@@ -55,7 +55,7 @@
   "syncDirectoryFailed": "WebDAV directory check failed (HTTP {{status}}).",
   "syncExistingWebdav": "WebDAV connection and authentication succeeded. Found encrypted snapshot r{{revision}}.",
   "syncWritableWebdav": "WebDAV connection and folder write permissions verified.",
-  "syncDemoBlocked": "Only the real ledger (gildstep.db) can sync. Demo data cannot be written to cloud storage.",
+  "syncDemoBlocked": "Only the local ledger can sync. Demo data cannot be written to cloud storage.",
   "syncNeedsPassphrase": "Set a sync passphrase of at least 8 characters below or enter it when pushing this snapshot.",
   "syncNeedsServer": "Enter the WebDAV server address first.",
   "syncOverwriteProof": "Overwriting a remote snapshot requires verified expectedTargetIdentity, expectedRevision and expectedSha256 values.",

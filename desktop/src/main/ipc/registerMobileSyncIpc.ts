@@ -25,12 +25,13 @@ import {
   type DesktopSyncV1Status,
   type DesktopTailscaleProbeSummary
 } from './syncRuntimeBridge'
-import type {
-  ConflictResolutionDecision,
-  SyncConflictRecord,
-  SyncRunSummary,
-  SyncTransportId,
-  TrustedDeviceRecord
+import {
+  SyncTransportError,
+  type ConflictResolutionDecision,
+  type SyncConflictRecord,
+  type SyncRunSummary,
+  type SyncTransportId,
+  type TrustedDeviceRecord
 } from '../services/sync'
 
 const syncTransportIdSchema = z.enum([
@@ -43,7 +44,8 @@ const syncTransportIdSchema = z.enum([
 
 const syncV1SyncNowSchema = z
   .object({
-    transportId: syncTransportIdSchema.optional()
+    transportId: syncTransportIdSchema.optional(),
+    expectedDeliveryScope: z.string().trim().min(1).max(512).optional()
   })
   .optional()
 
@@ -143,7 +145,40 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
       }
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      const summaries = await syncRuntime.syncNow(parsed.transportId as SyncTransportId | undefined)
+      let summaries: SyncRunSummary[]
+      try {
+        summaries = await syncRuntime.syncNow(
+          parsed.transportId as SyncTransportId | undefined,
+          parsed.expectedDeliveryScope
+        )
+      } catch (err) {
+        if (err instanceof GuardIpcError) throw err
+        if (err instanceof SyncTransportError) {
+          if (err.code === 'NOT_FOUND') {
+            throw new GuardIpcError('NOT_FOUND', 'SYNC_ERR:NOT_FOUND')
+          }
+          if (err.code === 'POLICY_VIOLATION') {
+            throw new GuardIpcError('CONFLICT', 'SYNC_ERR:SCOPE_MISMATCH')
+          }
+          if (
+            err.code === 'AUTH_REVOKED' ||
+            err.code === 'AUTH_REQUIRED' ||
+            err.code === 'TOKEN_EXPIRED' ||
+            err.code === 'DEVICE_REVOKED'
+          ) {
+            throw new GuardIpcError('VALIDATION_ERROR', 'SYNC_ERR:AUTH_ERROR')
+          }
+          if (typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus <= 599) {
+            throw new GuardIpcError('IO_ERROR', `SYNC_ERR:HTTP_ERROR:${err.httpStatus}`)
+          }
+          if (err.code === 'NETWORK_ERROR') {
+            throw new GuardIpcError('IO_ERROR', 'SYNC_ERR:NETWORK_ERROR')
+          }
+          throw new GuardIpcError('IO_ERROR', 'SYNC_ERR:SYNC_FAILED')
+        }
+        // Never leak raw URLs, file paths, usernames, or server bodies into IPC error text
+        throw new GuardIpcError('IO_ERROR', 'SYNC_ERR:SYNC_FAILED')
+      }
       ctx.assertStillAuthorized()
       if (summaries.some((s) => s.appliedOps > 0)) {
         markLedgerMutated()

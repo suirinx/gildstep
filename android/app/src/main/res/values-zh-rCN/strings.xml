@@ -8,7 +8,6 @@
     <!-- 品牌 -->
     <string name="app_name_lab">星阶 测试版</string>
     <string name="app_name">星阶</string>
-    <string name="app_tagline">离线优先的个人加密资产账本</string>
 
     <!-- 5 项带文字标签底部导航 -->
     <string name="nav_valuation">估值</string>
@@ -16,17 +15,11 @@
     <string name="nav_record">记一笔</string>
     <string name="nav_book">账本</string>
     <string name="nav_more">更多</string>
-    <string name="nav_overview">总览</string>
     <string name="nav_holdings">持仓</string>
-    <string name="nav_ledger">流水</string>
-    <string name="nav_returns">收益</string>
 
     <!-- 顶栏更多菜单 -->
-    <string name="menu_plan">计划与再平衡</string>
     <string name="menu_data_health">数据健康中心</string>
-    <string name="menu_import_ocr">导入与截图识别</string>
     <string name="menu_sync">多端同步与备份</string>
-    <string name="menu_settings">外观与安全设置</string>
     <string name="cd_more_menu">更多功能</string>
     <string name="cd_toggle_privacy">切换隐私脱敏</string>
     <string name="cd_sync_status">查看同步状态</string>
@@ -45,7 +38,6 @@
     <string name="action_undo">撤销</string>
     <string name="action_reverse">冲销记录</string>
     <string name="action_parse">智能解析</string>
-    <string name="action_backup_now">立即本地备份</string>
 
     <!-- 零样本 3 步引导 -->
     <string name="onboard_step_indicator">第 %1$d / 3 步</string>
@@ -112,7 +104,9 @@
     <string name="sync_badge_offline">仅本机账本</string>
     <string name="sync_badge_syncing">同步中</string>
     <string name="sync_badge_synced">已同步</string>
-    <string name="sync_badge_pending">待同步 %1$d 项</string>
+    <plurals name="sync_badge_pending">
+        <item quantity="other">待同步 %1$d 项</item>
+    </plurals>
     <string name="sync_badge_conflict">待核对</string>
     <string name="sync_badge_error">同步暂停</string>
     <string name="sync_badge_locked">同步已锁</string>
@@ -120,9 +114,6 @@
     <!-- 持仓与资产详情 -->
     <string name="holdings_title">持仓</string>
     <string name="holdings_empty">暂无持仓。点击底部「＋」添加当前持仓或记录交易。</string>
-    <string name="holdings_time_machine">组合时光机</string>
-    <string name="holdings_time_machine_active">正在回放 %1$s 持仓</string>
-    <string name="holdings_time_machine_live">返回实时持仓</string>
     <string name="holdings_qty_cost">持仓 %1$s · 均价 %2$s</string>
     <string name="holdings_missing_price">待更新行情</string>
     <string name="detail_etf_lookthrough">ETF 穿透重仓</string>
@@ -146,7 +137,6 @@
     <string name="asset_class_other">其他资产</string>
 
     <!-- 流水页 -->
-    <string name="ledger_title">流水</string>
     <string name="ledger_search_placeholder">搜索代码、账户或备注</string>
     <string name="ledger_empty">暂无交易流水。</string>
     <string name="ledger_reversed_tag">已冲销</string>
@@ -173,14 +163,12 @@
     <string name="record_commit_btn">立即入账</string>
     <string name="record_committed_undo">已立即记入本机账本</string>
     <string name="field_account">所属账户</string>
-    <string name="field_symbol">标的代码</string>
     <string name="field_market">市场</string>
     <string name="field_quantity">数量 / 股数</string>
     <string name="field_unit_price">成交单价</string>
     <string name="field_amount">金额</string>
     <string name="field_fee">手续费</string>
     <string name="field_tax">税费</string>
-    <string name="field_currency">币种</string>
     <string name="field_date">发生日期（年-月-日）</string>
     <string name="field_note">备注</string>
     <string name="overlap_title">检测到历史持仓重叠</string>
@@ -189,18 +177,21 @@
     <!-- 计划、健康中心、同步与设置 -->
     <string name="plan_title">计划与再平衡</string>
     <string name="plan_goals_section">财富目标</string>
-    <string name="plan_dca_section">定投计划</string>
     <string name="plan_obligations_section">信用卡与待付账单</string>
     <string name="plan_rebalance_section">目标配置与再平衡</string>
     <string name="health_title">数据健康中心</string>
-    <string name="health_score_summary">共 %2$d 项检查，%1$d 项健康</string>
+    <plurals name="health_score_summary">
+        <item quantity="other">共 %2$d 项检查，%1$d 项健康</item>
+    </plurals>
     <string name="import_title">离线导入与截图识别</string>
     <string name="import_ocr_card_title">离线截图识别（无需谷歌服务）</string>
     <string name="import_pick_image">选择交割单 / 持仓截图</string>
     <string name="import_csv_card_title">全券商表格文件导入</string>
     <string name="import_pick_csv">选择账单文件</string>
     <string name="import_paste_card_title">剪贴板粘贴记账</string>
-    <string name="import_commit_batch">确认导入 %1$d 条新记录</string>
+    <plurals name="import_commit_batch">
+        <item quantity="other">确认导入 %1$d 条新记录</item>
+    </plurals>
     <string name="sync_screen_title">多端同步与备份</string>
     <string name="sync_tailscale_title">与电脑同步</string>
     <string name="sync_tailscale_desc">扫描电脑端显示的二维码，核对两台设备上的六位数字后完成配对。</string>
@@ -213,7 +204,7 @@
     <string name="settings_security">应用锁与隐私保护</string>
     <string name="settings_accounts">账户管理与追踪模式</string>
     <string name="settings_backups">自动本地备份</string>
-    <string name="footer_version_clean">星阶 v1.0.0 · 离线优先加密账本</string>
+    <string name="footer_version_clean">星阶 v%1$s · 离线优先加密账本</string>
 
     <!-- 零明文桌面微件 -->
     <string name="widget_description">隐私保护的星阶账本状态微件</string>
@@ -223,8 +214,12 @@
     <string name="widget_state_ready">本机就绪</string>
     <string name="widget_state_locked">已锁定</string>
     <string name="widget_state_recovery">只读恢复</string>
-    <string name="widget_state_pending">待同步 %1$d</string>
-    <string name="widget_state_conflict">待核对 %1$d</string>
+    <plurals name="widget_state_pending">
+        <item quantity="other">待同步 %1$d</item>
+    </plurals>
+    <plurals name="widget_state_conflict">
+        <item quantity="other">待核对 %1$d</item>
+    </plurals>
     <string name="widget_state_unknown">离线</string>
 
     <!-- 二维码配对扫描 -->

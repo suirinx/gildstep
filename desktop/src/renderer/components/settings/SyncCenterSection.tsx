@@ -14,11 +14,17 @@ import {
   Smartphone,
   Wifi
 } from 'lucide-react'
+import { formatDate } from '@shared/i18n'
 import { useAppStore } from '../../stores/useAppStore'
-import { Badge } from '../common/Badge'
+import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 import { SyncMirrorSection } from './SyncMirrorSection'
-import { getGildstepSyncApi, type GildstepSyncStatusSnapshot } from './syncUiTypes'
+import {
+  getGildstepSyncApi,
+  type GildstepSyncStatusSnapshot,
+  type SyncDestinationProgress,
+  type SyncDestinationTransportId
+} from './syncUiTypes'
 
 export interface SyncCenterSectionProps {
   /** Optional initial expanded state for the collapsed "More sync options" drawer (LAN / WebDAV / Folder). */
@@ -27,6 +33,8 @@ export interface SyncCenterSectionProps {
   openConflictCountOverride?: number
   /** Optional override trusted device count for SSR/unit tests or SyncCoordinator bridge. */
   trustedDeviceCountOverride?: number
+  /** Optional override per-destination sync progress list for SSR/unit tests. */
+  destinationsOverride?: SyncDestinationProgress[]
 }
 
 /**
@@ -37,12 +45,76 @@ export interface SyncCenterSectionProps {
  * - Collapses secondary options (LAN, HTTPS WebDAV, Local Folder) under "More sync options".
  * - Uses plain everyday bilingual copy without technical jargon.
  */
+export interface SafeSyncErrorToast {
+  tone: 'info' | 'danger'
+  title: string
+}
+
+/**
+ * Maps a sync IPC error into a strictly safe, localized toast message.
+ * NEVER interpolates raw IPC exception strings (URLs, file paths, usernames, privacy canary digits),
+ * and NEVER misclassifies HTTP 503 ("Service Unavailable") as an unconfigured channel.
+ */
+export function resolveSafeSyncErrorToast(
+  res: { error?: unknown; message?: unknown } | null | undefined,
+  target: SyncDestinationTransportId,
+  t: (key: string, options?: Record<string, unknown>) => string
+): SafeSyncErrorToast {
+  const errCode = typeof res?.error === 'string' ? res.error.trim() : ''
+  const errMsg = typeof res?.message === 'string' ? res.message.trim() : ''
+
+  if (errCode === 'NOT_FOUND' || errMsg === 'SYNC_ERR:NOT_FOUND') {
+    return {
+      tone: 'info',
+      title:
+        target === 'tailscale'
+          ? t('syncCenter.toastPairFirst')
+          : target === 'google_drive'
+            ? t('syncCenter.toastConnectGdriveFirst')
+            : t('lab11.syncProgress.toastConfigureFirst')
+    }
+  }
+
+  const httpMatch = /^SYNC_ERR:HTTP_ERROR:(\d{3})$/.exec(errMsg)
+  if (httpMatch) {
+    return {
+      tone: 'danger',
+      title: t('lab11.syncProgress.toastSyncHttpError', { status: httpMatch[1] })
+    }
+  }
+  if (errMsg === 'SYNC_ERR:AUTH_ERROR') {
+    return {
+      tone: 'danger',
+      title: t('lab11.syncProgress.toastSyncAuthError')
+    }
+  }
+  if (errMsg === 'SYNC_ERR:SCOPE_MISMATCH' || errCode === 'CONFLICT') {
+    return {
+      tone: 'danger',
+      title: t('lab11.syncProgress.toastSyncScopeMismatch')
+    }
+  }
+  if (errMsg === 'SYNC_ERR:NETWORK_ERROR') {
+    return {
+      tone: 'danger',
+      title: t('lab11.syncProgress.toastSyncNetworkError')
+    }
+  }
+
+  return {
+    tone: 'danger',
+    title: t('lab11.syncProgress.toastSyncFailed')
+  }
+}
+
 export function SyncCenterSection({
   initialMoreOptionsOpen = false,
   openConflictCountOverride,
-  trustedDeviceCountOverride
+  trustedDeviceCountOverride,
+  destinationsOverride
 }: SyncCenterSectionProps) {
   const { t } = useTranslation('v1')
+  const locale = useAppStore((s) => s.localeState.resolvedLocale)
 
   const openModal = useAppStore((s) => s.openModal)
   const syncMirrorStatus = useAppStore((s) => s.syncMirrorStatus)
@@ -53,22 +125,40 @@ export function SyncCenterSection({
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(initialMoreOptionsOpen)
   const [driveVisibleBackupOptIn, setDriveVisibleBackupOptIn] = useState(false)
   const [tailscaleMode, setTailscaleMode] = useState<'serve_https' | 'direct_ip'>('serve_https')
-  const [syncingQuick, setSyncingQuick] = useState<'tailscale' | 'google_drive' | null>(null)
+  const [syncingQuick, setSyncingQuick] = useState<SyncDestinationTransportId | null>(null)
+  const [refreshingLiveStatus, setRefreshingLiveStatus] = useState(false)
   const [liveSyncStatus, setLiveSyncStatus] = useState<GildstepSyncStatusSnapshot | null>(null)
 
-  useEffect(() => {
-    const syncApi = getGildstepSyncApi()
-    if (!syncApi) return
-    let cancelled = false
-    void syncApi.getStatus().then((res) => {
-      if (!cancelled && res.ok && res.data) {
-        setLiveSyncStatus(res.data)
+  const refreshLiveStatus = useMemo(
+    () => async () => {
+      const syncApi = getGildstepSyncApi()
+      if (!syncApi) return
+      setRefreshingLiveStatus(true)
+      try {
+        const res = await syncApi.getStatus()
+        if (res.ok && res.data) {
+          setLiveSyncStatus(res.data)
+        }
+      } catch {
+        // Fallback cleanly to legacy mirror/LAN status in headless tests
+      } finally {
+        setRefreshingLiveStatus(false)
       }
-    })
-    return () => {
-      cancelled = true
+    },
+    []
+  )
+
+  useEffect(() => {
+    void refreshLiveStatus()
+    if (typeof window === 'undefined') return
+    const onSyncChanged = () => {
+      void refreshLiveStatus()
     }
-  }, [])
+    window.addEventListener('gildstep:sync-config-changed', onSyncChanged)
+    return () => {
+      window.removeEventListener('gildstep:sync-config-changed', onSyncChanged)
+    }
+  }, [refreshLiveStatus, syncMirrorStatus?.settings?.targetIdentity, lanSyncStatus?.running])
 
   const openConflictCount = useMemo(() => {
     if (typeof openConflictCountOverride === 'number') return openConflictCountOverride
@@ -84,12 +174,100 @@ export function SyncCenterSection({
     return lanSyncStatus?.running ? 2 : 1
   }, [lanSyncStatus?.running, liveSyncStatus, trustedDeviceCountOverride])
 
-  const handleQuickSyncCheck = async (target: 'tailscale' | 'google_drive') => {
+  const destinations = useMemo<SyncDestinationProgress[]>(() => {
+    if (Array.isArray(destinationsOverride)) return destinationsOverride
+    // Respect an explicit empty destinations: [] array from liveSyncStatus; only fall back when undefined
+    if (liveSyncStatus && Array.isArray(liveSyncStatus.destinations)) {
+      return liveSyncStatus.destinations
+    }
+    const fallback: SyncDestinationProgress[] = []
+    if (syncMirrorStatus?.settings?.enabled) {
+      const mode = syncMirrorStatus.settings.mode
+      const hasLastSync = Boolean(syncMirrorStatus.settings.lastSyncedAt)
+      fallback.push({
+        id: mode === 'webdav' ? 'webdav' : 'folder_saf',
+        transportId: mode === 'webdav' ? 'webdav' : 'folder_saf',
+        label: mode === 'webdav' ? 'WebDAV' : t('lab11.syncProgress.folderLabel'),
+        lastSyncedAt: syncMirrorStatus.settings.lastSyncedAt ?? null,
+        pendingUploadCount: syncMirrorStatus.hasLocalUnpublishedChanges ? 1 : 0,
+        status: !hasLastSync
+          ? 'not_synced'
+          : syncMirrorStatus.hasLocalUnpublishedChanges
+            ? 'pending'
+            : 'synced',
+        canRetry: true
+      })
+    }
+    if (lanSyncStatus?.running) {
+      fallback.push({
+        id: 'lan',
+        transportId: 'lan',
+        label: 'LAN',
+        lastSyncedAt: null,
+        pendingUploadCount: null,
+        status: 'listening',
+        canRetry: false
+      })
+    }
+    return fallback
+  }, [
+    destinationsOverride,
+    lanSyncStatus?.running,
+    liveSyncStatus,
+    syncMirrorStatus,
+    t
+  ])
+
+  const destinationStatusTone = (status: SyncDestinationProgress['status']): BadgeTone => {
+    switch (status) {
+      case 'synced':
+        return 'ok'
+      case 'pending':
+        return 'accent'
+      case 'error':
+        return 'danger'
+      case 'reauth_required':
+        return 'warn'
+      case 'not_synced':
+      case 'listening':
+      case 'idle':
+      default:
+        return 'neutral'
+    }
+  }
+
+  const destinationStatusLabel = (status: SyncDestinationProgress['status']): string => {
+    switch (status) {
+      case 'synced':
+        return t('lab11.syncProgress.statusSynced')
+      case 'not_synced':
+        return t('lab11.syncProgress.statusNotSynced')
+      case 'pending':
+        return t('lab11.syncProgress.statusPending')
+      case 'listening':
+        return t('lab11.syncProgress.statusListening')
+      case 'reauth_required':
+        return t('lab11.syncProgress.statusReauthRequired')
+      case 'error':
+        return t('lab11.syncProgress.statusError')
+      case 'idle':
+      default:
+        return t('lab11.syncProgress.statusIdle')
+    }
+  }
+
+  const handleQuickSyncCheck = async (
+    target: SyncDestinationTransportId,
+    expectedDeliveryScope?: string | null
+  ) => {
     setSyncingQuick(target)
     try {
       const syncApi = getGildstepSyncApi()
       if (syncApi) {
-        const res = await syncApi.syncNow({ transportId: target })
+        const res = await syncApi.syncNow({
+          transportId: target,
+          ...(expectedDeliveryScope ? { expectedDeliveryScope } : {})
+        })
         const latest = await syncApi.getStatus()
         if (latest.ok && latest.data) setLiveSyncStatus(latest.data)
         if (res.ok && res.data && res.data.length > 0) {
@@ -103,13 +281,23 @@ export function SyncCenterSection({
           })
           return
         }
+        if (!res.ok) {
+          pushToast(
+            resolveSafeSyncErrorToast(res, target, (key, opts) =>
+              String(opts ? t(key, opts as never) : t(key))
+            )
+          )
+          return
+        }
       }
       pushToast({
         tone: 'info',
         title:
           target === 'tailscale'
             ? t('syncCenter.toastPairFirst')
-            : t('syncCenter.toastConnectGdriveFirst')
+            : target === 'google_drive'
+              ? t('syncCenter.toastConnectGdriveFirst')
+              : t('lab11.syncProgress.toastConfigureFirst')
       })
     } finally {
       setSyncingQuick(null)
@@ -365,6 +553,104 @@ export function SyncCenterSection({
                 </button>
               </div>
             </article>
+          </div>
+
+          {/* Per-Destination Sync Progress List */}
+          <div
+            data-testid="sync-destinations-progress-list"
+            className="space-y-2 rounded-[8px] border p-3.5"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('lab11.syncProgress.sectionTitle')}
+              </span>
+              <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('lab11.syncProgress.sectionSubtitle')}
+              </span>
+            </div>
+
+            {destinations.length === 0 ? (
+              <div
+                data-testid="sync-destinations-empty"
+                className="rounded-[6px] border border-dashed px-3 py-2.5 text-[11.5px]"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-muted)' }}
+              >
+                {t('lab11.syncProgress.emptyHint')}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {destinations.map((dest) => (
+                  <div
+                    key={dest.id}
+                    data-testid={`sync-destination-row-${dest.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-[6px] border px-3 py-2 text-[11.5px]"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-hairline)'
+                    }}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                          <MaskedValue value={dest.label} />
+                        </span>
+                        <Badge tone={destinationStatusTone(dest.status)}>
+                          {destinationStatusLabel(dest.status)}
+                        </Badge>
+                      </div>
+                      <div
+                        className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-[11px]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        <span>
+                          {t('lab11.syncProgress.lastSyncedLabel')}:{' '}
+                          {dest.lastSyncedAt
+                            ? formatDate(locale, dest.lastSyncedAt, {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              })
+                            : t('lab11.syncProgress.neverSynced')}
+                        </span>
+                        {dest.status !== 'listening' ? (
+                          <span>
+                            {dest.pendingUploadCount !== null
+                              ? t('lab11.syncProgress.pendingUploadsLabel', {
+                                  count: dest.pendingUploadCount
+                                })
+                              : t('lab11.syncProgress.pendingUnknownLabel')}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {dest.canRetry !== false ? (
+                      <button
+                        type="button"
+                        data-testid={`sync-destination-retry-${dest.id}`}
+                        disabled={refreshingLiveStatus || syncingQuick === dest.transportId}
+                        onClick={() =>
+                          void handleQuickSyncCheck(dest.transportId, dest.deliveryScope ?? undefined)
+                        }
+                        className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                      >
+                        <RefreshCw
+                          size={11.5}
+                          strokeWidth={1.85}
+                          className={syncingQuick === dest.transportId ? 'fv-spin' : ''}
+                        />
+                        <span>{t('lab11.syncProgress.retryBtn')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

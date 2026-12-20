@@ -833,7 +833,7 @@ class MarketHubViewModel(
                     isLoadingChart = false,
                     chartSnapshot = snapshot,
                     chartError = if (snapshot == null) {
-                        if (isZh) "未能拉取公网实时行情或 K 线，请检查网络后重试。" else "Unable to fetch live public quote or K-line. Check network and retry."
+                        if (isZh) "未能拉取实时行情或 K 线，请检查网络后重试。" else "Unable to fetch live quote or K-line. Check network and retry."
                     } else {
                         null
                     },

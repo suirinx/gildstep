@@ -1,7 +1,9 @@
 package io.github.suirinx.gildstep.broker
 
 import android.content.Context
+import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
@@ -231,20 +233,22 @@ class AndroidIbkrLiveClient(
         // P1 #4: Publish preferences AND advance `gatewayConfigGeneration` atomically inside `configLock`
         // so concurrent readers NEVER observe new preferences with an old generation!
         synchronized(configLock) {
-            prefs.edit()
-                .putString(KEY_MODE, config.mode.name)
-                .putString(KEY_GATEWAY_URL, normalizedGateway)
-                .putBoolean(KEY_ALLOW_SELF_SIGNED, config.allowSelfSignedLanCert)
-                .putString(KEY_PINNED_CERT_SHA256, normalizedPin)
-                .putBoolean(KEY_CONFIGURED, true)
-                .commit()
+            // Synchronous commit guarantees gateway endpoint & certificate pin are durably persisted
+            // before any subsequent live order or reconnect reads them.
+            prefs.edit(commit = true) {
+                putString(KEY_MODE, config.mode.name)
+                putString(KEY_GATEWAY_URL, normalizedGateway)
+                putBoolean(KEY_ALLOW_SELF_SIGNED, config.allowSelfSignedLanCert)
+                putString(KEY_PINNED_CERT_SHA256, normalizedPin)
+                putBoolean(KEY_CONFIGURED, true)
+            }
             if (config.oauthClientId.isNotBlank()) saveEncrypted(KEY_OAUTH_CLIENT_ID, config.oauthClientId.trim())
             if (config.oauthKeyId.isNotBlank()) saveEncrypted(KEY_OAUTH_KEY_ID, config.oauthKeyId.trim())
             // P1 #4: Saving blank accountId MUST clear previously saved accountId cleanly!
             if (config.accountId.isNotBlank()) {
                 saveEncrypted(KEY_ACCOUNT_ID, config.accountId.trim())
             } else {
-                prefs.edit().remove(KEY_ACCOUNT_ID).commit()
+                prefs.edit(commit = true) { remove(KEY_ACCOUNT_ID) }
             }
             gatewayClientCache.clear()
             cachedAccessToken = null
@@ -271,7 +275,8 @@ class AndroidIbkrLiveClient(
             iserverAccountsInitialized = false
             selectedIserverAccountId = null
             gatewayClientCache.clear()
-            prefs.edit().clear().commit()
+            // Synchronous commit ensures broker credentials are wiped durably on disconnect.
+            prefs.edit(commit = true) { clear() }
         }
     }
 
@@ -323,6 +328,9 @@ class AndroidIbkrLiveClient(
             ?: throw BrokerApiException("SSRF_BLOCKED", "No private IP resolved for gateway host")
 
         var capturedSha256: String? = null
+        // Used strictly in probeGatewayLeafCertificateSha256() on private LAN/Tailscale hosts
+        // to read the leaf SHA-256 fingerprint for manual user pinning (zero traffic sent).
+        @SuppressLint("CustomX509TrustManager")
         val inspectorTm = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 throw CertificateException("Client certificates not supported")
@@ -1737,7 +1745,7 @@ class AndroidIbkrLiveClient(
     private fun saveEncrypted(key: String, plaintext: String) {
         val encrypted = secretCipher.encrypt(plaintext.toByteArray(Charsets.UTF_8))
         val b64 = Base64.getEncoder().encodeToString(encrypted)
-        prefs.edit().putString(key, b64).apply()
+        prefs.edit { putString(key, b64) }
     }
 
     private fun loadDecrypted(key: String): String? {
@@ -1956,6 +1964,8 @@ class AndroidIbkrLiveClient(
             return out
         }
 
+        // Enforces exact constant-time SHA-256 leaf pinning for local/LAN/Tailscale IBKR Client Portal Gateway.
+        @SuppressLint("CustomX509TrustManager")
         internal fun createPinnedLeafTrustManager(expectedSha256Digest: ByteArray): X509TrustManager {
             return object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {

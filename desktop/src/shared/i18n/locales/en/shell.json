@@ -369,7 +369,7 @@
     "contextReturns": "Returns & Attribution",
     "redlinesSummary": "Deterministic engine numbers only · No auto-booking without your confirmation · Instant abort on device lock",
     "contextPrefix": "Context:",
-    "contextRebalance": "Rebalance & X-Ray",
+    "contextRebalance": "Rebalance & Portfolio Checkup",
     "contextResearch": "Local Research & Signals",
     "contextSettings": "Settings & Permissions",
     "contextShortTerm": "Short-Term Workspace",
@@ -529,16 +529,16 @@
     "activeSummary": "{{count}} active issue(s)",
     "criticalBadge": "{{count}} critical",
     "daysCountBadge": "{{days}}d",
-    "description": "Unified actionable checklist across market prices, FX rates, unmatched transfers, accounts, and Portfolio X-Ray.",
+    "description": "Unified actionable checklist across market prices, FX rates, unmatched transfers, accounts, and Portfolio Checkup.",
     "dismissBtn": "Dismiss",
     "dismissedBadge": "{{count}} dismissed",
-    "emptyAllClearDesc": "Quotes, FX rates, account balances, transfers, and X-Ray checks have no unresolved alerts in this category.",
+    "emptyAllClearDesc": "Quotes, FX rates, account balances, transfers, and Portfolio Checkup checks have no unresolved alerts in this category.",
     "emptyAllClearTitle": "Everything looks healthy",
     "emptyDismissedDesc": "Issues you dismiss will appear here and can be restored anytime.",
     "emptyDismissedTitle": "No dismissed issues",
     "fixInspect": "Fix Now",
     "fixOpenAccounts": "Inspect Account",
-    "fixOpenXray": "Open X-Ray",
+    "fixOpenXray": "Open Portfolio Checkup",
     "fixRefreshFx": "Refresh FX",
     "fixRefreshQuotes": "Refresh Quotes",
     "fixReviewTransfers": "Review Transfers",
@@ -586,7 +586,7 @@
         },
         "missing_fx_rates": {
           "message": "Missing FX rates affecting {{metricDisplay}} currency pair(s).",
-          "title": "Missing FX rates in X-Ray"
+          "title": "Missing FX rates in Portfolio Checkup"
         },
         "single_currency_concentration": {
           "message": "Largest currency exposure is {{metricDisplay}}.",
@@ -598,7 +598,7 @@
         },
         "stale_quotes": {
           "message": "Stale valuation detected on {{metricDisplay}} holding(s).",
-          "title": "Stale quotes detected in X-Ray"
+          "title": "Stale quotes detected in Portfolio Checkup"
         },
         "upcoming_obligations_pressure": {
           "message": "Upcoming obligations represent {{metricDisplay}} of liquid cash.",
@@ -620,7 +620,7 @@
     "tabFx": "FX",
     "tabPrices": "Prices",
     "tabTransfers": "Transfers",
-    "tabXray": "X-Ray",
+    "tabXray": "Portfolio Checkup",
     "tabsAria": "Health issue categories",
     "title": "Data & Portfolio Health Center",
     "warnBadge": "{{count}} warning"

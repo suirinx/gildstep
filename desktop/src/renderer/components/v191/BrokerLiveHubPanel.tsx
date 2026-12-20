@@ -65,6 +65,7 @@ import {
   maskAmountText
 } from '../common/MaskedValue'
 import { BrokerReadableScopesPanel } from './BrokerReadableScopesPanel'
+import { PendingOrderCheckBanner } from './PendingOrderCheckBanner'
 
 const DONUT_SERIES_VARS = [
   'var(--chart-series-1)',
@@ -395,7 +396,7 @@ export function BrokerLiveHubPanel() {
   const previewingBrokerOrder = useAppStore((s) => s.previewingBrokerOrder)
   const submittingBrokerTradeApproval = useAppStore((s) => s.submittingBrokerTradeApproval)
   const brokerLiveError = useAppStore((s) => s.brokerLiveError)
-  const awaitingReconciliation = useAppStore((s) => s.lastTradeExecutionReceipt?.status === 'unverified_reconcile_required')
+  const awaitingReconciliation = (brokerLiveConfig?.pendingOrderChecks?.length ?? 0) > 0
 
   const getBrokerLiveConfig = useAppStore((s) => s.getBrokerLiveConfig)
   const getBrokerLiveSnapshot = useAppStore((s) => s.getBrokerLiveSnapshot)
@@ -438,7 +439,8 @@ export function BrokerLiveHubPanel() {
   const [loadingPriceHistory, setLoadingPriceHistory] = useState(false)
   const orderTicketRef = useRef<HTMLFormElement | null>(null)
 
-  const isOrderReadOnlyLocked = brokerLiveConfig?.readOnlyLock !== false
+  const isLiveTradingBetaEnabled = brokerLiveConfig?.liveTradingBetaEnabled === true
+  const isOrderReadOnlyLocked = !isLiveTradingBetaEnabled || brokerLiveConfig?.readOnlyLock !== false
   const activeBrokerQuote =
     brokerLiveQuotes[`${marketDataProvider}:${marketDataSymbol.trim().toUpperCase()}`] ?? null
 
@@ -458,7 +460,10 @@ export function BrokerLiveHubPanel() {
     if (!invoker) return
     setTogglingReadOnlyLock(true)
     try {
-      const res = await invoker({ readOnlyLock: nextLocked })
+      const res = (await invoker({ readOnlyLock: nextLocked })) as {
+        ok: boolean
+        message?: string
+      } | null
       if (res && res.ok) {
         setUnlockConfirmOpen(false)
         setTicketUnlockConfirmOpen(false)
@@ -472,6 +477,14 @@ export function BrokerLiveHubPanel() {
             : t('v1:brokerData.readOnlyUnlockedToast', {
                 defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
               })
+        })
+      } else {
+        setUnlockConfirmOpen(false)
+        setTicketUnlockConfirmOpen(false)
+        await getBrokerLiveConfig()
+        pushToast({
+          tone: 'danger',
+          title: res?.message || t('settings:saveFailed', { defaultValue: 'Could not update broker lock' })
         })
       }
     } finally {
@@ -994,6 +1007,8 @@ export function BrokerLiveHubPanel() {
 
   return (
     <div data-testid="broker-live-hub-panel" className="flex flex-col gap-4">
+      <PendingOrderCheckBanner inBrokerHub onRefreshOrders={() => void handleRefreshLive()} />
+
       {/* 1. Header & Dual-Broker Connection Strip */}
       <section className="fv-panel overflow-hidden">
         <div
@@ -1185,11 +1200,21 @@ export function BrokerLiveHubPanel() {
                 </button>
               ) : null}
 
-              {isOrderReadOnlyLocked ? (
+              {!isLiveTradingBetaEnabled ? (
+                <button
+                  type="button"
+                  data-testid="broker-header-beta-settings-btn"
+                  onClick={() => openBrokerSyncSection('ibkr')}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <Settings size={12} strokeWidth={1.85} />
+                  <span>{t('v1:lab11.brokerBeta.openSettingsBtn')}</span>
+                </button>
+              ) : isOrderReadOnlyLocked ? (
                 <button
                   type="button"
                   data-testid="broker-header-unlock-btn"
-                  disabled={togglingReadOnlyLock}
+                  disabled={togglingReadOnlyLock || awaitingReconciliation}
                   onClick={() => setUnlockConfirmOpen((prev) => !prev)}
                   className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
                 >
@@ -1240,7 +1265,7 @@ export function BrokerLiveHubPanel() {
                 <button
                   type="button"
                   data-testid="broker-header-confirm-unlock-btn"
-                  disabled={togglingReadOnlyLock}
+                  disabled={togglingReadOnlyLock || awaitingReconciliation}
                   onClick={() => void handleToggleReadOnlyLock(false)}
                   className="fv-btn fv-btn-primary !h-6 !px-2.5 !text-[11px]"
                 >
@@ -2221,16 +2246,22 @@ export function BrokerLiveHubPanel() {
                           %
                         </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handlePrefillTicketFromPosition(pos)
-                            }}
-                            className="fv-btn !h-6 !px-2 !text-[11px]"
-                          >
-                            {t('brokerLive.prefillTicketBtn', { defaultValue: 'Trade' })}
-                          </button>
+                          {isLiveTradingBetaEnabled ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handlePrefillTicketFromPosition(pos)
+                              }}
+                              className="fv-btn !h-6 !px-2 !text-[11px]"
+                            >
+                              {t('brokerLive.prefillTicketBtn', { defaultValue: 'Trade' })}
+                            </button>
+                          ) : (
+                            <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                              {t('v1:lab11.brokerBeta.readOnlyPill')}
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -2798,33 +2829,39 @@ export function BrokerLiveHubPanel() {
                               </div>
                             </td>
                             <td className="px-3 py-2 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                data-testid={
-                                  privacyBlur
-                                    ? `broker-order-cancel-btn-masked-${orderIdx}`
-                                    : `broker-order-cancel-btn-${order.orderId}`
-                                }
-                                disabled={
-                                  isOrderReadOnlyLocked ||
-                                  privacyBlur ||
-                                  order.side === 'UNKNOWN' ||
-                                  !['WORKING', 'PARTIALLY_FILLED', 'PENDING_SUBMIT', 'PRESUBMITTED'].includes(order.status) ||
-                                  order.remainingQuantity <= 0 ||
-                                  order.supportedForSingleLegEquity === false ||
-                                  cancellingOrderId === order.orderId ||
-                                  submittingBrokerTradeApproval
-                                }
-                                onClick={() => void handleRequestCancelOrder(order)}
-                                className="fv-btn fv-btn-danger !h-6 !px-2 !text-[11px]"
-                              >
-                                <XCircle size={11.5} strokeWidth={1.85} />
-                                <span>
-                                  {t('brokerLive.cancelOrderBtn', {
-                                    defaultValue: 'Cancel (2-Step)'
-                                  })}
+                              {isLiveTradingBetaEnabled ? (
+                                <button
+                                  type="button"
+                                  data-testid={
+                                    privacyBlur
+                                      ? `broker-order-cancel-btn-masked-${orderIdx}`
+                                      : `broker-order-cancel-btn-${order.orderId}`
+                                  }
+                                  disabled={
+                                    isOrderReadOnlyLocked ||
+                                    privacyBlur ||
+                                    order.side === 'UNKNOWN' ||
+                                    !['WORKING', 'PARTIALLY_FILLED', 'PENDING_SUBMIT', 'PRESUBMITTED'].includes(order.status) ||
+                                    order.remainingQuantity <= 0 ||
+                                    order.supportedForSingleLegEquity === false ||
+                                    cancellingOrderId === order.orderId ||
+                                    submittingBrokerTradeApproval
+                                  }
+                                  onClick={() => void handleRequestCancelOrder(order)}
+                                  className="fv-btn fv-btn-danger !h-6 !px-2 !text-[11px]"
+                                >
+                                  <XCircle size={11.5} strokeWidth={1.85} />
+                                  <span>
+                                    {t('brokerLive.cancelOrderBtn', {
+                                      defaultValue: 'Cancel (2-Step)'
+                                    })}
+                                  </span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                                  {t('v1:lab11.brokerBeta.readOnlyPill')}
                                 </span>
-                              </button>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -2834,9 +2871,50 @@ export function BrokerLiveHubPanel() {
                 )}
               </div>
 
-              {/* Compact Order Ticket & What-If Previewer */}
+              {/* Compact Order Ticket & What-If Previewer — Gated behind explicit Beta opt-in (default OFF) */}
+              {!isLiveTradingBetaEnabled ? (
+                <div
+                  data-testid="broker-live-beta-disabled-notice"
+                  className="flex flex-col justify-between gap-3 rounded-[8px] border p-4 xl:col-span-5"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-hairline)'
+                  }}
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShieldCheck size={15} strokeWidth={1.9} style={{ color: 'var(--status-ok)' }} />
+                      <span
+                        className="text-[12.5px] font-semibold"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        {t('v1:lab11.brokerBeta.disabledCardTitle')}
+                      </span>
+                      <Badge tone="neutral">{t('v1:lab11.brokerBeta.readOnlyPill')}</Badge>
+                    </div>
+                    <p
+                      className="m-0 text-[11.5px] leading-relaxed"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {t('v1:lab11.brokerBeta.disabledCardBody')}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-end">
+                    <button
+                      type="button"
+                      data-testid="broker-live-beta-open-settings-btn"
+                      onClick={() => openBrokerSyncSection('ibkr')}
+                      className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                    >
+                      <Settings size={12} strokeWidth={1.85} />
+                      <span>{t('v1:lab11.brokerBeta.openSettingsBtn')}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
               <form
                 ref={orderTicketRef}
+                data-testid="broker-order-ticket-form"
                 onChangeCapture={clearBrokerOrderWhatIfPreview}
                 onSubmit={(e) => void handleSubmitOrderForApproval(e)}
                 className="flex flex-col gap-3 rounded-[8px] border p-3.5 xl:col-span-5"
@@ -2845,20 +2923,43 @@ export function BrokerLiveHubPanel() {
                   borderColor: 'var(--border-hairline)'
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="text-[12.5px] font-semibold"
-                    style={{ color: 'var(--ink-primary)' }}
-                  >
-                    {t('brokerLive.orderTicketTitle', {
-                      defaultValue: 'Order Ticket & What-If Preview'
-                    })}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="text-[12.5px] font-semibold"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {t('brokerLive.orderTicketTitle', {
+                        defaultValue: 'Order Ticket & What-If Preview'
+                      })}
+                    </span>
+                    <span data-testid="broker-live-beta-badge">
+                      <Badge tone="warn">Beta</Badge>
+                    </span>
+                  </div>
                   {isDemoMode ? (
                     <Badge tone="accent">
                       {t('brokerLive.demoBadge', { defaultValue: 'Demo Preview' })}
                     </Badge>
                   ) : null}
+                </div>
+
+                <div
+                  data-testid="broker-live-beta-banner"
+                  className="flex items-start gap-2 rounded-[6px] border px-2.5 py-2 text-[11px] leading-relaxed"
+                  style={{
+                    backgroundColor: 'var(--status-warn-soft, var(--bg-surface))',
+                    borderColor: 'var(--status-warn-border, var(--border-strong))',
+                    color: 'var(--ink-primary)'
+                  }}
+                >
+                  <AlertTriangle
+                    size={13}
+                    strokeWidth={1.9}
+                    className="mt-0.5 shrink-0"
+                    style={{ color: 'var(--status-warn)' }}
+                  />
+                  <span>{t('v1:lab11.brokerBeta.orderPanelBanner')}</span>
                 </div>
 
                 {nonTradableAccountsForTicketProvider.length > 0 ? (
@@ -3189,7 +3290,7 @@ export function BrokerLiveHubPanel() {
                     <button
                       type="button"
                       data-testid="broker-toggle-readonly-lock-btn"
-                      disabled={togglingReadOnlyLock}
+                      disabled={togglingReadOnlyLock || (isOrderReadOnlyLocked && awaitingReconciliation)}
                       onClick={() => {
                         if (isOrderReadOnlyLocked) {
                           setTicketUnlockConfirmOpen((prev) => !prev)
@@ -3228,7 +3329,7 @@ export function BrokerLiveHubPanel() {
                         <button
                           type="button"
                           data-testid="broker-ticket-confirm-unlock-btn"
-                          disabled={togglingReadOnlyLock}
+                          disabled={togglingReadOnlyLock || awaitingReconciliation}
                           onClick={() => void handleToggleReadOnlyLock(false)}
                           className="fv-btn fv-btn-primary !h-6 !px-2 !text-[11px]"
                         >
@@ -3273,6 +3374,7 @@ export function BrokerLiveHubPanel() {
                   </button>
                 </div>
               </form>
+              )}
             </div>
           </section>
 

@@ -25,6 +25,9 @@ import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.update.ReleaseInfo
 import io.github.suirinx.gildstep.update.ReleaseUpdates
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -56,10 +59,11 @@ internal class ReleaseViewModel : ViewModel() {
     var verifiedDigest by mutableStateOf<String?>(null)
     private var task: Job? = null
 
-    fun check() {
+    fun check(onCheckedSuccess: (String) -> Unit = {}) {
         runStep(Stage.CHECKING, Stage.CHECK_FAILED) {
             val result = withContext(Dispatchers.IO) { ReleaseUpdates.checkLatest() }
             info = result
+            onCheckedSuccess(Instant.now().toString())
             Stage.RESULT
         }
     }
@@ -81,8 +85,16 @@ internal class ReleaseViewModel : ViewModel() {
 
 }
 
+private const val RELEASES_PAGE_URL = "https://github.com/suirinx/gildstep/releases"
+private val UPDATE_CHECK_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
 @Composable
-internal fun SoftwareUpdateCard(isZh: Boolean, model: ReleaseViewModel = viewModel()) {
+internal fun SoftwareUpdateCard(
+    isZh: Boolean,
+    lastCheckedAtUtc: String? = null,
+    onCheckedSuccess: (String) -> Unit = {},
+    model: ReleaseViewModel = viewModel(),
+) {
     val zh = isZh
     val stage = model.stage
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -116,7 +128,22 @@ internal fun SoftwareUpdateCard(isZh: Boolean, model: ReleaseViewModel = viewMod
     SectionCard(title = if (zh) "软件更新" else "Software updates") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             val edition = if (BuildConfig.LAB_BUILD) "Gildstep Lab" else "Gildstep"
-            Text("$edition  " + BuildConfig.VERSION_NAME, color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall)
+            Text("$edition  v" + BuildConfig.VERSION_NAME, color = colors.inkPrimary, style = MaterialTheme.typography.titleSmall)
+            val lastCheckedLabel = lastCheckedAtUtc?.let { iso ->
+                runCatching {
+                    Instant.parse(iso).atZone(ZoneId.systemDefault()).format(UPDATE_CHECK_FMT)
+                }.getOrNull()
+            }
+            Text(
+                text = if (lastCheckedLabel != null) {
+                    if (zh) "上次检查：$lastCheckedLabel" else "Last checked: $lastCheckedLabel"
+                } else {
+                    if (zh) "上次检查：暂无记录" else "Last checked: Never"
+                },
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.testTag("text_software_update_last_checked"),
+            )
             Text(status, color = colors.inkMuted, style = MaterialTheme.typography.bodyMedium)
             if (release?.newer == true) {
                 Text("v" + release.version, color = colors.accent, style = MaterialTheme.typography.titleSmall)
@@ -164,10 +191,18 @@ internal fun SoftwareUpdateCard(isZh: Boolean, model: ReleaseViewModel = viewMod
                 }
             }
             OutlinedButton(
-                onClick = model::check,
+                onClick = { model.check(onCheckedSuccess) },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("check-software-update"),
             ) { Text(if (zh) "检查更新" else "Check for updates") }
+            TextButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, RELEASES_PAGE_URL.toUri()))
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("btn-open-releases-page"),
+            ) { Text(if (zh) "前往 GitHub 发布页" else "Open Releases Page", color = colors.accent) }
         }
     }
 }

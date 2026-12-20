@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.data.repositories
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.model.SyncConflictRecord
@@ -175,8 +176,7 @@ class SyncStateRepository(
             // The application constructs its ledger repository lazily on the first ledger notification.
             if (dbHelper.projectBrokerResolutionInTx == null) onMutated()
             val project = checkNotNull(dbHelper.projectBrokerResolutionInTx)
-            db.beginTransaction()
-            try {
+            db.transaction {
                 db.execSQL(
                     "UPDATE staged_broker_decisions SET apply_status = 'pending' WHERE operation_id = ? AND entity_id = ?",
                     arrayOf(resolutionOpId, conflictId),
@@ -187,9 +187,6 @@ class SyncStateRepository(
                 )
                 project(conflictId, resolutionOpId)
                 db.delete("staged_broker_decisions", "operation_id = ?", arrayOf(resolutionOpId))
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
             }
             onMutated()
             return@withContext
@@ -280,16 +277,29 @@ class SyncStateRepository(
         timestampUtc: String,
     ) = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
-        val values = ContentValues().apply {
-            if (success) put("last_sync_at", timestampUtc)
-            put("last_status", if (success) "ok" else "error")
-            put("last_error_code", errorCode)
-            put("updated_at", timestampUtc)
-        }
         val db = dbHelper.writableDatabase
-        if (db.update("sync_transport_configs", values, "transport_id = ?", arrayOf(transportId)) == 0) {
-            values.put("transport_id", transportId)
-            db.insertWithOnConflict("sync_transport_configs", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        db.transaction {
+            val existingStatus = db.rawQuery(
+                "SELECT last_status FROM sync_transport_configs WHERE transport_id = ?",
+                arrayOf(transportId),
+            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+
+            val values = ContentValues().apply {
+                if (success) {
+                    put("last_sync_at", timestampUtc)
+                } else if (existingStatus == "paired") {
+                    // Atomically clear legacy pairing-only timestamp when first sync fails,
+                    // while preserving genuine prior-sync timestamps if a subsequent sync fails.
+                    putNull("last_sync_at")
+                }
+                put("last_status", if (success) "ok" else "error")
+                put("last_error_code", errorCode)
+                put("updated_at", timestampUtc)
+            }
+            if (db.update("sync_transport_configs", values, "transport_id = ?", arrayOf(transportId)) == 0) {
+                values.put("transport_id", transportId)
+                db.insertWithOnConflict("sync_transport_configs", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            }
         }
         onMutated()
     }

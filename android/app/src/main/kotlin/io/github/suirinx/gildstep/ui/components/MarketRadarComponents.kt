@@ -877,7 +877,7 @@ fun DcaBacktestWorkbenchCard(
     SectionCard(
         title = if (isZh) "历史定投回测沙盘" else "Historical DCA Backtest Workbench",
         subtitle = if (isZh) {
-            "基于公网真实日线/周线/月线行情模拟定投复利、XIRR 年化与最大回撤（离线或拉取失败时提示重试）。"
+            "基于真实日线/周线/月线历史行情模拟定投复利、XIRR 年化与最大回撤（离线或拉取失败时提示重试）。"
         } else {
             "Simulates recurring DCA compounding, XIRR, and TWR max drawdown from real public market bars."
         },

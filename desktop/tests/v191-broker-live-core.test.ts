@@ -934,6 +934,7 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
 
     // Explicitly unlock Order Limit = 0 -> Plan A 90s 2-step confirmation remains strictly enforced
     hub.updateIbkrGatewayConfig({ enabled: true })
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
     expect(hub.getBrokerLiveConfig().readOnlyLock).toBe(false)
 
@@ -1129,6 +1130,7 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
     const broadcasted: BrokerPendingTradeApproval[] = []
     hub.onTradeApprovalRequested((a) => broadcasted.push(a))
 
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     const reqRes = await hub.requestLiveTradeApproval(
@@ -1283,6 +1285,7 @@ describe('v1.9.1 Modular Broker Live IPC Registrar & Preload Bridge Parity', () 
     })
     expect(lockedRes.ok).toBe(false)
 
+    hub.setLiveTradingBetaEnabled(true)
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Request Plan A trade approval via preload bridge

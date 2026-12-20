@@ -77,6 +77,21 @@ export interface BrokerLiveProviderChannelStatus {
   lastError: string | null
 }
 
+export interface BrokerPendingOrderCheck {
+  id: string
+  provider: BrokerLiveProviderId
+  /** Strictly masked account suffix (e.g. `****1234`), never a full account number. */
+  maskedAccountSuffix: string
+  symbol: string
+  side: BrokerLiveWorkingOrderSide
+  action: BrokerTradeAction
+  brokerOrderId: string | null
+  timestamp: string
+  reason: string
+  /** Runtime-only flag indicating an active in-flight HTTP order mutation (never persisted to disk). */
+  inFlight?: boolean
+}
+
 export interface BrokerLiveConfigSnapshot {
   mode: 'demo' | 'real'
   ibkrFlexConfigured: boolean
@@ -88,6 +103,10 @@ export interface BrokerLiveConfigSnapshot {
   planAEnforced: true
   /** Default Order Limit = 0 read-only lock; when true (default), all order mutations are hard-blocked. */
   readOnlyLock?: boolean
+  /** Explicit opt-in Beta switch for real-money broker order placement & cancellation (default false). */
+  liveTradingBetaEnabled?: boolean
+  /** Minimal non-sensitive metadata for ambiguous/unconfirmed order responses awaiting broker verification. */
+  pendingOrderChecks?: BrokerPendingOrderCheck[]
   approvalTtlSeconds: number
   providers: BrokerLiveProviderChannelStatus[]
 }
@@ -762,6 +781,10 @@ export interface BrokerPriceHistoryResponse {
 export interface UpdateBrokerReadOnlyLockInput {
   readOnlyLock: boolean
   confirmPhrase?: string | null
+  /** Explicit opt-in toggle for Beta broker live order submission & cancellation. */
+  liveTradingBetaEnabled?: boolean
+  /** Clears a single specific pending order check ID after the user confirms that order at their broker. */
+  acknowledgePendingCheckId?: string | null
 }
 
 // ---------------------------------------------------------------------------

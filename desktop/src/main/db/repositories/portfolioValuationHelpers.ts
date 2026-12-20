@@ -549,6 +549,8 @@ export function resolveValuationQuotesForDate(
         fetchedAt: obs.first_available_at,
         navDate: obs.price_type === 'official_nav' ? obs.trade_date : null,
         source: obs.source,
+        priceType: obs.price_type,
+        isStale: Number(obs.is_stale) === 1,
         manualOverridePriceScaled: null,
         manualOverrideAt: null
       }
@@ -891,6 +893,8 @@ export function buildHistoricalQuotesForDate(
             fetchedAt: picked.first_available_at,
             navDate: picked.price_type === 'official_nav' ? picked.trade_date : null,
             source: picked.source,
+            priceType: picked.price_type,
+            isStale: Number(picked.is_stale) === 1,
             manualOverridePriceScaled: override ? override.priceScaled : null,
             manualOverrideAt: override ? override.at : null
           })

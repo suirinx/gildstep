@@ -1,7 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens.market
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -357,7 +357,7 @@ fun PredictionMarketsScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.officialUrl))) } },
+                        onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, ev.officialUrl.toUri())) } },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))

@@ -126,12 +126,12 @@ fun PublicQuoteKlineCard(
     interval: PublicChartInterval,
     snapshot: PublicMarketChartSnapshot?,
     isLoading: Boolean,
-    errorMessage: String? = null,
     onSelectInterval: (PublicChartInterval) -> Unit,
     onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    errorMessage: String? = null,
     onQuickRecord: ((symbol: String, displayName: String, market: String, currency: String, livePriceText: String?) -> Unit)? = null,
     privacyMasked: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()

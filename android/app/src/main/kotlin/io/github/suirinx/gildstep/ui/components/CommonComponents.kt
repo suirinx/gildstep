@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -532,7 +533,7 @@ fun SyncBadgeChip(
         )
         SyncBadgeStatus.PENDING_CHANGES -> Quad(
             Icons.Rounded.Sync,
-            stringResource(R.string.sync_badge_pending, pendingCount),
+            pluralStringResource(R.plurals.sync_badge_pending, pendingCount, pendingCount),
             colors.accent,
             colors.accentSoft,
         )

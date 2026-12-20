@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.sync.pairing
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
@@ -168,8 +169,7 @@ class DevicePairingManager(
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
 
-        db.beginTransaction()
-        try {
+        db.transaction {
             // 1. Adopt authoritative paired ledger identity & revocation metadata in app_meta
             setMetaInTx(db, "ledger_id", bootstrap.ledgerId, now)
             setMetaInTx(db, "active_key_epoch", bootstrap.activeKeyEpoch.coerceAtLeast(1).toString(), now)
@@ -241,10 +241,6 @@ class DevicePairingManager(
                     lastSeenAt = now,
                 ),
             )
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

@@ -22,6 +22,7 @@ import okhttp3.OkHttpClient
 class TailscaleTransport(
     rawBaseUrl: String,
     peerServerEd25519PublicKeyB64: String? = null,
+    expectedServerDeviceId: String? = null,
     validationOptions: PolicyValidationOptions = PolicyValidationOptions(),
     client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.TAILSCALE_POLICY),
     nowProvider: () -> Instant = { Instant.now() },
@@ -30,6 +31,7 @@ class TailscaleTransport(
     policy = NetworkPolicyId.TAILSCALE_POLICY,
     rawBaseUrl = rawBaseUrl,
     peerServerEd25519PublicKeyB64 = peerServerEd25519PublicKeyB64,
+    expectedServerDeviceId = expectedServerDeviceId,
     validationOptions = validationOptions,
     client = client,
     nowProvider = nowProvider,

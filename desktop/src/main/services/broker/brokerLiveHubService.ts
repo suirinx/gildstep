@@ -28,11 +28,13 @@ import type {
   BrokerLiveQuote,
   BrokerLiveSnapshot,
   BrokerLiveWorkingOrder,
+  BrokerLiveWorkingOrderSide,
   BrokerOptionChainContract,
   BrokerOptionChainSnapshot,
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
   BrokerOriginalOrderSnapshot,
+  BrokerPendingOrderCheck,
   BrokerPendingTradeApproval,
   BrokerPriceHistoryBar,
   BrokerPriceHistoryResponse,
@@ -809,7 +811,71 @@ interface PersistedBrokerLiveConfig {
   version: 1
   ibkrGateway: IbkrClientPortalConfig
   readOnlyLock?: boolean
+  liveTradingBetaEnabled?: boolean
+  pendingOrderChecks?: BrokerPendingOrderCheck[]
   readableScopes?: BrokerReadableScopesConfig
+}
+
+function maskBrokerAccountSuffix(
+  provider: BrokerLiveProviderId,
+  accountId: string | null | undefined,
+  verifiedDisplayLabel?: string | null
+): string {
+  const fromVerified = (verifiedDisplayLabel ?? '').trim()
+  if (fromVerified) {
+    const digitsMatch = fromVerified.match(/(\d{4})\b(?!.*\d{4})/)
+    if (digitsMatch) return `****${digitsMatch[1]}`
+    const maskedTailMatch = fromVerified.match(/\*{2,4}([A-Za-z0-9]{2,4})/)
+    if (maskedTailMatch) return `****${maskedTailMatch[1]}`
+  }
+  if (provider === 'schwab') {
+    // NEVER slice Schwab's opaque accountHash to impersonate an account last-4
+    return '****'
+  }
+  const clean = (accountId ?? '').trim()
+  if (clean.length <= 4 || clean.length > 20 || !/^[A-Za-z0-9_-]+$/.test(clean)) return '****'
+  return `****${clean.slice(-4)}`
+}
+
+function normalizePendingOrderChecks(raw: unknown): BrokerPendingOrderCheck[] {
+  if (!Array.isArray(raw)) return []
+  const out: BrokerPendingOrderCheck[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<BrokerPendingOrderCheck>
+    if (
+      typeof rec.id !== 'string' ||
+      (rec.provider !== 'ibkr' && rec.provider !== 'schwab') ||
+      typeof rec.symbol !== 'string' ||
+      typeof rec.timestamp !== 'string'
+    ) {
+      continue
+    }
+    out.push({
+      id: rec.id,
+      provider: rec.provider,
+      maskedAccountSuffix:
+        typeof rec.maskedAccountSuffix === 'string' && rec.maskedAccountSuffix.trim()
+          ? rec.maskedAccountSuffix.trim()
+          : '****',
+      symbol: rec.symbol.trim().toUpperCase(),
+      side: rec.side === 'BUY' || rec.side === 'SELL' ? rec.side : 'UNKNOWN',
+      action:
+        rec.action === 'BUY' ||
+        rec.action === 'SELL' ||
+        rec.action === 'CANCEL' ||
+        rec.action === 'REPLACE'
+          ? rec.action
+          : 'BUY',
+      brokerOrderId:
+        typeof rec.brokerOrderId === 'string' && rec.brokerOrderId.trim()
+          ? rec.brokerOrderId.trim()
+          : null,
+      timestamp: rec.timestamp,
+      reason: typeof rec.reason === 'string' ? rec.reason : 'unverified_order'
+    })
+  }
+  return out
 }
 
 function normalizeBrokerReadableScopes(
@@ -923,7 +989,16 @@ export class BrokerLiveHubService {
   private readonly consumedIbkrReplyKeys = new Set<string>()
   private readonly writesInFlight = new Set<string>()
   private lockAfterUnknownWrite = false
+  private lockMutationEpoch = 0
+  private readonly activePreSendMarkerIds = new Set<string>()
+  private activePreSendLockEpoch: number | null = null
+  private inMemoryPendingOrderChecks: BrokerPendingOrderCheck[] = []
   private readonly verifiedTradableAccountsByProvider = new Map<BrokerLiveProviderId, Set<string>>()
+  private readonly verifiedAccountDisplayLabelsByProvider = new Map<
+    BrokerLiveProviderId,
+    Map<string, string>
+  >()
+  private readonly frozenMaskedAccountByApprovalId = new Map<string, string>()
   private readonly accountRefresh = { ibkr: 0, schwab: 0 }
   private latestSnapshotRequest = 0
 
@@ -1104,8 +1179,17 @@ export class BrokerLiveHubService {
     this.schwabClient.abortAllInFlight()
   }
 
-  private publishVerifiedAccounts(provider: BrokerLiveProviderId, verified: Set<string>): void {
+  private publishVerifiedAccounts(
+    provider: BrokerLiveProviderId,
+    verified: Set<string>,
+    displayLabels?: Map<string, string>
+  ): void {
     this.verifiedTradableAccountsByProvider.set(provider, verified)
+    if (displayLabels) {
+      this.verifiedAccountDisplayLabelsByProvider.set(provider, displayLabels)
+    } else if (verified.size === 0) {
+      this.verifiedAccountDisplayLabelsByProvider.delete(provider)
+    }
     this.approvalGate.revokeUnverifiedAccounts(provider, verified)
     if (provider !== 'ibkr') return
     let changed = false
@@ -1140,6 +1224,8 @@ export class BrokerLiveHubService {
     }
     this.lastCachedRealSnapshot = null
     this.verifiedTradableAccountsByProvider.clear()
+    this.verifiedAccountDisplayLabelsByProvider.clear()
+    this.frozenMaskedAccountByApprovalId.clear()
     this.demoCancelledOrderIds.clear()
     this.lastObservedMode = this.getActiveMode()
     this.lastObservedSchwabFingerprint = this.computeSchwabSessionFingerprint()
@@ -1340,14 +1426,41 @@ export class BrokerLiveHubService {
     }
   }
 
-  private saveIbkrGatewayConfig(config: IbkrClientPortalConfig): void {
+  private readRawPersistedConfig(): Partial<PersistedBrokerLiveConfig> | null {
+    if (!fs.existsSync(this.configPath)) return null
+    try {
+      return JSON.parse(fs.readFileSync(this.configPath, 'utf-8')) as Partial<PersistedBrokerLiveConfig>
+    } catch {
+      return null
+    }
+  }
+
+  private writePersistedConfig(overrides: {
+    ibkrGateway?: IbkrClientPortalConfig
+    readOnlyLock?: boolean
+    liveTradingBetaEnabled?: boolean
+    pendingOrderChecks?: BrokerPendingOrderCheck[]
+    readableScopes?: BrokerReadableScopesConfig
+  }): void {
+    const raw = this.readRawPersistedConfig()
     const payload: PersistedBrokerLiveConfig = {
       version: 1,
-      ibkrGateway: config,
-      readOnlyLock: this.getReadOnlyLock(),
-      readableScopes: this.getBrokerReadableScopes()
+      ibkrGateway: overrides.ibkrGateway ?? this.loadIbkrGatewayConfig(),
+      readOnlyLock:
+        overrides.readOnlyLock !== undefined ? overrides.readOnlyLock : this.getReadOnlyLock(),
+      ...(overrides.liveTradingBetaEnabled !== undefined
+        ? { liveTradingBetaEnabled: overrides.liveTradingBetaEnabled }
+        : typeof raw?.liveTradingBetaEnabled === 'boolean'
+          ? { liveTradingBetaEnabled: raw.liveTradingBetaEnabled }
+          : {}),
+      pendingOrderChecks: overrides.pendingOrderChecks ?? this.getPendingOrderChecks(),
+      readableScopes: overrides.readableScopes ?? this.getBrokerReadableScopes()
     }
     atomicWriteJson(this.configPath, payload)
+  }
+
+  private saveIbkrGatewayConfig(config: IbkrClientPortalConfig): void {
+    this.writePersistedConfig({ ibkrGateway: config })
   }
 
   public getBrokerReadableScopes(): BrokerReadableScopesConfig {
@@ -1438,13 +1551,7 @@ export class BrokerLiveHubService {
       ibkrFlex: { ...base.ibkrFlex, ...(input.ibkrFlex ?? {}) }
     })
 
-    const payload: PersistedBrokerLiveConfig = {
-      version: 1,
-      ibkrGateway: this.loadIbkrGatewayConfig(),
-      readOnlyLock: this.getReadOnlyLock(),
-      readableScopes: merged
-    }
-    atomicWriteJson(this.configPath, payload)
+    this.writePersistedConfig({ readableScopes: merged })
     this.revokeAllPendingApprovals('readable_scopes_changed')
     this.appendAudit({
       eventType: 'config_updated',
@@ -1670,32 +1777,180 @@ export class BrokerLiveHubService {
   }
 
   /**
+   * Explicit opt-in Beta switch for real-money broker order submission & cancellation.
+   * Always defaults to `false` until explicitly enabled by the user.
+   */
+  public getLiveTradingBetaEnabled(): boolean {
+    const raw = this.readRawPersistedConfig()
+    return raw?.liveTradingBetaEnabled === true
+  }
+
+  public getPendingOrderChecks(): BrokerPendingOrderCheck[] {
+    const persisted = normalizePendingOrderChecks(this.readRawPersistedConfig()?.pendingOrderChecks)
+    const seen = new Set(persisted.map((c) => c.id))
+    const merged = [...persisted]
+    for (const mem of this.inMemoryPendingOrderChecks) {
+      if (!seen.has(mem.id)) {
+        merged.unshift(mem)
+        seen.add(mem.id)
+      }
+    }
+    return merged.map((item) => ({
+      ...item,
+      inFlight: this.activePreSendMarkerIds.has(item.id)
+    }))
+  }
+
+  /**
    * Default read-only safety lock (`Order Limit = 0`).
-   * Defaults to `true` (hard-blocking all order mutations until user explicitly unlocks).
+   * Fail-closed: returns `true` whenever:
+   * - an unknown/unverified write occurred in-memory, OR
+   * - any pending order check remains unacknowledged (in-memory or persisted), OR
+   * - `liveTradingBetaEnabled` is NOT explicitly `true` (including legacy configs), OR
+   * - `readOnlyLock` is not explicitly `false`.
    */
   public getReadOnlyLock(): boolean {
     if (this.lockAfterUnknownWrite) return true
-    if (!fs.existsSync(this.configPath)) return true
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf-8')) as Partial<PersistedBrokerLiveConfig>
-      return raw?.readOnlyLock !== false
-    } catch {
-      return true
+    const raw = this.readRawPersistedConfig()
+    if (!raw) return true
+    if (raw.liveTradingBetaEnabled !== true) return true
+    const checks = this.getPendingOrderChecks()
+    // While our own pre-send durable marker is actively in flight (and no external lock mutation occurred),
+    // ignore ONLY the active pre-send marker(s) in-memory while disk already holds readOnlyLock=true + marker for crash recovery!
+    if (
+      this.activePreSendMarkerIds.size > 0 &&
+      this.activePreSendLockEpoch === this.lockMutationEpoch
+    ) {
+      const nonActiveChecks = checks.filter((c) => !this.activePreSendMarkerIds.has(c.id))
+      return nonActiveChecks.length > 0
     }
+    if (checks.length > 0) return true
+    return raw.readOnlyLock !== false
+  }
+
+  /**
+   * Explicit opt-in / opt-out toggle for Broker Live Trading (Beta).
+   * Turning Beta ON or OFF ALWAYS enforces `readOnlyLock: true` (requiring a separate explicit unlock afterwards).
+   */
+  public setLiveTradingBetaEnabled(enabled: boolean): BrokerLiveConfigSnapshot {
+    const prevLocked = this.getReadOnlyLock()
+    const currentChecks = this.getPendingOrderChecks()
+    this.writePersistedConfig({
+      readOnlyLock: true,
+      liveTradingBetaEnabled: enabled,
+      pendingOrderChecks: currentChecks
+    })
+    this.lockMutationEpoch += 1
+    if (!prevLocked || !enabled) {
+      this.revokeAllPendingApprovals(enabled ? 'live_trading_beta_enabled' : 'live_trading_beta_disabled')
+    }
+    this.appendAudit({
+      eventType: 'config_updated',
+      source: 'ui',
+      mode: this.getActiveMode(),
+      provider: 'dual',
+      accountId: null,
+      symbol: null,
+      action: null,
+      approvalId: null,
+      digest: null,
+      brokerOrderId: null,
+      outcome: 'ok',
+      summary: enabled
+        ? 'Explicitly enabled broker live trading (Beta) while keeping read-only safety lock engaged'
+        : 'Disabled broker live trading (Beta) and enforced read-only safety lock'
+    })
+    return this.getBrokerLiveConfig()
   }
 
   public setReadOnlyLock(input: UpdateBrokerReadOnlyLockInput): BrokerLiveConfigSnapshot {
+    const raw = this.readRawPersistedConfig()
     const prevLocked = this.getReadOnlyLock()
-    const nextLocked = input.readOnlyLock !== false
-    const currentGateway = this.loadIbkrGatewayConfig()
-    const payload: PersistedBrokerLiveConfig = {
-      version: 1,
-      ibkrGateway: currentGateway,
-      readOnlyLock: nextLocked,
-      readableScopes: this.getBrokerReadableScopes()
+    const prevBeta = raw?.liveTradingBetaEnabled === true
+
+    if (typeof input.liveTradingBetaEnabled === 'boolean') {
+      return this.setLiveTradingBetaEnabled(input.liveTradingBetaEnabled)
     }
-    atomicWriteJson(this.configPath, payload)
-    this.lockAfterUnknownWrite = false
+
+    const currentChecks = this.getPendingOrderChecks()
+    if (typeof input.acknowledgePendingCheckId === 'string') {
+      const ackId = input.acknowledgePendingCheckId.trim()
+      if (this.activePreSendMarkerIds.has(ackId)) {
+        throw new BrokerLiveError(
+          'VALIDATION_ERROR',
+          'Order request is currently in progress and cannot be acknowledged yet.'
+        )
+      }
+      if (!ackId || ackId === 'all' || !currentChecks.some((item) => item.id === ackId)) {
+        throw new BrokerLiveError(
+          'VALIDATION_ERROR',
+          'Unknown or invalid pending order check ID. Confirm each pending check individually.'
+        )
+      }
+      const nextChecks = currentChecks
+        .filter((item) => item.id !== ackId)
+        .map(({ inFlight: _inFlight, ...rest }) => rest)
+      // Persist FIRST before mutating in-memory state so a write failure NEVER clears memory or unlocks!
+      this.writePersistedConfig({
+        readOnlyLock: true,
+        liveTradingBetaEnabled: prevBeta,
+        pendingOrderChecks: nextChecks
+      })
+      this.lockMutationEpoch += 1
+      this.inMemoryPendingOrderChecks = this.inMemoryPendingOrderChecks.filter(
+        (item) => item.id !== ackId
+      )
+      if (nextChecks.length === 0) {
+        this.lockAfterUnknownWrite = false
+      }
+      this.appendAudit({
+        eventType: 'config_updated',
+        source: 'ui',
+        mode: this.getActiveMode(),
+        provider: 'dual',
+        accountId: null,
+        symbol: null,
+        action: null,
+        approvalId: null,
+        digest: null,
+        brokerOrderId: null,
+        outcome: 'ok',
+        summary: `Acknowledged pending broker order check (${nextChecks.length} remaining); read-only safety lock remains active`
+      })
+      return this.getBrokerLiveConfig()
+    }
+
+    if (input.readOnlyLock === false) {
+      if (this.activePreSendMarkerIds.size > 0) {
+        throw new BrokerLiveError(
+          'ORDER_LIMIT_ZERO_LOCKED',
+          'Cannot unlock broker live order submission while an order request is currently in progress.'
+        )
+      }
+      if (!prevBeta) {
+        throw new BrokerLiveError(
+          'ORDER_LIMIT_ZERO_LOCKED',
+          'Broker live trading (Beta) is disabled. Opt in under Settings -> Sync & Broker Connect before unlocking order submission.'
+        )
+      }
+      if (currentChecks.length > 0) {
+        throw new BrokerLiveError(
+          'ORDER_LIMIT_ZERO_LOCKED',
+          'Pending broker order checks must be verified and acknowledged before unlocking live order submission.'
+        )
+      }
+    }
+
+    const nextLocked = prevBeta ? input.readOnlyLock !== false : true
+    this.writePersistedConfig({
+      readOnlyLock: nextLocked,
+      liveTradingBetaEnabled: prevBeta,
+      pendingOrderChecks: currentChecks.map(({ inFlight: _inFlight, ...rest }) => rest)
+    })
+    this.lockMutationEpoch += 1
+    if (!nextLocked) {
+      this.lockAfterUnknownWrite = false
+    }
     if (nextLocked || nextLocked !== prevLocked) {
       this.revokeAllPendingApprovals(
         nextLocked ? 'read_only_lock_enabled' : 'read_only_lock_changed'
@@ -1715,16 +1970,181 @@ export class BrokerLiveHubService {
       outcome: 'ok',
       summary: nextLocked
         ? 'Enabled broker Order Limit = 0 read-only safety lock'
-        : 'Explicitly unlocked broker order submission (Plan A 90s 2-step confirmation remains mandatory)'
+        : 'Explicitly unlocked broker live trading (Beta) order submission (Plan A 90s 2-step confirmation remains mandatory)'
     })
     return this.getBrokerLiveConfig()
   }
 
-  private pauseAfterUnknownWrite(): void {
-    // The warning and the in-memory lock must survive even a failed settings write.
-    this.lockAfterUnknownWrite = true
+  private resolveMaskedAccountDisplay(
+    provider: BrokerLiveProviderId,
+    accountId: string,
+    approvalId?: string | null
+  ): string {
+    const frozen = approvalId ? this.frozenMaskedAccountByApprovalId.get(approvalId) : undefined
+    if (frozen) return frozen
+    const verifiedLabel = this.verifiedAccountDisplayLabelsByProvider.get(provider)?.get(accountId)
+    return maskBrokerAccountSuffix(provider, accountId, verifiedLabel)
+  }
+
+  private persistPreSendInFlightMarker(meta: {
+    provider: BrokerLiveProviderId
+    accountId: string
+    symbol: string
+    side?: BrokerLiveWorkingOrderSide | null
+    action: BrokerTradeAction
+    brokerOrderId?: string | null
+    approvalId?: string | null
+  }): string {
+    const marker: BrokerPendingOrderCheck = {
+      id: this.idGenerator(),
+      provider: meta.provider,
+      maskedAccountSuffix: this.resolveMaskedAccountDisplay(
+        meta.provider,
+        meta.accountId,
+        meta.approvalId
+      ),
+      symbol: meta.symbol.trim().toUpperCase(),
+      side: meta.side === 'BUY' || meta.side === 'SELL' ? meta.side : 'UNKNOWN',
+      action: meta.action,
+      brokerOrderId: meta.brokerOrderId?.trim() || null,
+      timestamp: this.nowProvider().toISOString(),
+      reason: 'in_flight_order_mutation'
+    }
+    const existing = this.getPendingOrderChecks()
+    const currentBeta = this.getLiveTradingBetaEnabled()
+    // Fail-closed: if durable pre-send persistence fails, refuse to dispatch HTTP mutation!
     try {
-      this.setReadOnlyLock({ readOnlyLock: true })
+      this.writePersistedConfig({
+        readOnlyLock: true,
+        liveTradingBetaEnabled: currentBeta,
+        pendingOrderChecks: [marker, ...existing]
+      })
+    } catch (err) {
+      throw new BrokerLiveError(
+        'BROKER_API_ERROR',
+        `Unable to persist pre-send broker safety marker before sending order: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+    this.inMemoryPendingOrderChecks = [
+      marker,
+      ...this.inMemoryPendingOrderChecks.filter((c) => c.id !== marker.id)
+    ]
+    this.activePreSendMarkerIds.add(marker.id)
+    this.activePreSendLockEpoch = this.lockMutationEpoch
+    return marker.id
+  }
+
+  private clearPreSendInFlightMarker(markerId: string, lockEpochAtSend: number): void {
+    const remaining = this.getPendingOrderChecks()
+      .filter((c) => c.id !== markerId)
+      .map(({ inFlight: _inFlight, ...rest }) => rest)
+    const currentBeta = this.getLiveTradingBetaEnabled()
+    const restoreUnlocked =
+      currentBeta &&
+      remaining.length === 0 &&
+      !this.lockAfterUnknownWrite &&
+      this.lockMutationEpoch === lockEpochAtSend
+    // Persist FIRST before mutating in-memory state so a cleanup write failure NEVER unlocks or drops the marker!
+    this.writePersistedConfig({
+      readOnlyLock: !restoreUnlocked,
+      liveTradingBetaEnabled: currentBeta,
+      pendingOrderChecks: remaining
+    })
+    this.activePreSendMarkerIds.delete(markerId)
+    if (this.activePreSendMarkerIds.size === 0) {
+      this.activePreSendLockEpoch = null
+    }
+    this.inMemoryPendingOrderChecks = this.inMemoryPendingOrderChecks.filter(
+      (c) => c.id !== markerId
+    )
+  }
+
+  /**
+   * Attempts to clear the pre-send safety marker after the broker returned an accepted/submitted response.
+   * Strictly isolated from broker response handling: if local persistence fails, keeps `readOnlyLock: true`
+   * and preserves the pending safety check (never re-throwing into trade-failure catch blocks).
+   */
+  private tryClearPreSendMarkerAfterAcceptedReceipt(
+    markerId: string,
+    lockEpochAtSend: number,
+    meta: {
+      provider: BrokerLiveProviderId
+      accountId: string
+      symbol: string
+      side?: BrokerLiveWorkingOrderSide | null
+      action: BrokerTradeAction
+      brokerOrderId?: string | null
+      approvalId?: string | null
+    }
+  ): boolean {
+    try {
+      this.clearPreSendInFlightMarker(markerId, lockEpochAtSend)
+      return true
+    } catch {
+      this.pauseAfterUnknownWrite({
+        ...meta,
+        reason: 'marker_cleanup_persistence_failed',
+        replaceCheckId: markerId
+      })
+      return false
+    }
+  }
+
+  private pauseAfterUnknownWrite(meta?: {
+    provider: BrokerLiveProviderId
+    accountId: string
+    symbol: string
+    side?: BrokerLiveWorkingOrderSide | null
+    action: BrokerTradeAction
+    brokerOrderId?: string | null
+    reason?: string
+    approvalId?: string | null
+    replaceCheckId?: string | null
+  }): void {
+    // The warning, pending check metadata, and in-memory lock must survive even a failed settings write.
+    if (meta?.replaceCheckId) {
+      this.activePreSendMarkerIds.delete(meta.replaceCheckId)
+      if (this.activePreSendMarkerIds.size === 0) {
+        this.activePreSendLockEpoch = null
+      }
+    }
+    this.lockAfterUnknownWrite = true
+    this.lockMutationEpoch += 1
+    const checkItem: BrokerPendingOrderCheck | null = meta
+      ? {
+          id: meta.replaceCheckId?.trim() || this.idGenerator(),
+          provider: meta.provider,
+          maskedAccountSuffix: this.resolveMaskedAccountDisplay(
+            meta.provider,
+            meta.accountId,
+            meta.approvalId
+          ),
+          symbol: meta.symbol.trim().toUpperCase(),
+          side: meta.side === 'BUY' || meta.side === 'SELL' ? meta.side : 'UNKNOWN',
+          action: meta.action,
+          brokerOrderId: meta.brokerOrderId?.trim() || null,
+          timestamp: this.nowProvider().toISOString(),
+          reason: meta.reason ?? 'unverified_order'
+        }
+      : null
+    if (checkItem) {
+      this.inMemoryPendingOrderChecks = [
+        checkItem,
+        ...this.inMemoryPendingOrderChecks.filter((c) => c.id !== checkItem.id)
+      ]
+    }
+    try {
+      const mergedChecks = this.getPendingOrderChecks().filter(
+        (c) => !checkItem || c.id !== checkItem.id
+      )
+      const nextChecks = checkItem ? [checkItem, ...mergedChecks] : mergedChecks
+      const currentBeta = this.getLiveTradingBetaEnabled()
+      this.writePersistedConfig({
+        readOnlyLock: true,
+        liveTradingBetaEnabled: currentBeta,
+        pendingOrderChecks: nextChecks
+      })
+      this.revokeAllPendingApprovals('unverified_order')
     } catch {
       this.lockAfterUnknownWrite = true
       this.revokeAllPendingApprovals('unverified_order')
@@ -1770,11 +2190,22 @@ export class BrokerLiveHubService {
 
   private unknownWriteReceipt(
     request: Pick<BrokerPendingTradeApproval, 'approvalId' | 'digest' | 'intent'>,
-    source: BrokerTradeSource
+    source: BrokerTradeSource,
+    replaceCheckId?: string | null
   ): BrokerLiveExecutionReceipt {
     const { approvalId, digest, intent } = request
     const { action, provider, accountId, symbol } = intent
-    this.pauseAfterUnknownWrite()
+    this.pauseAfterUnknownWrite({
+      provider,
+      accountId,
+      symbol,
+      side: intent.side,
+      action,
+      brokerOrderId: intent.orderId,
+      reason: 'unknown_order_outcome',
+      approvalId,
+      replaceCheckId
+    })
     this.appendAudit({
       eventType: 'order_failed', source, mode: 'real', provider, accountId, symbol, action,
       approvalId, digest, brokerOrderId: intent.orderId, outcome: 'pending',
@@ -1847,6 +2278,8 @@ export class BrokerLiveHubService {
       schwabHasAccountHash: mode === 'demo' ? true : schwabHasAccountHash,
       planAEnforced: true,
       readOnlyLock: this.getReadOnlyLock(),
+      liveTradingBetaEnabled: this.getLiveTradingBetaEnabled(),
+      pendingOrderChecks: this.getPendingOrderChecks(),
       approvalTtlSeconds: BROKER_TRADE_APPROVAL_TTL_SECONDS,
       providers
     }
@@ -2692,7 +3125,13 @@ export class BrokerLiveHubService {
               if (isSchwabStale()) return
               // Publish verified Schwab hashes IMMEDIATELY after authoritative account discovery,
               // independent of optional orders fetch!
-              this.publishVerifiedAccounts('schwab', new Set(res.resolvedAccountHashes))
+              const schwabLabels = new Map<string, string>()
+              for (const acct of res.accounts) {
+                if (acct.accountHash && acct.accountAlias) {
+                  schwabLabels.set(acct.accountHash, acct.accountAlias)
+                }
+              }
+              this.publishVerifiedAccounts('schwab', new Set(res.resolvedAccountHashes), schwabLabels)
               schwabAccountDiscoverySucceeded = true
               const localOrders: BrokerLiveWorkingOrder[] = []
               if (schwabScopes.orders) {
@@ -3256,7 +3695,13 @@ export class BrokerLiveHubService {
               .filter((a) => a.tradable === true && typeof a.accountHash === 'string' && a.accountHash.length > 0)
               .map((a) => a.accountHash!)
           )
-          this.publishVerifiedAccounts('schwab', verifiedSet)
+          const schwabLabels = new Map<string, string>()
+          for (const acct of res.accounts) {
+            if (acct.accountHash && acct.accountAlias) {
+              schwabLabels.set(acct.accountHash, acct.accountAlias)
+            }
+          }
+          this.publishVerifiedAccounts('schwab', verifiedSet, schwabLabels)
         }
       } catch (err) {
         if (err instanceof BrokerLiveError) {
@@ -3965,6 +4410,10 @@ export class BrokerLiveHubService {
       normalizedEndpoint,
       originalOrder
     })
+    this.frozenMaskedAccountByApprovalId.set(
+      pendingRecord.approvalId,
+      this.resolveMaskedAccountDisplay(canonicalIntent.provider, canonicalIntent.accountId)
+    )
 
     this.appendAudit({
       eventType: 'approval_requested',
@@ -4177,6 +4626,9 @@ export class BrokerLiveHubService {
     const key = orderKey(dispatchIntent)
     this.assertNoDuplicateOrder(dispatchIntent)
     this.writesInFlight.add(key)
+    let inFlightMarkerId: string | null = null
+    let lockEpochAtSend = this.lockMutationEpoch
+    let brokerResponseReceived = false
     try {
       let receipt: {
         orderId: string
@@ -4206,6 +4658,19 @@ export class BrokerLiveHubService {
       }
       if (dispatchIntent.provider === 'ibkr') {
         this.assertIbkrTransportMatches(dispatchedEndpoint)
+      }
+      // Persist durable pre-send safety marker BEFORE sending any live HTTP mutation; refuse to send if write fails!
+      lockEpochAtSend = this.lockMutationEpoch
+      inFlightMarkerId = this.persistPreSendInFlightMarker({
+        provider: dispatchIntent.provider,
+        accountId: dispatchIntent.accountId,
+        symbol: dispatchIntent.symbol,
+        side: dispatchIntent.side,
+        action: dispatchIntent.action,
+        brokerOrderId: dispatchIntent.orderId ?? null,
+        approvalId: record.approvalId
+      })
+      if (dispatchIntent.provider === 'ibkr') {
         if (dispatchIntent.action === 'CANCEL') {
           receipt = await this.ibkrClient.cancelOrder(
             dispatchIntent.accountId,
@@ -4237,16 +4702,28 @@ export class BrokerLiveHubService {
         }
       }
 
-      // Re-verify sessionVersion, normalizedEndpoint, AND readOnlyLock after async HTTP returns!
+      // Re-verify sessionVersion, normalizedEndpoint, AND external lock changes after async HTTP returns!
       // NEVER create a new PendingIbkrReplyChallenge or stamp a newer sessionVersion if state changed in-flight!
+      brokerResponseReceived = true
       this.ensureSessionIntegrity()
       const sessionChangedInFlight =
         this.connectionSessionVersion !== dispatchedSessionVersion ||
         this.getNormalizedEndpoint(dispatchIntent.provider) !== dispatchedEndpoint ||
         !this.verifiedTradableAccountsByProvider.get(dispatchIntent.provider)?.has(dispatchIntent.accountId) ||
-        this.getReadOnlyLock()
+        this.lockMutationEpoch !== lockEpochAtSend
       if (sessionChangedInFlight) {
-        this.pauseAfterUnknownWrite()
+        this.pauseAfterUnknownWrite({
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          symbol: record.intent.symbol,
+          side: record.intent.side,
+          action: record.intent.action,
+          brokerOrderId: receipt.orderId || record.intent.orderId || null,
+          reason: 'session_changed_in_flight',
+          approvalId: record.approvalId,
+          replaceCheckId: inFlightMarkerId
+        })
+        inFlightMarkerId = null
         this.appendAudit({
           eventType: 'policy_blocked',
           source: record.source,
@@ -4281,7 +4758,42 @@ export class BrokerLiveHubService {
 
       if (receipt.status === 'CONFIRMATION_REQUIRED') {
         const replyId = receipt.replyId?.trim() ?? ''
-        if (!replyId) return this.unknownWriteReceipt(record, record.source)
+        if (!replyId) {
+          const mid = inFlightMarkerId
+          inFlightMarkerId = null
+          return this.unknownWriteReceipt(record, record.source, mid)
+        }
+        if (inFlightMarkerId) {
+          const mid = inFlightMarkerId
+          inFlightMarkerId = null
+          const cleared = this.tryClearPreSendMarkerAfterAcceptedReceipt(mid, lockEpochAtSend, {
+            provider: record.intent.provider,
+            accountId: record.intent.accountId,
+            symbol: record.intent.symbol,
+            side: record.intent.side,
+            action: record.intent.action,
+            brokerOrderId: receipt.orderId || record.intent.orderId || null,
+            approvalId: record.approvalId
+          })
+          if (!cleared) {
+            return {
+              approvalId: record.approvalId,
+              status: 'unverified_reconcile_required',
+              mode: 'real',
+              provider: record.intent.provider,
+              accountId: record.intent.accountId,
+              action: record.intent.action,
+              symbol: record.intent.symbol,
+              brokerOrderId: receipt.orderId || null,
+              brokerStatus: receipt.status,
+              digest: record.digest,
+              resolvedAt,
+              message:
+                'Broker returned a confirmation challenge, but local safety marker cleanup could not be saved; read-only protection remains active until verified.',
+              demoSimulated: false
+            }
+          }
+        }
         const replyMessages =
           receipt.replyMessages && receipt.replyMessages.length > 0
             ? receipt.replyMessages
@@ -4352,7 +4864,18 @@ export class BrokerLiveHubService {
         receipt.status === 'UNVERIFIED_RECONCILE_REQUIRED' ||
         receipt.status === 'UNKNOWN'
       ) {
-        this.pauseAfterUnknownWrite()
+        this.pauseAfterUnknownWrite({
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          symbol: record.intent.symbol,
+          side: record.intent.side,
+          action: record.intent.action,
+          brokerOrderId: receipt.orderId || record.intent.orderId || null,
+          reason: receipt.status,
+          approvalId: record.approvalId,
+          replaceCheckId: inFlightMarkerId
+        })
+        inFlightMarkerId = null
         this.appendAudit({
           eventType: 'order_executed',
           source: record.source,
@@ -4388,6 +4911,20 @@ export class BrokerLiveHubService {
         dispatchIntent.action === 'CANCEL' &&
         (receipt.status === 'CANCEL_REQUESTED' || receipt.status === 'PENDING_CANCEL')
       ) {
+        let cleanupFailed = false
+        if (inFlightMarkerId) {
+          const mid = inFlightMarkerId
+          inFlightMarkerId = null
+          cleanupFailed = !this.tryClearPreSendMarkerAfterAcceptedReceipt(mid, lockEpochAtSend, {
+            provider: record.intent.provider,
+            accountId: record.intent.accountId,
+            symbol: record.intent.symbol,
+            side: record.intent.side,
+            action: record.intent.action,
+            brokerOrderId: receipt.orderId || record.intent.orderId || null,
+            approvalId: record.approvalId
+          })
+        }
         this.appendAudit({
           eventType: 'order_executed',
           source: record.source,
@@ -4404,7 +4941,7 @@ export class BrokerLiveHubService {
         })
         return {
           approvalId: record.approvalId,
-          status: 'approved_cancel_requested',
+          status: cleanupFailed ? 'unverified_reconcile_required' : 'approved_cancel_requested',
           mode: 'real',
           provider: record.intent.provider,
           accountId: record.intent.accountId,
@@ -4414,7 +4951,9 @@ export class BrokerLiveHubService {
           brokerStatus: receipt.status,
           digest: record.digest,
           resolvedAt,
-          message: receipt.message,
+          message: cleanupFailed
+            ? 'Broker accepted the cancel request, but local safety marker cleanup failed; read-only protection remains active until verified.'
+            : receipt.message,
           demoSimulated: false
         }
       }
@@ -4434,9 +4973,24 @@ export class BrokerLiveHubService {
         summary: `Submitted ${record.intent.action} via ${record.intent.provider} (status=${receipt.status})`
       })
 
+      let markerCleanupFailed = false
+      if (inFlightMarkerId) {
+        const mid = inFlightMarkerId
+        inFlightMarkerId = null
+        markerCleanupFailed = !this.tryClearPreSendMarkerAfterAcceptedReceipt(mid, lockEpochAtSend, {
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          symbol: record.intent.symbol,
+          side: record.intent.side,
+          action: record.intent.action,
+          brokerOrderId: receipt.orderId || record.intent.orderId || null,
+          approvalId: record.approvalId
+        })
+      }
+
       return {
         approvalId: record.approvalId,
-        status: 'approved_executed',
+        status: markerCleanupFailed ? 'unverified_reconcile_required' : 'approved_executed',
         mode: 'real',
         provider: record.intent.provider,
         accountId: record.intent.accountId,
@@ -4446,11 +5000,31 @@ export class BrokerLiveHubService {
         brokerStatus: receipt.status,
         digest: record.digest,
         resolvedAt,
-        message: receipt.message,
+        message: markerCleanupFailed
+          ? 'Broker accepted the order, but local safety marker cleanup failed; read-only protection remains active until verified.'
+          : receipt.message,
         demoSimulated: false
       }
     } catch (err) {
-      if (err instanceof BrokerWriteUnknownError) return this.unknownWriteReceipt(record, record.source)
+      if (err instanceof BrokerWriteUnknownError) {
+        const mid = inFlightMarkerId
+        inFlightMarkerId = null
+        return this.unknownWriteReceipt(record, record.source, mid)
+      }
+      if (
+        !brokerResponseReceived &&
+        inFlightMarkerId &&
+        (err instanceof BrokerLiveError ||
+          err instanceof IbkrClientPortalError ||
+          err instanceof SchwabFullTraderError)
+      ) {
+        try {
+          this.clearPreSendInFlightMarker(inFlightMarkerId, lockEpochAtSend)
+        } catch {
+          // Keep safety marker on disk if clearing fails
+        }
+        inFlightMarkerId = null
+      }
       const errorCode =
         err instanceof BrokerLiveError ||
         err instanceof IbkrClientPortalError ||
@@ -4478,6 +5052,12 @@ export class BrokerLiveHubService {
       if (err instanceof BrokerLiveError) throw err
       throw new BrokerLiveError('BROKER_API_ERROR', err instanceof Error ? err.message : String(err), err)
     } finally {
+      if (inFlightMarkerId) {
+        this.activePreSendMarkerIds.delete(inFlightMarkerId)
+        if (this.activePreSendMarkerIds.size === 0) {
+          this.activePreSendLockEpoch = null
+        }
+      }
       this.writesInFlight.delete(key)
     }
   }
@@ -4618,20 +5198,45 @@ export class BrokerLiveHubService {
     this.writesInFlight.add(dispatchKey)
     this.emitPendingIbkrRepliesUpdated()
 
+    let replyInFlightMarkerId: string | null = null
+    let replyLockEpochAtSend = this.lockMutationEpoch
+    let replyResponseReceived = false
     try {
       this.assertIbkrTransportMatches(frozenEndpoint)
       this.assertAccountStillVerified(frozen)
+      replyLockEpochAtSend = this.lockMutationEpoch
+      replyInFlightMarkerId = this.persistPreSendInFlightMarker({
+        provider: 'ibkr',
+        accountId: frozen.accountId,
+        symbol: frozen.symbol,
+        side: frozen.side,
+        action: frozen.action,
+        brokerOrderId: frozen.orderId ?? null,
+        approvalId: entry.challenge.approvalId
+      })
       const receipt = await this.ibkrClient.confirmOrderReply(entry.challenge.replyId)
+      replyResponseReceived = true
 
-      // Re-verify sessionVersion, normalizedEndpoint, AND readOnlyLock after async HTTP returns!
+      // Re-verify sessionVersion, normalizedEndpoint, AND external lock changes after async HTTP returns!
       this.ensureSessionIntegrity()
       const sessionChangedInFlight =
         this.connectionSessionVersion !== frozenSessionVersion ||
         this.getNormalizedEndpoint('ibkr') !== frozenEndpoint ||
         !this.verifiedTradableAccountsByProvider.get('ibkr')?.has(frozen.accountId) ||
-        this.getReadOnlyLock()
+        this.lockMutationEpoch !== replyLockEpochAtSend
       if (sessionChangedInFlight) {
-        this.pauseAfterUnknownWrite()
+        this.pauseAfterUnknownWrite({
+          provider: 'ibkr',
+          accountId: frozen.accountId,
+          symbol: frozen.symbol,
+          side: frozen.side,
+          action: frozen.action,
+          brokerOrderId: receipt.orderId || frozen.orderId || null,
+          reason: 'ibkr_reply_session_changed',
+          approvalId: entry.challenge.approvalId,
+          replaceCheckId: replyInFlightMarkerId
+        })
+        replyInFlightMarkerId = null
         this.appendAudit({
           eventType: 'policy_blocked',
           source: entry.source,
@@ -4665,7 +5270,18 @@ export class BrokerLiveHubService {
       }
 
       if (receipt.status === 'UNVERIFIED_RECONCILE_REQUIRED' || receipt.status === 'UNKNOWN') {
-        this.pauseAfterUnknownWrite()
+        this.pauseAfterUnknownWrite({
+          provider: 'ibkr',
+          accountId: frozen.accountId,
+          symbol: frozen.symbol,
+          side: frozen.side,
+          action: frozen.action,
+          brokerOrderId: receipt.orderId || frozen.orderId || null,
+          reason: receipt.status,
+          approvalId: entry.challenge.approvalId,
+          replaceCheckId: replyInFlightMarkerId
+        })
+        replyInFlightMarkerId = null
         this.appendAudit({
           eventType: 'order_executed',
           source: entry.source,
@@ -4699,7 +5315,11 @@ export class BrokerLiveHubService {
 
       if (receipt.status === 'CONFIRMATION_REQUIRED') {
         const nextReplyId = receipt.replyId?.trim() ?? ''
-        if (!nextReplyId) return this.unknownWriteReceipt(entry.challenge, entry.source)
+        if (!nextReplyId) {
+          const mid = replyInFlightMarkerId
+          replyInFlightMarkerId = null
+          return this.unknownWriteReceipt(entry.challenge, entry.source, mid)
+        }
         const nextMessages =
           receipt.replyMessages && receipt.replyMessages.length > 0
             ? receipt.replyMessages
@@ -4725,7 +5345,40 @@ export class BrokerLiveHubService {
         }
         const nextKey = `${entry.challenge.approvalId}:${nextReplyId}`
         if (this.consumedIbkrReplyKeys.has(nextKey)) {
-          return this.unknownWriteReceipt(entry.challenge, entry.source)
+          const mid = replyInFlightMarkerId
+          replyInFlightMarkerId = null
+          return this.unknownWriteReceipt(entry.challenge, entry.source, mid)
+        }
+        if (replyInFlightMarkerId) {
+          const mid = replyInFlightMarkerId
+          replyInFlightMarkerId = null
+          const cleared = this.tryClearPreSendMarkerAfterAcceptedReceipt(mid, replyLockEpochAtSend, {
+            provider: 'ibkr',
+            accountId: frozen.accountId,
+            symbol: frozen.symbol,
+            side: frozen.side,
+            action: frozen.action,
+            brokerOrderId: receipt.orderId || frozen.orderId || null,
+            approvalId: entry.challenge.approvalId
+          })
+          if (!cleared) {
+            return {
+              approvalId: entry.challenge.approvalId,
+              status: 'unverified_reconcile_required',
+              mode: 'real',
+              provider: 'ibkr',
+              accountId: frozen.accountId,
+              action: frozen.action,
+              symbol: frozen.symbol,
+              brokerOrderId: receipt.orderId || null,
+              brokerStatus: receipt.status,
+              digest: entry.challenge.digest,
+              resolvedAt,
+              message:
+                'IBKR returned a follow-up confirmation challenge, but local safety marker cleanup failed; read-only protection remains active until verified.',
+              demoSimulated: false
+            }
+          }
         }
         this.pendingIbkrReplies.set(nextKey, {
           challenge: nextChallenge,
@@ -4784,9 +5437,27 @@ export class BrokerLiveHubService {
         outcome: 'ok',
         summary: `Confirmed IBKR reply for ${frozen.action} (status=${receipt.status})`
       })
+      let replyCleanupFailed = false
+      if (replyInFlightMarkerId) {
+        const mid = replyInFlightMarkerId
+        replyInFlightMarkerId = null
+        replyCleanupFailed = !this.tryClearPreSendMarkerAfterAcceptedReceipt(
+          mid,
+          replyLockEpochAtSend,
+          {
+            provider: 'ibkr',
+            accountId: frozen.accountId,
+            symbol: frozen.symbol,
+            side: frozen.side,
+            action: frozen.action,
+            brokerOrderId: receipt.orderId || frozen.orderId || null,
+            approvalId: entry.challenge.approvalId
+          }
+        )
+      }
       return {
         approvalId: entry.challenge.approvalId,
-        status: 'approved_executed',
+        status: replyCleanupFailed ? 'unverified_reconcile_required' : 'approved_executed',
         mode: 'real',
         provider: 'ibkr',
         accountId: frozen.accountId,
@@ -4796,11 +5467,29 @@ export class BrokerLiveHubService {
         brokerStatus: receipt.status,
         digest: entry.challenge.digest,
         resolvedAt,
-        message: receipt.message,
+        message: replyCleanupFailed
+          ? 'Broker accepted the confirmed IBKR reply, but local safety marker cleanup failed; read-only protection remains active until verified.'
+          : receipt.message,
         demoSimulated: false
       }
     } catch (err) {
-      if (err instanceof BrokerWriteUnknownError) return this.unknownWriteReceipt(entry.challenge, entry.source)
+      if (err instanceof BrokerWriteUnknownError) {
+        const mid = replyInFlightMarkerId
+        replyInFlightMarkerId = null
+        return this.unknownWriteReceipt(entry.challenge, entry.source, mid)
+      }
+      if (
+        !replyResponseReceived &&
+        replyInFlightMarkerId &&
+        (err instanceof BrokerLiveError || err instanceof IbkrClientPortalError)
+      ) {
+        try {
+          this.clearPreSendInFlightMarker(replyInFlightMarkerId, replyLockEpochAtSend)
+        } catch {
+          // Keep safety marker on disk if clearing fails
+        }
+        replyInFlightMarkerId = null
+      }
       const errorCode =
         err instanceof BrokerLiveError || err instanceof IbkrClientPortalError
           ? err.code
@@ -4825,6 +5514,12 @@ export class BrokerLiveHubService {
       if (err instanceof BrokerLiveError) throw err
       throw new BrokerLiveError('BROKER_API_ERROR', err instanceof Error ? err.message : String(err), err)
     } finally {
+      if (replyInFlightMarkerId) {
+        this.activePreSendMarkerIds.delete(replyInFlightMarkerId)
+        if (this.activePreSendMarkerIds.size === 0) {
+          this.activePreSendLockEpoch = null
+        }
+      }
       this.writesInFlight.delete(dispatchKey)
     }
   }

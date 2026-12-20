@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.broker
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import io.github.suirinx.gildstep.BuildConfig
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.domain.money.MoneyMath
@@ -95,7 +96,7 @@ class AndroidSchwabClient(
         synchronized(tokenLock) {
             credentialEpoch.incrementAndGet()
             cachedAccountNumberToHash.clear()
-            prefs.edit().clear().apply()
+            prefs.edit { clear() }
             saveEncrypted(KEY_CLIENT_ID, cleanId)
             saveEncrypted(KEY_CLIENT_SECRET, cleanSecret)
             saveEncrypted(KEY_REDIRECT_URI, cleanRedirect)
@@ -201,10 +202,10 @@ class AndroidSchwabClient(
     }
 
     fun clearPendingOAuthState() {
-        prefs.edit()
-            .remove(KEY_PENDING_OAUTH_STATE)
-            .remove(KEY_PENDING_OAUTH_STATE_AT_MS)
-            .apply()
+        prefs.edit {
+            remove(KEY_PENDING_OAUTH_STATE)
+            remove(KEY_PENDING_OAUTH_STATE_AT_MS)
+        }
     }
 
     suspend fun exchangeAuthorizationCode(
@@ -339,7 +340,7 @@ class AndroidSchwabClient(
         synchronized(tokenLock) {
             credentialEpoch.incrementAndGet()
             cachedAccountNumberToHash.clear()
-            prefs.edit().clear().apply()
+            prefs.edit { clear() }
         }
     }
 
@@ -2151,7 +2152,7 @@ class AndroidSchwabClient(
                 cause = e,
             )
         }
-        prefs.edit().putString(key, encrypted).apply()
+        prefs.edit { putString(key, encrypted) }
     }
 
     private fun loadDecrypted(key: String): String? {

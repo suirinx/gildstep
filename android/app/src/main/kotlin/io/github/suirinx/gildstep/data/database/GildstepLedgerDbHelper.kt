@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.model.GildstepConstants
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
@@ -134,8 +135,7 @@ class GildstepLedgerDbHelper(
 
     // Keep the original v1 table and wire aliases. Only the local lookup key is event-typed.
     private fun ensureBrokerAliases(db: SQLiteDatabase) {
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS broker_id_aliases (
@@ -180,9 +180,6 @@ class GildstepLedgerDbHelper(
                 """.trimIndent(),
             )
             db.execSQL("DELETE FROM broker_id_aliases WHERE instr(alias_key, '|') = 0 OR instr(alias_key, ':') BETWEEN 1 AND instr(alias_key, '|') - 1")
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -201,8 +198,7 @@ class GildstepLedgerDbHelper(
         val hasLastSettled = ddl.contains("last_settled_nav_date", ignoreCase = true)
         if (hasDailyTradingDay && hasAutoPost && hasLastSettled) return
 
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS dca_plans__v1_migrated (
@@ -245,9 +241,6 @@ class GildstepLedgerDbHelper(
             db.execSQL("DROP TABLE dca_plans")
             db.execSQL("ALTER TABLE dca_plans__v1_migrated RENAME TO dca_plans")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_dca_plans_active_next ON dca_plans(active, next_run_date ASC)")
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

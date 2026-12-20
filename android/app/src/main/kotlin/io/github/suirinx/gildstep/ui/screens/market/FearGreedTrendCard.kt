@@ -86,8 +86,8 @@ fun FearGreedWithTrendCard(
     isLoadingTrend: Boolean,
     hideTrendCharts: Boolean,
     onRequestLoadTrend: () -> Unit,
-    sentimentCockpit: Map<UsSentimentDimensionId, UsSentimentDimensionSnapshot> = emptyMap(),
     modifier: Modifier = Modifier,
+    sentimentCockpit: Map<UsSentimentDimensionId, UsSentimentDimensionSnapshot> = emptyMap(),
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()

@@ -54,6 +54,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,6 +73,7 @@ import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.CreditCardProfileCodec
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
+import io.github.suirinx.gildstep.domain.market.QuoteFreshnessFormatter
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
@@ -84,6 +86,7 @@ import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
+import io.github.suirinx.gildstep.ui.components.PendingOrderCheckCard
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.QuoteFreshnessStrip
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -112,9 +115,13 @@ fun HoldingsScreen(
     onSelectHolding: (ComputedHolding) -> Unit,
     onOpenAddHolding: () -> Unit = {},
     onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { _, _ -> },
+    onOpenBrokerConnect: () -> Unit = {},
+    onOpenBrokerOrders: (broker: String) -> Unit = { onOpenBrokerConnect() },
     listState: LazyListState = rememberLazyListState(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val needsOrderCheck by viewModel.orderNeedsCheck.collectAsStateWithLifecycle()
+    val pendingOrderCheck by viewModel.pendingOrderCheck.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
 
@@ -137,7 +144,7 @@ fun HoldingsScreen(
     var deletingHolding by remember { mutableStateOf<ComputedHolding?>(null) }
     var pendingDeleteAccount by remember { mutableStateOf<AccountRecord?>(null) }
     var pendingDeleteAccountCounts by remember { mutableStateOf<AccountLinkedCounts?>(null) }
-    var pendingDeleteAccountStep by rememberSaveable { mutableStateOf(1) }
+    var pendingDeleteAccountStep by rememberSaveable { mutableIntStateOf(1) }
     var pendingDeleteGroup by remember { mutableStateOf<PortfolioGroupRecord?>(null) }
 
     LaunchedEffect(pendingDeleteAccount?.id) {
@@ -358,6 +365,19 @@ fun HoldingsScreen(
                     isZh = isZh,
                     onRefreshClick = { viewModel.refreshLiveQuotes() },
                 )
+            }
+
+            // Pending Order Check Center (surfaced prominently whenever BrokerOrderGuard.needsCheck is true)
+            if (needsOrderCheck) {
+                item(key = "banner_holdings_pending_order_check") {
+                    PendingOrderCheckCard(
+                        pendingCheck = pendingOrderCheck,
+                        privacyMasked = privacyMasked,
+                        isZh = isZh,
+                        onViewBrokerOrders = onOpenBrokerOrders,
+                        onAcknowledge = viewModel::acknowledgeOrderCheck,
+                    )
+                }
             }
 
             // Round 7.2: Rich Credit Card Info Cards (when feature enabled and active credit cards match filter)
@@ -1040,6 +1060,17 @@ private fun HoldingCompactRow(
             Spacer(modifier = Modifier.height(3.dp))
             val qtyStr = PrivacyFormatters.formatQuantityScaled(holding.quantityScaled, privacyMasked)
             val avgStr = PrivacyFormatters.formatPriceScaled(holding.avgCostUnitPriceScaled, holding.currency, privacyMasked)
+            val quoteBadge = if (!holding.missingPrice) {
+                QuoteFreshnessFormatter.formatQuoteBadge(
+                    source = holding.quoteSource,
+                    priceType = holding.quotePriceType,
+                    observedAtUtc = holding.quoteObservedAtUtc,
+                    quality = holding.quoteQuality,
+                    isZh = isZh,
+                )
+            } else {
+                null
+            }
             Text(
                 text = stringResource(R.string.holdings_qty_cost, qtyStr, avgStr),
                 style = GildstepType.tabularLabel,
@@ -1047,6 +1078,15 @@ private fun HoldingCompactRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!quoteBadge.isNullOrBlank()) {
+                Text(
+                    text = quoteBadge,
+                    style = GildstepType.tabularLabel,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {

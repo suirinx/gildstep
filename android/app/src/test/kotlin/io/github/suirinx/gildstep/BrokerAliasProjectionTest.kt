@@ -36,7 +36,7 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
     }
 
     private suspend fun peer(): GildstepAppContainer {
-        val name = UUID.randomUUID().toString()
+        val name = UUID.randomUUID().toString().take(8)
         val app = GildstepAppContainer(
             appContext = ApplicationProvider.getApplicationContext(),
             dbName = "$name.db", cacheDbName = "$name-cache.db", secretCipher = InMemorySecretCipher(),

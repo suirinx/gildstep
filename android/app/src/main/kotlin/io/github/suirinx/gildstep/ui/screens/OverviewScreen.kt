@@ -77,6 +77,7 @@ import io.github.suirinx.gildstep.domain.analytics.QdiiPortfolioEstimateSummary
 import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.PortfolioValuationSummary
+import io.github.suirinx.gildstep.domain.market.QuoteFreshnessFormatter
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
@@ -312,6 +313,57 @@ fun OverviewScreen(
                                     color = colors.inkPrimary,
                                     modifier = Modifier.weight(1f),
                                 )
+                                Icon(Icons.Rounded.ChevronRight, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                // One-Click Missing-Price Jump (so users never mistake missing quotes for zero)
+                if (summary.missingPriceSymbols.isNotEmpty()) {
+                    val missingCount = summary.missingPriceSymbols.size
+                    item(key = "banner_overview_missing_prices") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.statusWarnSoft,
+                            border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_overview_missing_prices")
+                                .clickable(onClick = onOpenDataHealth),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = colors.statusWarn,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isZh) "查看缺价持仓 ($missingCount)" else "View missing prices ($missingCount)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = if (isZh) {
+                                            "以下标的暂无最新行情，不计入 0 估值：${summary.missingPriceSymbols.take(4).joinToString("、")}${if (missingCount > 4) " 等" else ""}"
+                                        } else {
+                                            "Quotes unavailable (not valued at zero): ${summary.missingPriceSymbols.take(4).joinToString(", ")}${if (missingCount > 4) "…" else ""}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Icon(Icons.Rounded.ChevronRight, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -601,6 +653,17 @@ fun OverviewScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                    val quoteFreshnessLabel = if (!h.missingPrice) {
+                                                        QuoteFreshnessFormatter.formatQuoteBadge(
+                                                            source = h.quoteSource,
+                                                            priceType = h.quotePriceType,
+                                                            observedAtUtc = h.quoteObservedAtUtc,
+                                                            quality = h.quoteQuality,
+                                                            isZh = isZh,
+                                                        )
+                                                    } else {
+                                                        null
+                                                    }
                                                     Text(
                                                         text = buildString {
                                                             append(h.symbol)
@@ -609,6 +672,9 @@ fun OverviewScreen(
                                                             if (est != null && est.dataQuality != DataQuality.UNAVAILABLE) {
                                                                 append(if (isZh) " · 估 " else " · Est ")
                                                                 append(PrivacyFormatters.formatReturnBps(est.estimatedChangeBps))
+                                                            } else if (!quoteFreshnessLabel.isNullOrBlank()) {
+                                                                append(" · ")
+                                                                append(quoteFreshnessLabel)
                                                             }
                                                         },
                                                         style = GildstepType.tabularLabel,
@@ -618,16 +684,40 @@ fun OverviewScreen(
                                                     )
                                                 }
                                                 Column(horizontalAlignment = Alignment.End) {
-                                                    MaskedAmountText(
-                                                        amountMinor = h.marketValueBaseMinor,
-                                                        currency = state.baseCurrency,
-                                                        privacyMasked = privacyMasked,
-                                                        style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
-                                                        animated = false,
-                                                        autoResize = true,
-                                                    )
-                                                    if (h.returnBps != null) {
-                                                        PnlBadge(bps = h.returnBps)
+                                                    if (h.missingFx && !h.missingPrice) {
+                                                        if (h.marketValueNativeMinor != null) {
+                                                            MaskedAmountText(
+                                                                amountMinor = h.marketValueNativeMinor,
+                                                                currency = h.currency,
+                                                                privacyMasked = privacyMasked,
+                                                                style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                                                animated = false,
+                                                                autoResize = true,
+                                                            )
+                                                        }
+                                                        StatusPill(
+                                                            text = if (isZh) "缺少汇率" else "FX Pending",
+                                                            color = colors.statusWarn,
+                                                            backgroundColor = colors.statusWarnSoft,
+                                                        )
+                                                    } else if (h.missingPrice || h.marketValueBaseMinor == null) {
+                                                        StatusPill(
+                                                            text = stringResource(R.string.holdings_missing_price),
+                                                            color = colors.statusWarn,
+                                                            backgroundColor = colors.statusWarnSoft,
+                                                        )
+                                                    } else {
+                                                        MaskedAmountText(
+                                                            amountMinor = h.marketValueBaseMinor,
+                                                            currency = state.baseCurrency,
+                                                            privacyMasked = privacyMasked,
+                                                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                                            animated = false,
+                                                            autoResize = true,
+                                                        )
+                                                        if (h.returnBps != null) {
+                                                            PnlBadge(bps = h.returnBps)
+                                                        }
                                                     }
                                                 }
                                                 if (onEditHolding != null || onDeleteHolding != null) {

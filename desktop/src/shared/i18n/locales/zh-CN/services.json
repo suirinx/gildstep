@@ -55,7 +55,7 @@
   "syncDirectoryFailed": "网络磁盘同步目录校验失败（HTTP {{status}}）",
   "syncExistingWebdav": "网络磁盘同步连接与鉴权成功，检测到现有加密镜像（修订版 #{{revision}}）",
   "syncWritableWebdav": "网络磁盘同步连接与目录写入权限校验通过",
-  "syncDemoBlocked": "仅支持同步「真实账本 (gildstep.db)」，示范账本禁止写入云端同步目录",
+  "syncDemoBlocked": "仅支持同步「本机账本」，示范账本禁止写入云端同步目录",
   "syncNeedsPassphrase": "请先在下方设置至少 8 位的同步加密口令，或在本次推送时手动输入口令",
   "syncNeedsServer": "请先配置网络磁盘同步服务器地址",
   "syncOverwriteProof": "强制覆盖远端同步快照必须提供已核验的预期同步目标、预期版本与预期校验值",

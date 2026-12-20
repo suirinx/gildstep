@@ -23,6 +23,7 @@ import io.github.suirinx.gildstep.broker.BrokerTransactionItem
 import io.github.suirinx.gildstep.broker.BrokerWorkingOrderItem
 import io.github.suirinx.gildstep.broker.IbkrAuthStatus
 import io.github.suirinx.gildstep.broker.IbkrLiveConfig
+import io.github.suirinx.gildstep.broker.PendingBrokerOrderCheck
 import io.github.suirinx.gildstep.broker.PendingIbkrReply
 import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
@@ -84,6 +85,7 @@ data class BrokerConnectUiState(
     val isPreviewBusy: Boolean = false,
     val isMarketDataBusy: Boolean = false,
     val brokerReadOnlyLock: Boolean = true,
+    val brokerLiveTradingBetaEnabled: Boolean = false,
     val connectionSessionVersion: Long = 1L,
     val usMarketDataSource: UsMarketDataSource = UsMarketDataSource.PUBLIC,
     val schwabStatus: BrokerConnectionStatus = BrokerConnectionStatus(BrokerProviderId.SCHWAB, connected = false),
@@ -119,6 +121,12 @@ data class BrokerConnectUiState(
     val pendingIbkrReply: PendingIbkrReply? = null,
     val quoteQuerySymbol: String = "NVDA",
     val selectedInterval: BrokerPriceHistoryInterval = BrokerPriceHistoryInterval.D1,
+    val marketDataRequestedSymbol: String = "",
+    val marketDataFromDraft: Boolean = false,
+    val extendedQuoteFromDraft: Boolean = false,
+    val priceHistoryFromDraft: Boolean = false,
+    val publicChartFromDraft: Boolean = false,
+    val optionChainFromDraft: Boolean = false,
     val extendedQuote: BrokerExtendedQuote? = null,
     val priceHistory: BrokerPriceHistoryResponse? = null,
     val publicFallbackChartSnapshot: PublicMarketChartSnapshot? = null,
@@ -128,6 +136,7 @@ data class BrokerConnectUiState(
     val optionChainSectionStatus: String? = null,
     val statusCode: String? = null,
     val importedCount: Int = 0,
+    val legacyPendingBrokerChoiceRequired: Boolean = false,
 ) {
     /** Never pass a Schwab account hash into the IBKR account-selection endpoint. */
     internal fun ibkrOrderAccount(accounts: List<BrokerAccountSnapshot> = ibkrLiveAccounts): String? {
@@ -174,6 +183,39 @@ class BrokerConnectViewModel(
     val uiState: StateFlow<BrokerConnectUiState> = _uiState.asStateFlow()
 
     internal val orderNeedsCheck get() = container.brokerOrderGuard.needsCheck
+    internal val pendingOrderCheck get() = container.brokerOrderGuard.pendingCheck
+
+    private fun buildOrderCheckMeta(
+        provider: BrokerProviderId,
+        accountId: String,
+        side: String,
+        symbol: String,
+        orderId: String? = null,
+    ): PendingBrokerOrderCheck {
+        val snap = _uiState.value
+        val displayAcct = when (provider) {
+            BrokerProviderId.SCHWAB -> snap.schwabAccounts.firstOrNull {
+                it.accountHash == accountId || it.accountId == accountId
+            }?.accountId ?: accountId
+            BrokerProviderId.IBKR_LIVE -> snap.ibkrLiveAccounts.firstOrNull {
+                it.accountId == accountId
+            }?.accountId ?: accountId
+            BrokerProviderId.IBKR_FLEX -> accountId
+        }
+        val brokerName = when (provider) {
+            BrokerProviderId.SCHWAB -> "Schwab"
+            BrokerProviderId.IBKR_LIVE -> "IBKR"
+            BrokerProviderId.IBKR_FLEX -> "IBKR"
+        }
+        return PendingBrokerOrderCheck(
+            broker = brokerName,
+            maskedAccountSuffix = PendingBrokerOrderCheck.maskAccountSuffix(displayAcct),
+            timestampIso = Instant.now().toString(),
+            side = side.trim().uppercase(),
+            symbol = symbol.trim().uppercase(),
+            orderId = orderId?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
 
     fun acknowledgeOrderCheck() {
         if (container.lockManager.isLocked || _uiState.value.isBusy) return
@@ -201,25 +243,46 @@ class BrokerConnectViewModel(
     private var readableFeedJob: Job? = null
     private var marketDataJob: Job? = null
     private var probeJob: Job? = null
+    @Volatile
+    private var connectionStatusesLoaded: Boolean = false
+    @Volatile
+    private var readableScopesLoaded: Boolean = false
+    @Volatile
+    private var pendingOrdersFocusBroker: String? = null
+    @Volatile
+    private var privacyMaskedActive: Boolean = false
+    @Volatile
+    private var inFlightMarketDataFromDraft: Boolean = false
 
     init {
         refreshConnectionStatuses()
         viewModelScope.launch {
             val persistedScopes = runCatching { container.preferencesRepo.loadBrokerReadableScopes() }
                 .getOrDefault(BrokerReadableScopesConfig.defaults())
+            readableScopesLoaded = true
             _uiState.update { it.copy(readableScopes = persistedScopes) }
+            consumePendingOrdersFocusIfReady()
         }
         viewModelScope.launch {
             container.preferencesRepo.preferences.collectLatest { prefs ->
                 _uiState.update { cur ->
-                    val lockChanged = cur.brokerReadOnlyLock != prefs.brokerReadOnlyLock
-                    if (lockChanged) {
+                    val effectiveReadOnly = if (!prefs.brokerLiveTradingBetaEnabled) true else prefs.brokerReadOnlyLock
+                    val lockChanged = cur.brokerReadOnlyLock != effectiveReadOnly
+                    val betaChanged = cur.brokerLiveTradingBetaEnabled != prefs.brokerLiveTradingBetaEnabled
+                    val safeTab = if (!prefs.brokerLiveTradingBetaEnabled && cur.activeTab == BrokerConnectTab.LIVE_TRADE) {
+                        BrokerConnectTab.SCHWAB
+                    } else {
+                        cur.activeTab
+                    }
+                    if (lockChanged || betaChanged) {
                         val nextVer = connectionSessionVersion.incrementAndGet()
                         previewRequestVersion.incrementAndGet()
                         previewJob?.cancel()
                         cancelOrderJob?.cancel()
                         cur.copy(
-                            brokerReadOnlyLock = prefs.brokerReadOnlyLock,
+                            activeTab = safeTab,
+                            brokerReadOnlyLock = effectiveReadOnly,
+                            brokerLiveTradingBetaEnabled = prefs.brokerLiveTradingBetaEnabled,
                             usMarketDataSource = prefs.usMarketDataSource,
                             connectionSessionVersion = nextVer,
                             isPreviewBusy = false,
@@ -228,7 +291,9 @@ class BrokerConnectViewModel(
                         )
                     } else {
                         cur.copy(
-                            brokerReadOnlyLock = prefs.brokerReadOnlyLock,
+                            activeTab = safeTab,
+                            brokerReadOnlyLock = effectiveReadOnly,
+                            brokerLiveTradingBetaEnabled = prefs.brokerLiveTradingBetaEnabled,
                             usMarketDataSource = prefs.usMarketDataSource,
                         )
                     }
@@ -312,7 +377,56 @@ class BrokerConnectViewModel(
         )
         marketDataJob?.cancel()
         marketDataJob = null
-        _uiState.update { it.copy(isBusy = false, isPreviewBusy = false, isMarketDataBusy = false, isLoadingReadableFeed = false) }
+        inFlightMarketDataFromDraft = false
+        pendingOrdersFocusBroker = null
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                isPreviewBusy = false,
+                isMarketDataBusy = false,
+                isLoadingReadableFeed = false,
+                quoteQuerySymbol = "",
+                marketDataRequestedSymbol = "",
+                marketDataFromDraft = false,
+                extendedQuoteFromDraft = false,
+                priceHistoryFromDraft = false,
+                publicChartFromDraft = false,
+                optionChainFromDraft = false,
+                extendedQuote = null,
+                priceHistory = null,
+                publicFallbackChartSnapshot = null,
+                optionChain = null,
+                legacyPendingBrokerChoiceRequired = false,
+                orderDraft = it.orderDraft.copy(symbol = ""),
+            )
+        }
+    }
+
+    /**
+     * Synchronizes Privacy Mask visibility state into the ViewModel and immediately cancels/discards
+     * any in-flight sensitive order preview or draft-linked market data request when Privacy Mask
+     * is enabled.
+     */
+    fun onPrivacyMaskChanged(privacyMasked: Boolean) {
+        privacyMaskedActive = privacyMasked
+        if (!privacyMasked) return
+        previewRequestVersion.incrementAndGet()
+        previewJob?.cancel()
+        previewJob = null
+        val cancelDraftMarketData = inFlightMarketDataFromDraft
+        if (cancelDraftMarketData) {
+            marketDataRequestVersion.incrementAndGet()
+            marketDataJob?.cancel()
+            marketDataJob = null
+            inFlightMarketDataFromDraft = false
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                isPreviewBusy = false,
+                orderPreview = null,
+                isMarketDataBusy = if (cancelDraftMarketData) false else cur.isMarketDataBusy,
+            )
+        }
     }
 
     fun revokeSensitiveStateOnLock() = clearSensitiveTransientState()
@@ -451,7 +565,73 @@ class BrokerConnectViewModel(
     }
 
     fun selectTab(tab: BrokerConnectTab) {
+        if (tab == BrokerConnectTab.LIVE_TRADE && !_uiState.value.brokerLiveTradingBetaEnabled) {
+            return
+        }
         _uiState.update { it.copy(activeTab = tab, snapshotImportPreview = emptyList()) }
+    }
+
+    /**
+     * Switches to the matching broker orders tab (`SCHWAB` or `IBKR_FLEX`) ONLY for explicit
+     * broker identifiers (`SCHWAB` / `IBKR`) and triggers a read-only refresh once async
+     * connection & readable-scope initialization completes (works even when Beta is OFF).
+     * For legacy boolean-only pending checks with blank/unknown broker, never blindly defaults
+     * to Schwab — surfaces an explicit broker selector notice instead.
+     */
+    fun focusBrokerOrders(broker: String) {
+        val norm = broker.trim().uppercase()
+        val targetBroker = when {
+            norm == "SCHWAB" || norm.contains("SCHWAB") -> "SCHWAB"
+            norm == "IBKR" || norm.contains("IBKR") -> "IBKR"
+            else -> null
+        }
+        if (targetBroker == null) {
+            pendingOrdersFocusBroker = null
+            _uiState.update { it.copy(legacyPendingBrokerChoiceRequired = true) }
+            return
+        }
+        val targetTab = if (targetBroker == "IBKR") BrokerConnectTab.IBKR_FLEX else BrokerConnectTab.SCHWAB
+        _uiState.update {
+            it.copy(
+                activeTab = targetTab,
+                snapshotImportPreview = emptyList(),
+                legacyPendingBrokerChoiceRequired = false,
+            )
+        }
+        pendingOrdersFocusBroker = targetBroker
+        consumePendingOrdersFocusIfReady()
+    }
+
+    private fun consumePendingOrdersFocusIfReady() {
+        if (!connectionStatusesLoaded || !readableScopesLoaded) return
+        val broker = pendingOrdersFocusBroker ?: return
+        pendingOrdersFocusBroker = null
+        val snap = _uiState.value
+        if (broker == "SCHWAB" && snap.schwabStatus.connected) {
+            val scopes = snap.readableScopes.schwab
+            if (!scopes.accountsAndBalances || !scopes.orders) {
+                _uiState.update {
+                    it.copy(
+                        partialSyncWarning = "BROKER_ORDERS_SCOPE_DISABLED",
+                        statusCode = "BROKER_ORDERS_SCOPE_DISABLED",
+                    )
+                }
+                return
+            }
+            refreshSchwabAccountsAndOrders()
+        } else if (broker == "IBKR" && snap.ibkrLiveStatus.connected) {
+            val scopes = snap.readableScopes.ibkrGateway
+            if (!scopes.orders || (!scopes.accountsAndBalances && snap.ibkrOrderAccount().isNullOrBlank())) {
+                _uiState.update {
+                    it.copy(
+                        partialSyncWarning = "BROKER_ORDERS_SCOPE_DISABLED",
+                        statusCode = "BROKER_ORDERS_SCOPE_DISABLED",
+                    )
+                }
+                return
+            }
+            refreshIbkrLiveAccountsAndOrders()
+        }
     }
 
     fun refreshConnectionStatuses() {
@@ -464,6 +644,7 @@ class BrokerConnectViewModel(
                 listOf(schwab, ibkrFlex, ibkrLive) to ibkrCfg
             }
             val (statuses, ibkrCfg) = triple
+            connectionStatusesLoaded = true
             _uiState.update {
                 it.copy(
                     schwabStatus = statuses[0],
@@ -473,21 +654,27 @@ class BrokerConnectViewModel(
                     ibkrLiveConfigLoaded = true,
                 )
             }
+            consumePendingOrdersFocusIfReady()
         }
     }
 
     fun toggleReadOnlyLock(locked: Boolean) {
+        if (!locked && !_uiState.value.brokerLiveTradingBetaEnabled) {
+            _uiState.update { it.copy(statusCode = "LIVE_TRADING_BETA_DISABLED") }
+            return
+        }
         advanceSessionAndRevokeTransient()
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
-            container.preferencesRepo.update { it.copy(brokerReadOnlyLock = locked) }
+            val effectiveLocked = if (!container.preferencesRepo.preferences.value.brokerLiveTradingBetaEnabled) true else locked
+            container.preferencesRepo.update { it.copy(brokerReadOnlyLock = effectiveLocked) }
             container.notifyPreferencesChanged()
             _uiState.update {
                 it.copy(
-                    brokerReadOnlyLock = locked,
+                    brokerReadOnlyLock = effectiveLocked,
                     orderPreview = null,
                     pendingIbkrReply = null,
-                    statusCode = if (locked) "READ_ONLY_LOCK_ON" else "READ_ONLY_LOCK_OFF",
+                    statusCode = if (effectiveLocked) "READ_ONLY_LOCK_ON" else "READ_ONLY_LOCK_OFF",
                 )
             }
         }
@@ -667,7 +854,12 @@ class BrokerConnectViewModel(
                 orderDraft = cleanedDraft,
                 partialSyncWarning = combinedWarning,
                 statusCode = if (preserveStatusCode) cur.statusCode else {
-                    if (combinedWarning != null) "IBKR_LIVE_PARTIAL_SYNC" else "IBKR_LIVE_SYNCED"
+                    when {
+                        combinedWarning != null -> "IBKR_LIVE_PARTIAL_SYNC"
+                        !scopes.orders && (!scopes.accountsAndBalances || orderNeedsCheck.value) -> "BROKER_ORDERS_SCOPE_DISABLED"
+                        !scopes.orders -> "IBKR_LIVE_ACCOUNTS_SYNCED_ORDERS_DISABLED"
+                        else -> "IBKR_LIVE_SYNCED"
+                    }
                 },
             )
         }
@@ -848,8 +1040,7 @@ class BrokerConnectViewModel(
                 BrokerProviderId.IBKR_FLEX -> ""
             }
             cur.copy(
-                activeTab = BrokerConnectTab.LIVE_TRADE,
-                quoteQuerySymbol = cleanSym.ifBlank { cur.quoteQuerySymbol },
+                activeTab = if (cur.brokerLiveTradingBetaEnabled) BrokerConnectTab.LIVE_TRADE else BrokerConnectTab.QUOTES_AND_OPTIONS,
                 orderDraft = cur.orderDraft.copy(
                     provider = targetProvider,
                     accountId = defaultAcct.ifBlank { cur.orderDraft.accountId.takeIf { cur.orderDraft.provider == targetProvider }.orEmpty() },
@@ -869,8 +1060,25 @@ class BrokerConnectViewModel(
      * - Releases `isPreviewBusy` in `finally` whenever the owning request finishes or is superseded.
      * - Binds `sessionVersion` and `endpointFingerprint` into the returned `BrokerOrderPreviewResult`.
      */
-    fun previewLiveOrder() {
+    fun previewLiveOrder(privacyMasked: Boolean = false) {
         val snap = _uiState.value
+        if (!snap.brokerLiveTradingBetaEnabled) {
+            _uiState.update { it.copy(orderPreview = null, statusCode = "LIVE_TRADING_BETA_DISABLED") }
+            return
+        }
+        if (privacyMasked || privacyMaskedActive) {
+            previewRequestVersion.incrementAndGet()
+            previewJob?.cancel()
+            previewJob = null
+            _uiState.update {
+                it.copy(
+                    isPreviewBusy = false,
+                    orderPreview = null,
+                    statusCode = "PRIVACY_MASK_BLOCKS_PREVIEW",
+                )
+            }
+            return
+        }
         if (snap.isBusy || snap.pendingIbkrReply != null) return
         val draft = snap.orderDraft
         val cleanSym = draft.symbol.trim().uppercase()
@@ -921,6 +1129,9 @@ class BrokerConnectViewModel(
                 )
             }
             try {
+                if (privacyMaskedActive || container.lockManager.isLocked) {
+                    return@launch
+                }
                 val preview = withContext(Dispatchers.IO) {
                     when (resolvedDraft.provider) {
                         BrokerProviderId.SCHWAB -> container.schwabClient.previewOrder(effectiveAcct, resolvedDraft)
@@ -933,7 +1144,11 @@ class BrokerConnectViewModel(
                         BrokerProviderId.IBKR_FLEX -> throw BrokerApiException("READ_ONLY_PROVIDER", "Flex Web Service is read-only")
                     }
                 }
-                if (previewRequestVersion.get() != reqVersion || connectionSessionVersion.get() != reqSessionVer) {
+                if (previewRequestVersion.get() != reqVersion ||
+                    connectionSessionVersion.get() != reqSessionVer ||
+                    privacyMaskedActive ||
+                    container.lockManager.isLocked
+                ) {
                     return@launch
                 }
                 val stamped = preview.copy(previewVersion = reqVersion, sessionVersion = reqSessionVer)
@@ -967,6 +1182,10 @@ class BrokerConnectViewModel(
 
     fun submitLiveOrder(privacyMasked: Boolean = false) {
         val snap = _uiState.value
+        if (!snap.brokerLiveTradingBetaEnabled) {
+            _uiState.update { it.copy(orderPreview = null, statusCode = "LIVE_TRADING_BETA_DISABLED") }
+            return
+        }
         if (privacyMasked) {
             _uiState.update { it.copy(statusCode = "PRIVACY_MASK_BLOCKS_SUBMIT") }
             return
@@ -1017,12 +1236,18 @@ class BrokerConnectViewModel(
         val submitSessionVer = currentSess
         submitJob = viewModelScope.launch {
             try {
-                if (container.lockManager.isLocked || _uiState.value.brokerReadOnlyLock || connectionSessionVersion.get() != submitSessionVer || !currentCoroutineContext().isActive) {
-                    _uiState.update { it.copy(statusCode = "SESSION_ENDPOINT_CHANGED") }
+                if (container.lockManager.isLocked || !_uiState.value.brokerLiveTradingBetaEnabled || _uiState.value.brokerReadOnlyLock || connectionSessionVersion.get() != submitSessionVer || !currentCoroutineContext().isActive) {
+                    _uiState.update { it.copy(statusCode = if (!_uiState.value.brokerLiveTradingBetaEnabled) "LIVE_TRADING_BETA_DISABLED" else "SESSION_ENDPOINT_CHANGED") }
                     return@launch
                 }
                 val receipt = container.brokerOrderGuard.dispatch<BrokerOrderReceipt>(
                     confirmed = { !it.requiresReconciliation && connectionSessionVersion.get() == submitSessionVer },
+                    meta = buildOrderCheckMeta(
+                        provider = frozen.provider,
+                        accountId = frozen.accountId,
+                        side = frozen.side.name,
+                        symbol = frozen.symbol,
+                    ),
                 ) {
                     currentCoroutineContext().ensureActive()
                     when (frozen.provider) {
@@ -1099,6 +1324,10 @@ class BrokerConnectViewModel(
      */
     fun confirmIbkrOrderReply(replyId: String, privacyMasked: Boolean = false) {
         val snap = _uiState.value
+        if (!snap.brokerLiveTradingBetaEnabled) {
+            _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "LIVE_TRADING_BETA_DISABLED") }
+            return
+        }
         if (privacyMasked) {
             _uiState.update { it.copy(statusCode = "PRIVACY_MASK_BLOCKS_SUBMIT") }
             return
@@ -1137,6 +1366,12 @@ class BrokerConnectViewModel(
             try {
                 val receipt = container.brokerOrderGuard.dispatch<BrokerOrderReceipt>(
                     confirmed = { !it.requiresReconciliation && connectionSessionVersion.get() == pending.sessionVersion },
+                    meta = buildOrderCheckMeta(
+                        provider = BrokerProviderId.IBKR_LIVE,
+                        accountId = pending.accountId,
+                        side = pending.frozenDraft.side.name,
+                        symbol = pending.frozenDraft.symbol,
+                    ),
                 ) {
                     container.androidIbkrLiveClient.confirmOrderReply(
                         replyId = pending.replyId,
@@ -1200,6 +1435,10 @@ class BrokerConnectViewModel(
             null
         },
     ) {
+        if (!_uiState.value.brokerLiveTradingBetaEnabled) {
+            _uiState.update { it.copy(statusCode = "LIVE_TRADING_BETA_DISABLED") }
+            return
+        }
         if (privacyMasked) {
             _uiState.update { it.copy(statusCode = "PRIVACY_MASK_BLOCKS_SUBMIT") }
             return
@@ -1226,12 +1465,19 @@ class BrokerConnectViewModel(
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
             try {
-                if (container.lockManager.isLocked || _uiState.value.brokerReadOnlyLock || connectionSessionVersion.get() != expectedSessionVersion || !currentCoroutineContext().isActive) {
-                    _uiState.update { it.copy(statusCode = "SESSION_ENDPOINT_CHANGED") }
+                if (container.lockManager.isLocked || !_uiState.value.brokerLiveTradingBetaEnabled || _uiState.value.brokerReadOnlyLock || connectionSessionVersion.get() != expectedSessionVersion || !currentCoroutineContext().isActive) {
+                    _uiState.update { it.copy(statusCode = if (!_uiState.value.brokerLiveTradingBetaEnabled) "LIVE_TRADING_BETA_DISABLED" else "SESSION_ENDPOINT_CHANGED") }
                     return@launch
                 }
                 val cancelStatus = container.brokerOrderGuard.dispatch<String>(
                     confirmed = { it != "UNVERIFIED_RECONCILE_REQUIRED" && connectionSessionVersion.get() == expectedSessionVersion },
+                    meta = buildOrderCheckMeta(
+                        provider = provider,
+                        accountId = cleanAcct,
+                        side = expectedSide?.takeIf { it.isNotBlank() }?.let { "CANCEL $it" } ?: "CANCEL",
+                        symbol = expectedSymbol.orEmpty(),
+                        orderId = orderId,
+                    ),
                 ) {
                     currentCoroutineContext().ensureActive()
                     when (provider) {
@@ -1275,6 +1521,10 @@ class BrokerConnectViewModel(
     }
 
     fun replaceSchwabOrder(accountHash: String, orderId: String, draft: BrokerOrderDraft) {
+        if (!_uiState.value.brokerLiveTradingBetaEnabled) {
+            _uiState.update { it.copy(statusCode = "LIVE_TRADING_BETA_DISABLED") }
+            return
+        }
         if (_uiState.value.brokerReadOnlyLock) {
             _uiState.update { it.copy(statusCode = "ORDER_LIMIT_ZERO_LOCKED") }
             return
@@ -1285,6 +1535,13 @@ class BrokerConnectViewModel(
             try {
                 val receipt = container.brokerOrderGuard.dispatch<BrokerOrderReceipt>(
                     confirmed = { !it.requiresReconciliation },
+                    meta = buildOrderCheckMeta(
+                        provider = BrokerProviderId.SCHWAB,
+                        accountId = accountHash,
+                        side = "REPLACE ${draft.side.name}",
+                        symbol = draft.symbol,
+                        orderId = orderId,
+                    ),
                 ) {
                     container.schwabClient.replaceOrder(accountHash, orderId, draft)
                 }
@@ -1813,7 +2070,16 @@ class BrokerConnectViewModel(
                 orderDraft = cleanedDraft,
                 partialSyncWarning = res.warning,
                 statusCode = if (preserveStatusCode) cur.statusCode else {
-                    if (res.warning != null) "SCHWAB_PARTIAL_SYNC" else "SCHWAB_SYNCED"
+                    when {
+                        res.warning != null -> if (res.warning == "DISABLED_BY_USER" && orderNeedsCheck.value) {
+                            "BROKER_ORDERS_SCOPE_DISABLED"
+                        } else {
+                            "SCHWAB_PARTIAL_SYNC"
+                        }
+                        !scopes.orders && orderNeedsCheck.value -> "BROKER_ORDERS_SCOPE_DISABLED"
+                        !scopes.orders -> "SCHWAB_ACCOUNTS_SYNCED_ORDERS_DISABLED"
+                        else -> "SCHWAB_SYNCED"
+                    }
                 },
             )
         }
@@ -1862,15 +2128,25 @@ class BrokerConnectViewModel(
     fun loadSchwabMarketData(
         symbol: String = _uiState.value.quoteQuerySymbol,
         interval: BrokerPriceHistoryInterval = _uiState.value.selectedInterval,
+        fromDraft: Boolean = false,
+        privacyMasked: Boolean = false,
     ) {
         val norm = UsStockNamePolicy.normalizeUsSymbol(symbol)
         if (norm.isBlank()) return
+        val draftSym = _uiState.value.orderDraft.symbol.trim()
+        val linkedToDraft = fromDraft || (draftSym.isNotBlank() && norm.equals(draftSym, ignoreCase = true))
+        if ((privacyMasked || privacyMaskedActive) && linkedToDraft) {
+            return
+        }
         val reqVersion = marketDataRequestVersion.incrementAndGet()
         marketDataJob?.cancel()
+        inFlightMarketDataFromDraft = linkedToDraft
         _uiState.update {
             it.copy(
-                quoteQuerySymbol = norm,
+                quoteQuerySymbol = if (fromDraft) it.quoteQuerySymbol else norm,
                 selectedInterval = interval,
+                marketDataRequestedSymbol = norm,
+                marketDataFromDraft = linkedToDraft,
                 isMarketDataBusy = true,
                 quoteSectionStatus = null,
                 klineSectionStatus = null,
@@ -2004,13 +2280,19 @@ class BrokerConnectViewModel(
                     )
                 }
 
-                if (marketDataRequestVersion.get() != reqVersion) return@launch
+                if (marketDataRequestVersion.get() != reqVersion || (linkedToDraft && privacyMaskedActive)) return@launch
                 val overallCode = when {
                     bundle.quoteStatus.endsWith("OK") && bundle.klineStatus.endsWith("OK") -> "MARKET_DATA_LOADED"
                     else -> "MARKET_DATA_PARTIAL"
                 }
                 _uiState.update {
                     it.copy(
+                        marketDataRequestedSymbol = norm,
+                        marketDataFromDraft = linkedToDraft,
+                        extendedQuoteFromDraft = linkedToDraft,
+                        priceHistoryFromDraft = linkedToDraft,
+                        publicChartFromDraft = linkedToDraft,
+                        optionChainFromDraft = linkedToDraft,
                         extendedQuote = bundle.quote,
                         priceHistory = bundle.history,
                         publicFallbackChartSnapshot = bundle.publicChart,
@@ -2029,6 +2311,7 @@ class BrokerConnectViewModel(
                 }
             } finally {
                 if (marketDataRequestVersion.get() == reqVersion) {
+                    inFlightMarketDataFromDraft = false
                     _uiState.update { it.copy(isMarketDataBusy = false) }
                 }
             }

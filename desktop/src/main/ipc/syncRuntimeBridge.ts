@@ -65,6 +65,10 @@ import {
   type TailscaleServeStatusResult,
   type TrustedDeviceRecord
 } from '../services/sync'
+import {
+  assertPolicyOutboundUrl,
+  computeWebDavCredentialBindingKey
+} from '../services/sync/NetworkPolicies'
 
 export { SYNC_GDRIVE_SESSION_PARTITION, SYNC_WEBDAV_SESSION_PARTITION }
 
@@ -86,12 +90,25 @@ export const SYNC_V1_CHANNELS = {
   MIGRATE_GDRIVE_BYO: 'syncV1:migrateGdriveByo'
 } as const
 
+export interface SyncDestinationProgress {
+  id: string
+  transportId: SyncTransportId
+  deliveryScope?: string | null
+  label: string
+  lastSyncedAt: string | null
+  pendingUploadCount: number | null
+  status: 'synced' | 'not_synced' | 'pending' | 'listening' | 'reauth_required' | 'error' | 'idle'
+  canRetry: boolean
+  lastError?: string | null
+}
+
 export interface DesktopSyncV1Status {
   ledgerId: string | null
   activeKeyEpoch: number
   openConflicts: number
   pendingOutboxCount: number
   trustedDevices: TrustedDeviceRecord[]
+  destinations: SyncDestinationProgress[]
   directServer: {
     running: boolean
     policy: 'TailscalePolicy' | 'LocalLanPolicy' | null
@@ -122,6 +139,7 @@ interface PersistedDesktopSyncConfig {
   webdavUrl: string
   webdavUsername: string
   webdavRemoteDir: string
+  webdavCredentialBindingKey: string | null
   allowLocalHttpWebdav: boolean
   deviceName: string
   maxSnapshots: number
@@ -138,6 +156,7 @@ const DEFAULT_SYNC_CONFIG: PersistedDesktopSyncConfig = {
   webdavUrl: '',
   webdavUsername: '',
   webdavRemoteDir: 'Gildstep-Sync',
+  webdavCredentialBindingKey: null,
   allowLocalHttpWebdav: false,
   deviceName: os.hostname() || 'Windows Desktop',
   maxSnapshots: 15,
@@ -227,6 +246,9 @@ export class DesktopSyncRuntime {
   private boundEngine: SqliteEngine | null = null
   private syncBundle: GildstepSyncEngineBundle | null = null
   private gdriveOAuth: GoogleDriveOAuth | null = null
+  private registeredGdriveKey: string | null = null
+  private registeredGdriveTransport: GoogleDriveTransport | null = null
+  private webdavCredentialState: 'unset' | 'available' | 'reauth_required' = 'unset'
   private onStateMaterializedCallback: (() => void) | null = null
 
   public setOnStateMaterialized(cb: (() => void) | null): void {
@@ -278,24 +300,52 @@ export class DesktopSyncRuntime {
     fs.renameSync(tmpPath, this.configPath)
   }
 
-  private readWebdavPassword(): string | null {
+  private readWebdavCredentialRecord(): { password: string; bindingKey: string } | null {
     if (!fs.existsSync(this.webdavSecretPath)) return null
     if (!isSafeStorageAvailableSync(this.safeStorage) || !this.safeStorage) return null
     try {
       const raw = Buffer.from(fs.readFileSync(this.webdavSecretPath, 'utf8'), 'base64')
-      return safeStorageDecryptSync(this.safeStorage, raw)
+      const decrypted = safeStorageDecryptSync(this.safeStorage, raw)
+      // Single atomic versioned payload { version: 1, password, bindingKey } — legacy unbound plaintext rejects to reauth_required
+      const parsed = JSON.parse(decrypted) as {
+        version?: unknown
+        password?: unknown
+        bindingKey?: unknown
+      }
+      if (
+        parsed &&
+        parsed.version === 1 &&
+        typeof parsed.password === 'string' &&
+        parsed.password.length > 0 &&
+        typeof parsed.bindingKey === 'string' &&
+        parsed.bindingKey.trim().length > 0
+      ) {
+        return {
+          password: parsed.password,
+          bindingKey: parsed.bindingKey.trim()
+        }
+      }
+      return null
     } catch {
       return null
     }
   }
 
-  private persistWebdavPassword(password: string): void {
+  private persistWebdavCredentialRecord(password: string, bindingKey: string): void {
     if (!isSafeStorageAvailableSync(this.safeStorage) || !this.safeStorage) {
       throw new Error('Windows safeStorage unavailable; refusing to persist WebDAV password in plaintext')
     }
     fs.mkdirSync(this.securityDir, { recursive: true })
-    const encrypted = safeStorageEncryptSync(this.safeStorage, password)
-    fs.writeFileSync(this.webdavSecretPath, encrypted.toString('base64'), 'utf8')
+    const payload = JSON.stringify({
+      version: 1,
+      password,
+      bindingKey
+    })
+    const encrypted = safeStorageEncryptSync(this.safeStorage, payload)
+    // Atomic write-temp + rename so password + bindingKey are NEVER torn across two files!
+    const tmpPath = `${this.webdavSecretPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+    fs.writeFileSync(tmpPath, encrypted.toString('base64'), 'utf8')
+    fs.renameSync(tmpPath, this.webdavSecretPath)
   }
 
   private clearWebdavPassword(): void {
@@ -354,6 +404,76 @@ export class DesktopSyncRuntime {
     return this.gdriveOAuth
   }
 
+  private computeWebdavBaseUrl(): string {
+    return this.config.webdavRemoteDir.trim()
+      ? `${this.config.webdavUrl.replace(/\/+$/, '')}/${this.config.webdavRemoteDir.replace(/^\/+|\/+$/g, '')}`
+      : this.config.webdavUrl.trim()
+  }
+
+  private computeGdriveBindingKey(ledgerId: string): string | null {
+    const tokens = this.gdriveOAuth?.loadTokens() ?? null
+    if (!tokens) return null
+    const tokenRecord = tokens as unknown as {
+      accountId?: string
+      accountEmail?: string
+      sub?: string
+      refreshToken?: string
+      accessToken?: string
+    }
+    const stableAccount =
+      tokenRecord.accountId?.trim() ||
+      tokenRecord.sub?.trim() ||
+      tokenRecord.accountEmail?.trim() ||
+      ''
+    const nonBlankToken =
+      tokenRecord.refreshToken?.trim() || tokenRecord.accessToken?.trim() || ''
+    if (!stableAccount && !nonBlankToken) {
+      // Refuse to register or collide across accounts when both tokens are blank
+      return null
+    }
+    const creds = this.gdriveOAuth?.loadActiveCredentials() ?? null
+    return crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify([
+          ledgerId,
+          creds?.clientId ?? '',
+          stableAccount || nonBlankToken
+        ])
+      )
+      .digest('hex')
+  }
+
+  private readPersistedGdriveFolderId(bindingKey: string): string | null {
+    const engine = this.boundEngine
+    if (!engine || !engine.isOpen()) return null
+    const row = engine.get<{ value_json: string }>(
+      'SELECT value_json FROM local_preferences WHERE key = ?',
+      `sync.gdrive.folder.${bindingKey}`
+    )
+    if (!row?.value_json) return null
+    try {
+      const parsed = JSON.parse(row.value_json) as { folderId?: unknown }
+      return typeof parsed.folderId === 'string' && parsed.folderId.trim()
+        ? parsed.folderId.trim()
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  private writePersistedGdriveFolderId(bindingKey: string, folderId: string): void {
+    const engine = this.boundEngine
+    if (!engine || !engine.isOpen() || engine.isFrozenReadOnly()) return
+    engine.run(
+      `INSERT INTO local_preferences (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      `sync.gdrive.folder.${bindingKey}`,
+      JSON.stringify({ folderId }),
+      this.nowProvider().toISOString()
+    )
+  }
+
   private refreshRegisteredTransports(): void {
     const bundle = this.syncBundle
     if (!bundle) return
@@ -370,40 +490,79 @@ export class DesktopSyncRuntime {
       bundle.coordinator.unregisterTransport('folder_saf')
     }
 
+    const hasSavedWebdavSecret = fs.existsSync(this.webdavSecretPath)
     if (this.config.webdavUrl.trim()) {
-      const password = this.readWebdavPassword()
-      if (password !== null) {
+      const cred = this.readWebdavCredentialRecord()
+      if (!cred) {
+        // Absent, unreadable, or legacy unbound password -> unregister and require re-auth if secret file exists
+        bundle.coordinator.unregisterTransport('webdav')
+        this.webdavCredentialState = hasSavedWebdavSecret ? 'reauth_required' : 'unset'
+      } else {
         try {
-          const baseUrl = this.config.webdavRemoteDir.trim()
-            ? `${this.config.webdavUrl.replace(/\/+$/, '')}/${this.config.webdavRemoteDir.replace(/^\/+|\/+$/g, '')}`
-            : this.config.webdavUrl.trim()
-          bundle.coordinator.registerTransport(
-            new WebDavTransport({
-              baseUrl,
-              username: this.config.webdavUsername,
-              password,
-              ledgerId,
-              allowPlaintextLanHttp: this.config.allowLocalHttpWebdav,
-              fetchFn: buildSessionFetch(this.webdavSession)
+          const baseUrl = this.computeWebdavBaseUrl()
+          const currentBinding = computeWebDavCredentialBindingKey(
+            assertPolicyOutboundUrl('WebDavPolicy', baseUrl, {
+              allowPlaintextLanHttp: this.config.allowLocalHttpWebdav
             })
+              .toString()
+              .replace(/\/+$/, ''),
+            this.config.webdavUsername
           )
+          if (cred.bindingKey !== currentBinding) {
+            bundle.coordinator.unregisterTransport('webdav')
+            this.webdavCredentialState = 'reauth_required'
+          } else {
+            bundle.coordinator.registerTransport(
+              new WebDavTransport({
+                baseUrl,
+                username: this.config.webdavUsername,
+                password: cred.password,
+                ledgerId,
+                allowPlaintextLanHttp: this.config.allowLocalHttpWebdav,
+                expectedCredentialBindingKey: cred.bindingKey,
+                fetchFn: buildSessionFetch(this.webdavSession)
+              })
+            )
+            this.webdavCredentialState = 'available'
+          }
         } catch {
           bundle.coordinator.unregisterTransport('webdav')
+          this.webdavCredentialState = 'reauth_required'
         }
       }
     } else {
       bundle.coordinator.unregisterTransport('webdav')
+      this.webdavCredentialState = hasSavedWebdavSecret
+        ? this.readWebdavCredentialRecord()
+          ? 'available'
+          : 'reauth_required'
+        : 'unset'
     }
 
-    if (this.gdriveOAuth && this.gdriveOAuth.loadTokens()) {
-      bundle.coordinator.registerTransport(
-        new GoogleDriveTransport({
+    const gdriveKey = this.computeGdriveBindingKey(ledgerId)
+    if (this.gdriveOAuth && gdriveKey) {
+      if (this.registeredGdriveTransport && this.registeredGdriveKey === gdriveKey) {
+        // Reuse already-registered connected transport instance so resolved vaultFolderId deliveryScope stays intact
+        bundle.coordinator.registerTransport(this.registeredGdriveTransport)
+      } else {
+        const persistedFolderId = this.readPersistedGdriveFolderId(gdriveKey)
+        const gdriveTransport = new GoogleDriveTransport({
           oauth: this.gdriveOAuth,
           ledgerId,
+          initialVaultFolderId: persistedFolderId,
+          accountBindingKey: gdriveKey,
+          onVaultFolderResolved: (folderId) => {
+            this.writePersistedGdriveFolderId(gdriveKey, folderId)
+          },
           fetchFn: buildSessionFetch(this.gdriveSession)
         })
-      )
+        this.registeredGdriveKey = gdriveKey
+        this.registeredGdriveTransport = gdriveTransport
+        bundle.coordinator.registerTransport(gdriveTransport)
+      }
     } else {
+      this.registeredGdriveKey = null
+      this.registeredGdriveTransport = null
       bundle.coordinator.unregisterTransport('google_drive')
     }
 
@@ -504,6 +663,8 @@ export class DesktopSyncRuntime {
     this.boundEngine = null
     this.syncBundle = null
     this.gdriveOAuth = null
+    this.registeredGdriveKey = null
+    this.registeredGdriveTransport = null
   }
 
   public async dispose(): Promise<void> {
@@ -517,6 +678,8 @@ export class DesktopSyncRuntime {
     this.boundEngine = null
     this.syncBundle = null
     this.gdriveOAuth = null
+    this.registeredGdriveKey = null
+    this.registeredGdriveTransport = null
   }
 
   // -------------------------------------------------------------------------
@@ -534,11 +697,133 @@ export class DesktopSyncRuntime {
 
   public getSyncV1Status(): DesktopSyncV1Status {
     const bundle = this.getBundle()
+    if (bundle) {
+      this.refreshRegisteredTransports()
+    }
     const gdrive = this.gdriveOAuth
     const activeCreds = gdrive?.loadActiveCredentials() ?? null
     const tokens = gdrive?.loadTokens() ?? null
     const bound = this.directServer?.getBoundAddress() ?? null
     const status = bundle ? bundle.coordinator.getStatus() : null
+
+    const destinations: SyncDestinationProgress[] = (status?.destinations ?? []).map((dest) => {
+      let label: string
+      switch (dest.transportId) {
+        case 'tailscale':
+          label = this.config.tailscalePeerUrl
+            ? `Tailscale (${this.config.tailscalePeerUrl})`
+            : 'Tailscale'
+          break
+        case 'lan':
+          label = bound ? `LAN (${bound.host}:${bound.port})` : 'LAN'
+          break
+        case 'google_drive':
+          label = 'Google Drive'
+          break
+        case 'webdav':
+          label = this.config.webdavUrl ? `WebDAV (${this.config.webdavUrl})` : 'WebDAV'
+          break
+        case 'folder_saf':
+          label = this.config.folderPath ? `Sync Folder (${path.basename(this.config.folderPath)})` : 'Sync Folder'
+          break
+      }
+      return {
+        id: dest.transportId,
+        transportId: dest.transportId,
+        deliveryScope: dest.deliveryScope,
+        label,
+        lastSyncedAt: dest.lastSyncedAt,
+        pendingUploadCount: dest.pendingUploadCount,
+        status: dest.status,
+        canRetry: true,
+        lastError: dest.lastError
+      }
+    })
+
+    // Surface non-retryable reauth_required row when WebDAV target has missing/mismatched credential binding
+    if (
+      this.config.webdavUrl.trim() &&
+      this.webdavCredentialState === 'reauth_required' &&
+      !destinations.some((d) => d.transportId === 'webdav')
+    ) {
+      destinations.push({
+        id: 'webdav',
+        transportId: 'webdav',
+        deliveryScope: null,
+        label: `WebDAV (${this.config.webdavUrl})`,
+        lastSyncedAt: null,
+        pendingUploadCount: null,
+        status: 'reauth_required',
+        canRetry: false,
+        lastError: 'WebDAV credentials require re-authorization for this target'
+      })
+    }
+
+    // Enumerate passive server-side per-peer progress persisted by SyncHttpServer.handleAck()
+    if (bundle && this.boundEngine && this.boundEngine.isOpen()) {
+      const ledgerId = bundle.identity.ledgerId
+      const localDeviceId = bundle.identity.deviceId
+      const activePeers = (status?.trustedDevices ?? []).filter(
+        (dev) => dev.status === 'active' && dev.deviceId !== localDeviceId
+      )
+      for (const peer of activePeers) {
+        for (const serverTransportId of ['tailscale', 'lan'] as const) {
+          const peerScope =
+            'sync.delivery.' +
+            crypto
+              .createHash('sha256')
+              .update(JSON.stringify([ledgerId, serverTransportId, `peer:${peer.deviceId}`]))
+              .digest('hex')
+          const metaKey = 'sync.dest.meta.' + peerScope.slice('sync.delivery.'.length)
+          const metaRow = this.boundEngine.get<{ value_json: string }>(
+            'SELECT value_json FROM local_preferences WHERE key = ?',
+            metaKey
+          )
+          if (!metaRow?.value_json) continue
+          let lastSyncedAt: string | null = null
+          try {
+            const parsed = JSON.parse(metaRow.value_json) as { lastSuccessfulSyncAt?: unknown }
+            if (typeof parsed.lastSuccessfulSyncAt === 'string' && parsed.lastSuccessfulSyncAt.trim()) {
+              lastSyncedAt = parsed.lastSuccessfulSyncAt
+            }
+          } catch {
+            // ignore corrupt meta
+          }
+          if (!lastSyncedAt) continue
+          const pendingUploadCount = bundle.operationStore.listUndelivered(peerScope, ledgerId).length
+          const channelTag = serverTransportId === 'tailscale' ? 'Tailscale' : 'LAN'
+          destinations.push({
+            id: `peer:${serverTransportId}:${peer.deviceId}`,
+            transportId: serverTransportId,
+            deliveryScope: `peer:${peer.deviceId}`,
+            label: `${peer.displayName} (${channelTag})`,
+            lastSyncedAt,
+            pendingUploadCount,
+            status: pendingUploadCount > 0 ? 'pending' : 'synced',
+            canRetry: false,
+            lastError: null
+          })
+        }
+      }
+    }
+
+    if (
+      bound &&
+      this.directServerMeta?.policy === 'LocalLanPolicy' &&
+      !destinations.some((d) => d.id === 'lan')
+    ) {
+      destinations.push({
+        id: 'lan',
+        transportId: 'lan',
+        deliveryScope: null,
+        label: `LAN (${bound.host}:${bound.port})`,
+        lastSyncedAt: null,
+        pendingUploadCount: null,
+        status: 'listening',
+        canRetry: false,
+        lastError: null
+      })
+    }
 
     return {
       ledgerId: status?.ledgerId ?? null,
@@ -546,6 +831,7 @@ export class DesktopSyncRuntime {
       openConflicts: status?.openConflicts ?? 0,
       pendingOutboxCount: status?.pendingOutboxCount ?? 0,
       trustedDevices: status?.trustedDevices ?? [],
+      destinations,
       directServer: {
         running: Boolean(bound),
         policy: this.directServerMeta?.policy ?? null,
@@ -565,13 +851,20 @@ export class DesktopSyncRuntime {
     }
   }
 
-  public async syncNow(transportId?: SyncTransportId): Promise<SyncRunSummary[]> {
+  public async syncNow(
+    transportId?: SyncTransportId,
+    expectedDeliveryScope?: string
+  ): Promise<SyncRunSummary[]> {
     const bundle = this.getBundle()
     if (!bundle) {
       throw new Error('Sync engine unavailable while database is closed or read-only')
     }
+    const expectedLedgerId = bundle.identity.ledgerId
     this.refreshRegisteredTransports()
-    return bundle.coordinator.syncNow(transportId)
+    return bundle.coordinator.syncNow(transportId, {
+      expectedLedgerId,
+      ...(expectedDeliveryScope !== undefined ? { expectedDeliveryScope } : {})
+    })
   }
 
   public listConflicts(): SyncConflictRecord[] {
@@ -892,7 +1185,7 @@ export class DesktopSyncRuntime {
       hasSavedWebdavPassword,
       safeStorageAvailable: isSafeStorageAvailableSync(this.safeStorage),
       passphraseCredentialState: 'unset',
-      webdavPasswordCredentialState: hasSavedWebdavPassword ? 'available' : 'unset',
+      webdavPasswordCredentialState: this.webdavCredentialState,
       lastSyncedRevision: this.syncBundle?.keyManager.activeKeyEpoch ?? 0,
       lastSyncedAt: null,
       lastSyncedSha256: null,
@@ -902,14 +1195,18 @@ export class DesktopSyncRuntime {
   }
 
   public getLegacyStatus(): SyncMirrorStatusResult {
-    const settings = this.getLegacySettings()
     const v1 = this.getSyncV1Status()
+    const settings = this.getLegacySettings()
+    const webdavNeedsReauth =
+      settings.mode === 'webdav' && settings.webdavPasswordCredentialState === 'reauth_required'
     const remoteStatus =
       v1.openConflicts > 0
         ? 'conflict'
-        : !settings.enabled && !v1.googleDrive.connected && !v1.directServer.running
+        : webdavNeedsReauth
           ? 'unconfigured'
-          : 'in_sync'
+          : !settings.enabled && !v1.googleDrive.connected && !v1.directServer.running
+            ? 'unconfigured'
+            : 'in_sync'
     return {
       settings,
       remoteManifest: null,
@@ -917,9 +1214,11 @@ export class DesktopSyncRuntime {
       statusMessage:
         remoteStatus === 'conflict'
           ? `${v1.openConflicts} sync conflicts need review`
-          : remoteStatus === 'unconfigured'
-            ? 'Sync transport not configured'
-            : 'Peer-to-peer sync engine ready',
+          : webdavNeedsReauth
+            ? 'WebDAV credentials require re-authorization for the current server URL and folder'
+            : remoteStatus === 'unconfigured'
+              ? 'Sync transport not configured'
+              : 'Peer-to-peer sync engine ready',
       lastSyncedRevision: v1.activeKeyEpoch,
       hasLocalUnpublishedChanges: v1.pendingOutboxCount > 0,
       localUnpublishedChanges: v1.pendingOutboxCount > 0
@@ -962,8 +1261,22 @@ export class DesktopSyncRuntime {
     }
     if (patch.clearWebdavPassword) {
       this.clearWebdavPassword()
+      this.config.webdavCredentialBindingKey = null
     } else if (typeof patch.webdavPassword === 'string' && patch.webdavPassword.trim()) {
-      this.persistWebdavPassword(patch.webdavPassword.trim())
+      if (!this.config.webdavUrl.trim()) {
+        throw new Error('Configure a valid WebDAV server URL before saving the WebDAV password')
+      }
+      const normalizedFullUrl = this.computeWebdavBaseUrl()
+      // Validate full WebDAV URL against WebDavPolicy BEFORE atomically persisting password + bindingKey together!
+      const validated = assertPolicyOutboundUrl('WebDavPolicy', normalizedFullUrl, {
+        allowPlaintextLanHttp: this.config.allowLocalHttpWebdav
+      })
+      const bindingKey = computeWebDavCredentialBindingKey(
+        validated.toString().replace(/\/+$/, ''),
+        this.config.webdavUsername
+      )
+      this.persistWebdavCredentialRecord(patch.webdavPassword.trim(), bindingKey)
+      this.config.webdavCredentialBindingKey = bindingKey
     }
     this.persistConfig()
     this.refreshRegisteredTransports()

@@ -448,6 +448,7 @@ export type SettingsInitialSectionId =
   | 'doctor'
   | 'broker_sync'
   | 'agent'
+  | 'updates'
   | 'appearance'
   | 'ledger'
   | 'security'

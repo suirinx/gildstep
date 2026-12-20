@@ -57,6 +57,9 @@ export interface GoogleDriveTransportOptions {
   randomFn?: () => number
   resumableThresholdBytes?: number
   resumableChunkBytes?: number
+  initialVaultFolderId?: string | null
+  accountBindingKey?: string | null
+  onVaultFolderResolved?: (folderId: string) => void
 }
 
 interface DriveFileMeta {
@@ -101,6 +104,8 @@ export class GoogleDriveTransport implements SyncTransport, PrunableSyncTranspor
   private readonly randomFn?: () => number
   private readonly resumableThresholdBytes: number
   private readonly resumableChunkBytes: number
+  private readonly accountBindingKey: string | null
+  private readonly onVaultFolderResolved?: (folderId: string) => void
 
   private vaultFolderId: string | null = null
   private readonly subfolderIds = new Map<RemoteObjectRef['kind'], string>()
@@ -118,19 +123,34 @@ export class GoogleDriveTransport implements SyncTransport, PrunableSyncTranspor
       options.resumableThresholdBytes ?? GDRIVE_DEFAULT_RESUMABLE_THRESHOLD_BYTES
     this.resumableChunkBytes =
       options.resumableChunkBytes ?? GDRIVE_DEFAULT_RESUMABLE_CHUNK_BYTES
+    this.accountBindingKey = options.accountBindingKey?.trim() || null
+    this.vaultFolderId = options.initialVaultFolderId?.trim() || null
+    this.onVaultFolderResolved = options.onVaultFolderResolved
   }
 
   public get deliveryScope(): string {
-    return this.vaultFolderId ?? this.opaqueVaultId
+    if (this.vaultFolderId) return this.vaultFolderId
+    return this.accountBindingKey
+      ? `${this.opaqueVaultId}:${this.accountBindingKey}`
+      : this.opaqueVaultId
   }
 
   public async connect(): Promise<void> {
-    this.vaultFolderId = await this.findOrCreateAppDataFolder(this.opaqueVaultId, 'appDataFolder')
+    // Resolve root + ALL 5 subfolders into local staging first; only publish vaultFolderId once full connect succeeds
+    const resolvedRootId = await this.findOrCreateAppDataFolder(this.opaqueVaultId, 'appDataFolder')
+    const stagedSubfolders = new Map<RemoteObjectRef['kind'], string>()
+    const stagedReverse = new Map<string, RemoteObjectRef['kind']>()
     for (const sub of ALL_SUBFOLDERS) {
-      const id = await this.findOrCreateAppDataFolder(sub.folder, this.vaultFolderId)
-      this.subfolderIds.set(sub.kind, id)
-      this.folderIdToKind.set(id, sub.kind)
+      const id = await this.findOrCreateAppDataFolder(sub.folder, resolvedRootId)
+      stagedSubfolders.set(sub.kind, id)
+      stagedReverse.set(id, sub.kind)
     }
+    this.vaultFolderId = resolvedRootId
+    this.subfolderIds.clear()
+    this.folderIdToKind.clear()
+    for (const [k, v] of stagedSubfolders) this.subfolderIds.set(k, v)
+    for (const [k, v] of stagedReverse) this.folderIdToKind.set(k, v)
+    this.onVaultFolderResolved?.(resolvedRootId)
   }
 
   public async disconnect(): Promise<void> {

@@ -12,7 +12,7 @@ import {
   YAxis
 } from 'recharts'
 import { formatMoney, useSystemText } from '@renderer/i18n'
-import { formatDate, formatNumber, normalizeLocale } from '@shared/i18n'
+import { formatDate, formatNumber, normalizeLocale } from '@shared/i18n/runtime'
 import { localizeBenchmark } from '@shared/engine/analytics'
 import { convertMinorCurrency, currencyMinorFactor } from '@shared/engine/money'
 import type {

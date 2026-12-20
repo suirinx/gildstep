@@ -1,7 +1,7 @@
 // Pure Privacy-Safe Share Card whitelist builder & runtime monetary-leakage self-audit.
 // STRICT WHITELIST: ZERO monetary amounts, quantities, prices, account names, or free-text memos.
 
-import { tShared, getAppLocale, type AppLocale } from '../i18n'
+import { tShared, getAppLocale, type AppLocale } from '../i18n/core'
 import type { ShareCardWhitelistPayload } from '../types/domain'
 
 export interface ShareCardBuildInput {

@@ -147,5 +147,11 @@
   "brokerSyncDuplicate": "账本中已存在相同指纹记录（自动去重跳过）。",
   "brokerSyncCalibrationNote": "券商对账同步现金校准检查点 ({{provider}})",
   "presetSchwab": "嘉信理财（官方交易 API / 表格 / JSON）",
-  "presetFirstrade": "第一证券（持仓/历史表格与标准对账单）"
+  "presetFirstrade": "第一证券（持仓/历史表格与标准对账单）",
+  "legacyNotes": {
+    "checkin": "月底快速盘点",
+    "checkinInterest": "月底快速盘点：到期利息入账",
+    "checkinValue": "月底快速盘点校准",
+    "reversalOf": "冲正原分录 {{id}}"
+  }
 }

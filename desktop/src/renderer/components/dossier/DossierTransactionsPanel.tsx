@@ -19,7 +19,7 @@ import {
   formatPrice,
   formatQuantity,
   type AppLocale
-} from '@shared/i18n'
+} from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { Badge } from '../common/Badge'
 import { MaskedValue, maskAmountText } from '../common/MaskedValue'

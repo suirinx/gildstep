@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
-import { formatPercent, normalizeLocale, tShared } from '@shared/i18n'
+import { formatPercent, normalizeLocale, tShared } from '@shared/i18n/core'
 import {
   AlertTriangle,
   BarChart3,
@@ -1140,7 +1140,7 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
                       </div>
                       <p className="mt-1 mb-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
                         {t('weights', {
-                          note: selectedKol.weightScopeNote === tShared(locale === 'en' ? 'zh-CN' : 'en', 'intel:defaultScope')
+                          note: selectedKol.weightScopeNote === tShared(locale === 'en' ? 'zh-CN' : 'en', 'market:defaultScope')
                             ? t('defaultScope')
                             : systemText(selectedKol.weightScopeNote)
                         })}

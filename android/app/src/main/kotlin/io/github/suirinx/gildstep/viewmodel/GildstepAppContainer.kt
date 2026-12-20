@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -460,6 +461,10 @@ class GildstepAppContainer(
     // in-process background `boot()` calls (AlertBriefWorker / CreditCardReminderReceiver) NEVER
     // overwrite the user's active manual Privacy Eye mask!
     private val initialPrivacyMaskInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
+    // P1-19: Guard initial lock state initialization with the same process-scoped AtomicBoolean so
+    // repeated background `boot()` calls (AlertBriefWorker / CreditCardNotificationDismissReceiver)
+    // NEVER spontaneously lock an already-unlocked foreground session!
+    private val initialLockStateInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _privacyMasked = MutableStateFlow(false)
     val privacyMasked: StateFlow<Boolean> = _privacyMasked.asStateFlow()
 
@@ -767,10 +772,14 @@ class GildstepAppContainer(
                     if (initialPrivacyMaskInitialized.compareAndSet(false, true)) {
                         _privacyMasked.value = prefs.privacyDefaultMasked
                     }
-                    lockManager.initialize(
-                        biometricLockEnabled = prefs.biometricLockEnabled,
-                        pinLockEnabled = prefs.pinLockEnabled,
-                    )
+                    if (initialLockStateInitialized.compareAndSet(false, true)) {
+                        lockManager.initialize(
+                            biometricLockEnabled = prefs.biometricLockEnabled,
+                            pinLockEnabled = prefs.pinLockEnabled,
+                        )
+                    } else {
+                        lockManager.refreshKeystoreHealthWithoutLockingForeground()
+                    }
                     refreshSafeWidgetStatus(inspected)
                 }
 
@@ -778,13 +787,17 @@ class GildstepAppContainer(
                     if (initialPrivacyMaskInitialized.compareAndSet(false, true)) {
                         _privacyMasked.value = false
                     }
-                    lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
+                    if (initialLockStateInitialized.compareAndSet(false, true)) {
+                        lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
+                    }
                     refreshSafeWidgetStatus(inspected)
                 }
 
                 is VaultBootState.CorruptedReadOnly -> {
                     _privacyMasked.value = true
-                    lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
+                    if (initialLockStateInitialized.compareAndSet(false, true)) {
+                        lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
+                    }
                     refreshSafeWidgetStatus(inspected)
                 }
             }
@@ -795,6 +808,68 @@ class GildstepAppContainer(
             marketQuoteCoordinator.onBootCompleted()
         }
         return bootState
+    }
+
+    /**
+     * P1-10: Cold-start background sync initializer (used by `SyncWorker`).
+     * Loads preferences & verifies hardware Keystore health WITHOUT locking any active foreground session!
+     */
+    suspend fun ensureBackgroundSyncReady(boot: VaultBootState) = withContext(Dispatchers.IO) {
+        if (boot is VaultBootState.HealthyExisting) {
+            runCatching { preferencesRepo.load() }
+            lockManager.refreshKeystoreHealthWithoutLockingForeground()
+        }
+    }
+
+    /**
+     * P1-9: Centralized, lock-guarded restore of a verified local `.sqlite.bak` / staging DB file.
+     * Serializes against active sync + concurrent DB swaps, closes `ledgerDbHelper` cleanly before
+     * replacing the DB on disk, reopens it, reloads preferences, and notifies all reactive observers!
+     */
+    suspend fun restoreLedgerFromStagingFile(stagedDbFile: File): VaultBootState =
+        SyncExecutionLock.mutex.withLock {
+            val restored = recoveryGuard.restoreFromVerifiedStagingFile(
+                stagedDbFile = stagedDbFile,
+                beforeReplace = ::closeLedgerHandlesBeforeSwap,
+            )
+            reopenAfterVerifiedRestore(restored)
+            restored
+        }
+
+    /**
+     * P1-9: Centralized, lock-guarded restore of a passphrase-encrypted `.gsbackup` archive.
+     */
+    suspend fun restoreLedgerFromGsbackupBytes(
+        archiveBytes: ByteArray,
+        passphrase: String,
+    ): VaultBootState = SyncExecutionLock.mutex.withLock {
+        val restored = recoveryGuard.restoreFromGsbackupBytes(
+            archiveBytes = archiveBytes,
+            passphrase = passphrase,
+            beforeReplace = ::closeLedgerHandlesBeforeSwap,
+        )
+        reopenAfterVerifiedRestore(restored)
+        restored
+    }
+
+    private fun closeLedgerHandlesBeforeSwap() {
+        runCatching { ledgerDbHelper.close() }
+        dbErrorHandler.resetFlagForVerifiedRestore()
+        synchronized(this) {
+            cachedVaultKeyManager = null
+        }
+    }
+
+    private suspend fun reopenAfterVerifiedRestore(restoredState: VaultBootState) {
+        if (restoredState is VaultBootState.HealthyExisting) {
+            withContext(Dispatchers.IO) {
+                ledgerDbHelper.readableDatabase
+            }
+            val prefs = preferencesRepo.load()
+            setPrivacyMasked(prefs.privacyDefaultMasked)
+            ledgerRepo.notifyChanged()
+            refreshSafeWidgetStatusSuspending()
+        }
     }
 
     /**

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ArrowRight, Calendar, ShieldCheck, Split } from 'lucide-react'
 import type { ComputedPosition } from '@shared/types/domain'
 import type { IpcErrorCode } from '@shared/types/ipc'
-import { resources } from '@shared/i18n'
+import { coreResources } from '@shared/i18n/core'
 import {
   fromScaledPrice,
   fromScaledQty,
@@ -197,7 +197,7 @@ export function StockSplitModal({ open, position, onClose, onSuccess }: StockSpl
         onSuccess?.()
         onClose()
       } else if (res && !res.ok && res.error !== 'LOCKED') {
-        const ipcCatalog = resources[locale].errors.ipc
+        const ipcCatalog = coreResources[locale].errors.ipc
         const desc =
           res.error && Object.hasOwn(ipcCatalog, res.error)
             ? ipcErrorText(res.error as IpcErrorCode, locale)

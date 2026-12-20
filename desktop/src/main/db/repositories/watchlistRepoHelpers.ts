@@ -3,7 +3,7 @@
 // BigInt trigger status evaluation, and 3-segment watchlist next-action computation without
 // duplicating domain logic or coupling pure computations to SQLite I/O.
 
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import { BPS_SCALE } from '../../../shared/engine/money'
 import {
   computeWatchlistNextActions,

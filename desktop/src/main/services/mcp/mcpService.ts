@@ -3,12 +3,14 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n/core'
 import type {
   AgentPrivacyMode,
   AgentProviderId,
+  AgentUndoActionResult,
   AutoExecutionStateSnapshot,
   AutoOrderRuleRecord,
+  BeginnerEarningsScheduleSample,
   BrokerLiveConfigSnapshot,
   BrokerLiveProviderId,
   BrokerLiveQuote,
@@ -20,6 +22,8 @@ import type {
   BrokerTradeSource,
   ChipDistributionResult,
   DataCapabilityOverview,
+  EditLedgerActivityInput,
+  EditLedgerActivityResult,
   EtfRotationRequest,
   EtfRotationResult,
   ExecutionOrderRecord,
@@ -29,8 +33,14 @@ import type {
   HealthCenterSummary,
   InstrumentDossierData,
   InstrumentDossierRequest,
+  LedgerEventWithEntries,
+  LinkTransferPairsInput,
+  LinkTransferPairsResult,
+  ListLedgerActivitiesInput,
+  ListLedgerActivitiesResult,
   Market,
   MarketCacheStatus,
+  MarketDataSourcePreference,
   MarketRegimeSnapshot,
   McpAccessMode,
   McpActionAuditRecord,
@@ -50,10 +60,12 @@ import type {
   RequestLiveTradeApprovalResult,
   ResearchSessionDetail,
   ResearchSessionRecord,
+  ReverseLedgerActivityInput,
   ScanUnmatchedTransfersResult,
   ShortTermSentimentSnapshot,
   SipPlanRecord,
   StrategyLensId,
+  SystemDoctorReport,
   TradingBehaviorReviewRequest,
   TradingBehaviorReviewResult,
   UpdateMcpSettingsInput,
@@ -77,10 +89,16 @@ import type {
   SyncSymbolOhlcvResult
 } from '../../../shared/types/ipc'
 import type { PortfolioRepository } from '../../db/repositories/portfolioRepo'
+import type { PortfolioMaintenanceRepository } from '../../db/repositories/portfolioMaintenanceRepo'
 import type { ObligationsRepository } from '../../db/repositories/obligationsRepo'
+import type { ReconciliationRepository } from '../../db/repositories/reconciliationRepo'
 import type { SettingsAlertsRepository } from '../../db/repositories/settingsAlertsRepo'
+import type { SqliteEngine } from '../../db/engine'
 import { buildAgentContextPackFromRepos } from '../../db/repositories/agentContextBuilder'
 import type { SecurityGuard } from '../../security/guard'
+import type { AgentUndoJournal } from '../agent/agentUndoJournal'
+import type { RuntimeTelemetryHub } from '../agent/runtimeTelemetryHub'
+import type { UiControlBridge } from '../agent/uiControlBridge'
 import type { FundamentalsMacroService } from '../fundamentals/fundamentalsMacroService'
 import type { SymbolCatalystService } from '../intel/symbolCatalystService'
 
@@ -96,8 +114,11 @@ import {
   MCP_OFFLINE_BOUNDARY_NOTE,
   MCP_PRE_WRITE_BACKUP_THROTTLE_MS,
   MCP_READ_ONLY_TOOLS,
+  MCP_RESOURCES,
   MCP_SUPPORTED_TOOLS,
   MCP_TOOL_METADATA,
+  MCP_V2_READ_TOOLS,
+  MCP_V2_WRITE_TOOLS,
   MCP_WRITE_TOOLS,
   getMcpToolCategory,
   getMcpToolDomain,
@@ -105,8 +126,11 @@ import {
   type McpBrokerTradeToolName,
   type McpDestructiveToolName,
   type McpReadOnlyToolName,
+  type McpResourceDescriptor,
   type McpToolCategory,
   type McpToolName,
+  type McpV2ReadToolName,
+  type McpV2WriteToolName,
   type McpWriteToolName
 } from './mcpToolMetadata'
 import { McpApprovalManager } from './mcpApprovalManager'
@@ -128,6 +152,15 @@ import {
   preValidateMcpWriteTool,
   prepareMcpDestructivePlan
 } from './mcpWriteToolHandlers'
+import {
+  executeMcpV2ReadTool,
+  executeMcpV2WriteTool,
+  isMcpV2ReadTool,
+  isMcpV2WriteTool,
+  listMcpResources,
+  preValidateMcpV2WriteTool,
+  readMcpResource
+} from './mcpV2ToolHandlers'
 
 export {
   MCP_ACTION_AUDIT_FILE_NAME,
@@ -141,8 +174,11 @@ export {
   MCP_OFFLINE_BOUNDARY_NOTE,
   MCP_PRE_WRITE_BACKUP_THROTTLE_MS,
   MCP_READ_ONLY_TOOLS,
+  MCP_RESOURCES,
   MCP_SUPPORTED_TOOLS,
   MCP_TOOL_METADATA,
+  MCP_V2_READ_TOOLS,
+  MCP_V2_WRITE_TOOLS,
   MCP_WRITE_TOOLS,
   McpApprovalManager,
   getMcpToolCategory,
@@ -151,8 +187,11 @@ export {
   type McpBrokerTradeToolName,
   type McpDestructiveToolName,
   type McpReadOnlyToolName,
+  type McpResourceDescriptor,
   type McpToolCategory,
   type McpToolName,
+  type McpV2ReadToolName,
+  type McpV2WriteToolName,
   type McpWriteToolName
 }
 
@@ -172,6 +211,10 @@ export interface OhlcvServiceReadLike {
 
 export interface DiagnosticsServiceReadLike {
   getDataCapabilityOverview(locale?: AppLocale): DataCapabilityOverview
+  runSystemDoctor?: (options?: {
+    includeNetworkProbes?: boolean
+    locale?: AppLocale
+  }) => Promise<SystemDoctorReport>
 }
 
 export interface HealthCenterServiceReadLike {
@@ -301,6 +344,10 @@ export interface WealthPlannerRepoLike {
     asOfDate?: string
   }): PortfolioXrayResult
   scanUnmatchedTransfers?: (opts?: { maxDayGap?: number }) => ScanUnmatchedTransfersResult
+  listLedgerActivities?: (input?: ListLedgerActivitiesInput) => ListLedgerActivitiesResult
+  editLedgerActivity?: (input: EditLedgerActivityInput) => EditLedgerActivityResult
+  reverseLedgerActivity?: (input: ReverseLedgerActivityInput) => LedgerEventWithEntries
+  linkTransferPairs?: (input: LinkTransferPairsInput) => LinkTransferPairsResult
 }
 
 export interface BrokerLiveHubServiceLike {
@@ -323,8 +370,11 @@ export interface BrokerLiveHubServiceLike {
 export interface McpReposAccess {
   portfolio: PortfolioRepository
   obligations?: ObligationsRepository
+  reconciliation?: ReconciliationRepository | null
   settingsAlerts?: SettingsAlertsRepository
   wealthPlanner?: WealthPlannerRepoLike | null
+  maintenanceRepo?: PortfolioMaintenanceRepository | null
+  engine?: SqliteEngine | null
   dossier?: DossierRepoReadLike | null
   ohlcvService?: OhlcvServiceReadLike | null
   diagnosticsService?: DiagnosticsServiceReadLike | null
@@ -338,6 +388,17 @@ export interface McpReposAccess {
   brokerLiveHubService?: BrokerLiveHubServiceLike | null
   brokerSyncService?: unknown
   researchSessions?: ResearchSessionsRepoLike | null
+  agentUndoJournal?: AgentUndoJournal | null
+  uiControlBridge?: UiControlBridge | null
+  runtimeTelemetryHub?: RuntimeTelemetryHub | null
+  setMarketDataSourcePreference?: (pref: MarketDataSourcePreference) => MarketDataSourcePreference
+  getUpcomingEarnings?: () => readonly BeginnerEarningsScheduleSample[]
+  onLedgerMutated?: (info: {
+    reason: string
+    source: 'mcp' | 'undo'
+    undoEntryId?: string | null
+    affectedEventIds?: string[]
+  }) => void
   createVerifiedBackup?: (input?: {
     label?: string
     category?: 'manual' | 'auto' | 'pre_restore'
@@ -348,6 +409,9 @@ export interface McpReposAccess {
     backupPath: string
     reason?: string
   }) => Promise<Record<string, unknown>> | Record<string, unknown>
+  undoAgentAction?: (input?: {
+    entryId?: string
+  }) => Promise<AgentUndoActionResult> | AgentUndoActionResult
   refreshQuotes?: (input?: {
     scope?: 'all' | 'watchlist' | 'holdings'
     symbols?: string[]
@@ -394,6 +458,12 @@ export interface McpServiceOptions {
   approvalTimeoutMs?: number
   /** Throttle interval in milliseconds for automatic pre-write SQLite backups (default 5 minutes). */
   preWriteBackupThrottleMs?: number
+  /** Optional privacy-safe telemetry hub wired to Loopback SSE `runtime_health`. */
+  runtimeTelemetryHub?: RuntimeTelemetryHub | null
+  /** Optional UI control bridge wired to Loopback SSE `ui_state_changed`, `takeover_state`, and `ledger_mutated`. */
+  uiControlBridge?: UiControlBridge | null
+  /** Optional snapshot rollback journal wired for MCP v2 snapshot-backed writes and `gildstep://agent/undo-journal`. */
+  agentUndoJournal?: AgentUndoJournal | null
 }
 
 interface PersistedMcpConfig {
@@ -437,7 +507,10 @@ export type McpToolCallResult =
   | { ok: true; data: Record<string, unknown> }
   | { ok: false; error: string; code: string; message: string }
 
-function failResult(code: string, message: string): McpToolCallResult {
+function failResult(
+  code: string,
+  message: string
+): { ok: false; error: string; code: string; message: string } {
   return { ok: false, error: code, code, message }
 }
 
@@ -498,7 +571,11 @@ export class McpService {
   private readonly approvalManager: McpApprovalManager
   private readonly preWriteBackupThrottleMs: number
   private readonly hasGuardLockListener: boolean
+  private readonly runtimeTelemetryHub: RuntimeTelemetryHub | null
+  private readonly uiControlBridge: UiControlBridge | null
+  private readonly agentUndoJournal: AgentUndoJournal | null
   private unsubscribeGuardLock: (() => void) | null = null
+  private readonly runtimeEventUnsubs: Array<() => void> = []
 
   private config: PersistedMcpConfig
   private permissionEpoch = 1
@@ -512,6 +589,8 @@ export class McpService {
   private lastPreWriteBackupPath: string | null = null
   private lastPreWriteBackupLedgerGen: number | null = null
   private readonly inFlightControllers = new Set<AbortController>()
+  private readonly sseClients = new Set<http.ServerResponse>()
+  private sseKeepaliveTimer: ReturnType<typeof setInterval> | null = null
   private readonly rateWindowTimestamps: number[] = []
 
   constructor(options: McpServiceOptions) {
@@ -529,12 +608,42 @@ export class McpService {
       0,
       Math.trunc(options.preWriteBackupThrottleMs ?? MCP_PRE_WRITE_BACKUP_THROTTLE_MS)
     )
+    this.runtimeTelemetryHub = options.runtimeTelemetryHub ?? null
+    this.uiControlBridge = options.uiControlBridge ?? null
+    this.agentUndoJournal = options.agentUndoJournal ?? null
     this.approvalManager = new McpApprovalManager({
       nowProvider: this.nowProvider,
       timeoutMs: options.approvalTimeoutMs,
       onApprovalRequested: options.onApprovalRequested
     })
     this.config = this.loadConfigFromDisk()
+
+    // Subscribe to privacy-safe live runtime events for Loopback SSE streaming
+    if (this.runtimeTelemetryHub) {
+      this.runtimeEventUnsubs.push(
+        this.runtimeTelemetryHub.subscribe((ev) => {
+          this.broadcastSseEvent('runtime_health', ev)
+        })
+      )
+    }
+    if (this.uiControlBridge) {
+      this.runtimeEventUnsubs.push(
+        this.uiControlBridge.onUiStateChanged((st) => {
+          this.broadcastSseEvent('ui_state_changed', st)
+        }),
+        this.uiControlBridge.onTakeoverStateChanged((st) => {
+          this.broadcastSseEvent(
+            'takeover_state',
+            this.config.accessMode === 'privacy_ratio_only'
+              ? this.uiControlBridge!.getTakeoverState({ privacyRatioOnly: true })
+              : st
+          )
+        }),
+        this.uiControlBridge.onLedgerMutated((ev) => {
+          this.broadcastSseEvent('ledger_mutated', ev)
+        })
+      )
+    }
 
     // Bottom Line #2: Subscribe directly to SecurityGuard lock transitions so vault lock
     // immediately aborts all in-flight calls and cancels all pending destructive approvals.
@@ -735,14 +844,68 @@ export class McpService {
     }
   }
 
+  public getActiveSseClientCount(): number {
+    return this.sseClients.size
+  }
+
+  private closeAllSseClients(): void {
+    if (this.sseKeepaliveTimer) {
+      clearInterval(this.sseKeepaliveTimer)
+      this.sseKeepaliveTimer = null
+    }
+    const clients = Array.from(this.sseClients)
+    this.sseClients.clear()
+    for (const client of clients) {
+      try {
+        if (!client.writableEnded) {
+          client.end()
+        }
+        client.destroy()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public broadcastSseEvent(
+    eventName: 'runtime_health' | 'ledger_mutated' | 'ui_state_changed' | 'takeover_state',
+    data: unknown
+  ): void {
+    if (this.sseClients.size === 0) return
+    if (
+      !this.config.enabled ||
+      this.config.killSwitchActive ||
+      this.guard.isLocked() ||
+      this.config.domainPermissions.ledgerRead !== true
+    ) {
+      this.closeAllSseClients()
+      return
+    }
+    const safeData =
+      this.config.accessMode === 'privacy_ratio_only' ? stripMonetaryAndAccountFields(data) : data
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(safeData)}\n\n`
+    for (const client of Array.from(this.sseClients)) {
+      if (client.writableEnded || client.destroyed) {
+        this.sseClients.delete(client)
+        continue
+      }
+      try {
+        client.write(frame)
+      } catch {
+        this.sseClients.delete(client)
+      }
+    }
+  }
+
   /**
    * Immediately increments `permissionEpoch`, aborts all in-flight MCP requests,
-   * and cancels all pending destructive approvals (`status: 'cancelled'`).
+   * closes all active SSE streams, and cancels all pending destructive approvals (`status: 'cancelled'`).
    * Works even when device PIN lock is disabled (e.g. system suspend, profile switch, revoke, quit).
    */
   public revokeAllInFlight(_reason = 'revoked'): void {
     this.permissionEpoch += 1
     this.approvalManager.cancelAll()
+    this.closeAllSseClients()
     const controllers = Array.from(this.inFlightControllers)
     this.inFlightControllers.clear()
     for (const c of controllers) {
@@ -824,6 +987,9 @@ export class McpService {
     ) {
       this.revokeAllInFlight(killSwitchEngaged ? 'kill_switch' : 'settings_changed')
     }
+    if (this.config.domainPermissions.ledgerRead !== true) {
+      this.closeAllSseClients()
+    }
 
     if (
       (input.rotateToken && !rotatedThisCall) ||
@@ -851,8 +1017,83 @@ export class McpService {
       this.unsubscribeGuardLock()
       this.unsubscribeGuardLock = null
     }
+    while (this.runtimeEventUnsubs.length > 0) {
+      const unsub = this.runtimeEventUnsubs.pop()
+      try {
+        unsub?.()
+      } catch {
+        // ignore
+      }
+    }
     this.revokeAllInFlight('shutdown')
     await this.stopHttpServer()
+  }
+
+  public async handleResourceRead(
+    uri: string,
+    auth: { callerAuthOk: boolean }
+  ): Promise<
+    | { ok: true; uri: string; mimeType: 'application/json'; data: Record<string, unknown> }
+    | { ok: false; error: string; code: string; message: string }
+  > {
+    if (!this.config.enabled) {
+      return failResult('MCP_DISABLED', 'Local MCP server is disabled')
+    }
+    if (!auth.callerAuthOk) {
+      return failResult('UNAUTHORIZED', 'MCP caller authentication failed')
+    }
+    if (this.config.killSwitchActive) {
+      return failResult(
+        'MCP_KILL_SWITCH_ACTIVE',
+        'MCP emergency kill switch is active; resource reads are blocked'
+      )
+    }
+    if (this.guard.isLocked()) {
+      this.blockedByLockCount += 1
+      return failResult('LOCKED_OR_REVOKED', 'Application is locked; MCP access blocked')
+    }
+    if (this.config.domainPermissions.ledgerRead !== true) {
+      return failResult('DOMAIN_PERMISSION_DENIED', 'MCP domain permission "ledgerRead" is disabled')
+    }
+    if (this.guard.getDbHealth() !== 'healthy' && uri === 'gildstep://audit/ledger-contradictions') {
+      return failResult('DB_UNHEALTHY', `Database is not healthy (${this.guard.getDbHealth()})`)
+    }
+    const accessModeSnapshot = this.config.accessMode
+    const startEpoch = this.guard.getEpoch()
+    const startPermEpoch = this.permissionEpoch
+    const startToken = this.httpToken
+    try {
+      const resource = await this.withAuthorizedRepos((repos) =>
+        readMcpResource(
+          uri,
+          {
+            ...repos,
+            runtimeTelemetryHub: repos.runtimeTelemetryHub ?? this.runtimeTelemetryHub,
+            uiControlBridge: repos.uiControlBridge ?? this.uiControlBridge,
+            agentUndoJournal: repos.agentUndoJournal ?? this.agentUndoJournal
+          },
+          accessModeSnapshot,
+          { nowProvider: this.nowProvider }
+        )
+      )
+      if (
+        !this.config.enabled ||
+        this.config.killSwitchActive ||
+        this.guard.isLocked() ||
+        this.guard.getEpoch() !== startEpoch ||
+        this.permissionEpoch !== startPermEpoch ||
+        this.httpToken !== startToken
+      ) {
+        this.blockedByLockCount += 1
+        return failResult('LOCKED_OR_REVOKED', 'MCP resource response suppressed due to lock or revocation')
+      }
+      return { ok: true, ...resource }
+    } catch (err) {
+      if (err instanceof McpPolicyError) {
+        return failResult(err.code, err.message)
+      }
+      return failResult('INTERNAL_ERROR', err instanceof Error ? err.message : 'Resource read failed')
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1018,11 +1259,36 @@ export class McpService {
       )
     }
 
+    // Server-side Takeover Pause Gate (P1-3): when agent takeover is paused, reject ALL
+    // write, destructive, broker_trade, and UI-control calls while keeping pure reads & undo working!
+    const isTakeoverProtectedTool =
+      (category === 'write' || category === 'destructive' || category === 'broker_trade') &&
+      typedToolName !== 'undo_last_agent_action'
+    if (isTakeoverProtectedTool && this.uiControlBridge?.isTakeoverPaused()) {
+      const pausedErr = new McpPolicyError(
+        'AGENT_TAKEOVER_PAUSED',
+        `Blocked ${typedToolName}: agent takeover is paused; resume takeover before executing write or UI-control actions`,
+        'blocked'
+      )
+      this.appendActionAudit({
+        toolName: typedToolName,
+        accessMode: accessModeSnapshot,
+        category,
+        outcome: pausedErr.auditOutcome,
+        summary: pausedErr.message
+      })
+      return failResult(pausedErr.code, pausedErr.message)
+    }
+
     // Capture ALL security epochs + active HTTP token snapshot BEFORE executing
     const startSessionEpoch = this.guard.getEpoch()
     const startLedgerGen = this.guard.getLedgerGeneration()
     const startPermEpoch = this.permissionEpoch
     const startTokenSnapshot = this.httpToken
+    const allowLedgerGenChangeForTool =
+      typedToolName === 'undo_last_agent_action' ||
+      typedToolName === 'batch_repair_ledger' ||
+      typedToolName === 'destructive_restore_or_reset'
 
     const isSecurityContextIntact = (
       controller: AbortController,
@@ -1048,17 +1314,28 @@ export class McpService {
     this.activeRequests += 1
 
     try {
-      // 1. Read-only tools (all 32 tools: 26 legacy + 6 broker read/preview tools)
+      // 1. Read-only tools (38 tools: 32 v1 + 6 v2 read/audit/coaching/diagnostics)
       if (category === 'read') {
-        const payload = await this.withAuthorizedRepos((repos) =>
-          executeMcpReadTool(typedToolName as McpReadOnlyToolName, safeArgs, repos, accessModeSnapshot, {
+        const payload = await this.withAuthorizedRepos((rawRepos) => {
+          const repos: McpReposAccess = {
+            ...rawRepos,
+            runtimeTelemetryHub: rawRepos.runtimeTelemetryHub ?? this.runtimeTelemetryHub,
+            uiControlBridge: rawRepos.uiControlBridge ?? this.uiControlBridge,
+            agentUndoJournal: rawRepos.agentUndoJournal ?? this.agentUndoJournal
+          }
+          if (isMcpV2ReadTool(typedToolName)) {
+            return executeMcpV2ReadTool(typedToolName, safeArgs, repos, accessModeSnapshot, {
+              nowProvider: this.nowProvider
+            })
+          }
+          return executeMcpReadTool(typedToolName as McpReadOnlyToolName, safeArgs, repos, accessModeSnapshot, {
             nowProvider: this.nowProvider,
             contextPackBuilder: this.contextPackBuilder,
             brokerReadPreviewAllowed: this.config.domainPermissions.brokerReadPreview === true
           })
-        )
+        })
 
-        if (!isSecurityContextIntact(controller)) {
+        if (!isSecurityContextIntact(controller, { allowLedgerGenerationChange: allowLedgerGenChangeForTool })) {
           this.blockedByLockCount += 1
           if (isBrokerReadTool) {
             this.appendActionAudit({
@@ -1099,6 +1376,13 @@ export class McpService {
               'blocked'
             )
           }
+          if ((repos.uiControlBridge ?? this.uiControlBridge)?.isTakeoverPaused()) {
+            throw new McpPolicyError(
+              'AGENT_TAKEOVER_PAUSED',
+              `Blocked ${typedToolName}: agent takeover is paused; resume takeover before executing broker trade intents`,
+              'blocked'
+            )
+          }
 
           const intentRes = await executeMcpBrokerTradeIntent(
             typedToolName as McpBrokerTradeToolName,
@@ -1136,15 +1420,31 @@ export class McpService {
         return { ok: true, data: payload }
       }
 
-      // 2. Standard Write Tools (9 tools, full_control only, throttled pre-write backup + audit)
+      // 2. Standard Write Tools (22 tools: 10 v1 + 12 v2, full_control only, Undo Journal + pre-write backup + audit)
       if (category === 'write') {
+        const isV2Write = isMcpV2WriteTool(typedToolName)
         // Pre-validate policy redlines BEFORE triggering pre-write backup or entering repo callback
-        preValidateMcpWriteTool(typedToolName as McpWriteToolName, safeArgs, this.nowProvider)
+        if (isV2Write) {
+          preValidateMcpV2WriteTool(typedToolName, safeArgs, this.nowProvider)
+        } else {
+          preValidateMcpWriteTool(typedToolName as McpWriteToolName, safeArgs, this.nowProvider)
+        }
 
         let capturedBackupPath: string | null = null
+        let capturedUndoEntryId: string | null = null
         let auditSummary = `Executed ${typedToolName}`
+        let didMutateLedger = false
+        let affectedEventIds: string[] = []
+        const allowLedgerGenChange =
+          typedToolName === 'undo_last_agent_action' || typedToolName === 'batch_repair_ledger'
 
-        const payload = await this.withAuthorizedRepos(async (repos) => {
+        const payload = await this.withAuthorizedRepos(async (rawRepos) => {
+          const repos: McpReposAccess = {
+            ...rawRepos,
+            runtimeTelemetryHub: rawRepos.runtimeTelemetryHub ?? this.runtimeTelemetryHub,
+            uiControlBridge: rawRepos.uiControlBridge ?? this.uiControlBridge,
+            agentUndoJournal: rawRepos.agentUndoJournal ?? this.agentUndoJournal
+          }
           if (!isSecurityContextIntact(controller, { requireFullControl: true })) {
             throw new McpPolicyError(
               'LOCKED_OR_REVOKED',
@@ -1152,14 +1452,30 @@ export class McpService {
               'blocked'
             )
           }
+          if (
+            typedToolName !== 'undo_last_agent_action' &&
+            repos.uiControlBridge?.isTakeoverPaused()
+          ) {
+            throw new McpPolicyError(
+              'AGENT_TAKEOVER_PAUSED',
+              `Blocked ${typedToolName}: agent takeover is paused; resume takeover before executing write or UI-control actions`,
+              'blocked'
+            )
+          }
 
           const isDryRunPreview =
-            typedToolName === 'manage_asset_or_account' && safeArgs.dryRun === true
-          const shouldPreBackup =
-            typedToolName !== 'create_verified_backup' &&
-            typedToolName !== 'trigger_market_sync' &&
-            !isDryRunPreview
-          if (shouldPreBackup) {
+            (typedToolName === 'manage_asset_or_account' ||
+              typedToolName === 'batch_repair_ledger') &&
+            safeArgs.dryRun === true
+          const isNonSqlMutation =
+            typedToolName === 'create_verified_backup' ||
+            typedToolName === 'trigger_market_sync' ||
+            typedToolName === 'navigate_desktop_ui' ||
+            typedToolName === 'switch_quote_source' ||
+            typedToolName === 'undo_last_agent_action' ||
+            isDryRunPreview
+
+          if (!isNonSqlMutation) {
             capturedBackupPath = await this.ensurePreWriteBackup(repos, typedToolName, false)
           }
 
@@ -1171,29 +1487,183 @@ export class McpService {
             )
           }
 
-          const writeRes = await executeMcpWriteTool(
-            typedToolName as McpWriteToolName,
-            safeArgs,
-            repos,
-            accessModeSnapshot,
-            capturedBackupPath,
-            {
-              nowProvider: this.nowProvider,
-              onBackupCreated: (createdPath) => {
-                this.lastPreWriteBackupAtMs = this.nowProvider().getTime()
-                this.lastPreWriteBackupPath = createdPath
-                this.lastPreWriteBackupLedgerGen = this.guard.getLedgerGeneration()
+          const capturesLedgerUndoSnapshot =
+            !isNonSqlMutation &&
+            typedToolName !== 'batch_repair_ledger' &&
+            typedToolName !== 'manage_paper_execution'
+          if (capturesLedgerUndoSnapshot && repos.agentUndoJournal) {
+            // Note: `batch_repair_ledger` owns its own pre-validation, snapshot capture,
+            // mid-batch atomic rollback, and unused-snapshot discard inside `executeSafeRepairBatch`;
+            // `manage_paper_execution` writes exclusively to isolated paper-execution*.db.
+            const snap = repos.agentUndoJournal.captureBeforeMutation({
+              toolName: typedToolName,
+              actorLabel: 'MCP Agent',
+              summaryZh: `MCP 执行 ${typedToolName}`,
+              summaryEn: `MCP executed ${typedToolName}`
+            })
+            capturedUndoEntryId = snap.entryId
+          }
+
+          const uiBridge = repos.uiControlBridge
+          if (!isDryRunPreview) {
+            uiBridge?.beginTask({
+              actorLabel: 'MCP Agent',
+              taskZh: `正在执行 ${typedToolName}`,
+              taskEn: `Running ${typedToolName}`
+            })
+          }
+
+          let toolSucceeded = false
+          const preCapturedUndoId = capturedUndoEntryId
+          try {
+            if (isV2Write) {
+              const v2Res = await executeMcpV2WriteTool(
+                typedToolName,
+                safeArgs,
+                repos,
+                accessModeSnapshot,
+                capturedBackupPath,
+                {
+                  nowProvider: this.nowProvider,
+                  undoEntryId: capturedUndoEntryId
+                }
+              )
+              if (v2Res.backupPath !== undefined) {
+                capturedBackupPath = v2Res.backupPath
+              }
+              auditSummary = v2Res.summary
+              didMutateLedger = v2Res.mutatedLedger === true
+              affectedEventIds = v2Res.affectedEventIds ?? []
+              if (!didMutateLedger) {
+                if (preCapturedUndoId && typedToolName !== 'batch_repair_ledger') {
+                  try {
+                    repos.agentUndoJournal?.discardEntry(preCapturedUndoId)
+                  } catch {
+                    // Best-effort cleanup when a v2 write tool returns without mutating the ledger
+                  }
+                }
+                capturedUndoEntryId = null
+              } else if (v2Res.undoEntryId !== undefined) {
+                capturedUndoEntryId = v2Res.undoEntryId
+              }
+              if (didMutateLedger && typedToolName !== 'undo_last_agent_action') {
+                if (!isSecurityContextIntact(controller, { requireFullControl: true })) {
+                  throw new McpPolicyError(
+                    'LOCKED_OR_REVOKED',
+                    'MCP write aborted due to vault lock or security context change',
+                    'blocked'
+                  )
+                }
+                repos.onLedgerMutated?.({
+                  reason: typedToolName,
+                  source: 'mcp',
+                  undoEntryId: capturedUndoEntryId,
+                  affectedEventIds
+                })
+                if (!this.uiControlBridge) {
+                  this.broadcastSseEvent('ledger_mutated', {
+                    reason: typedToolName,
+                    source: 'mcp',
+                    ledgerGeneration: this.guard.getLedgerGeneration(),
+                    undoEntryId: capturedUndoEntryId,
+                    affectedEventIds,
+                    mutatedAt: this.nowProvider().toISOString()
+                  })
+                }
+              }
+              toolSucceeded = true
+              return v2Res.data
+            }
+
+            const writeRes = await executeMcpWriteTool(
+              typedToolName as McpWriteToolName,
+              safeArgs,
+              repos,
+              accessModeSnapshot,
+              capturedBackupPath,
+              {
+                nowProvider: this.nowProvider,
+                onBackupCreated: (createdPath) => {
+                  this.lastPreWriteBackupAtMs = this.nowProvider().getTime()
+                  this.lastPreWriteBackupPath = createdPath
+                  this.lastPreWriteBackupLedgerGen = this.guard.getLedgerGeneration()
+                }
+              }
+            )
+            if (writeRes.backupPath !== undefined) {
+              capturedBackupPath = writeRes.backupPath
+            }
+            auditSummary = writeRes.summary
+            didMutateLedger =
+              !isNonSqlMutation &&
+              typedToolName !== 'manage_paper_execution' &&
+              writeRes.data.available !== false
+            if (!didMutateLedger && capturedUndoEntryId) {
+              try {
+                repos.agentUndoJournal?.discardEntry(capturedUndoEntryId)
+              } catch {
+                // Best-effort cleanup when a v1 write tool returns without mutating the ledger
+              }
+              capturedUndoEntryId = null
+            }
+            if (didMutateLedger) {
+              if (!isSecurityContextIntact(controller, { requireFullControl: true })) {
+                throw new McpPolicyError(
+                  'LOCKED_OR_REVOKED',
+                  'MCP write aborted due to vault lock or security context change',
+                  'blocked'
+                )
+              }
+              repos.onLedgerMutated?.({
+                reason: typedToolName,
+                source: 'mcp',
+                undoEntryId: capturedUndoEntryId
+              })
+              if (!this.uiControlBridge) {
+                this.broadcastSseEvent('ledger_mutated', {
+                  reason: typedToolName,
+                  source: 'mcp',
+                  ledgerGeneration: this.guard.getLedgerGeneration(),
+                  undoEntryId: capturedUndoEntryId,
+                  mutatedAt: this.nowProvider().toISOString()
+                })
               }
             }
-          )
-          if (writeRes.backupPath !== undefined) {
-            capturedBackupPath = writeRes.backupPath
+            toolSucceeded = true
+            return capturedUndoEntryId
+              ? { ...writeRes.data, undoEntryId: capturedUndoEntryId }
+              : writeRes.data
+          } catch (writeErr) {
+            if (capturedUndoEntryId && !didMutateLedger && typedToolName !== 'batch_repair_ledger') {
+              try {
+                repos.agentUndoJournal?.discardEntry(capturedUndoEntryId)
+              } catch {
+                // Best-effort cleanup of unused pre-mutation snapshot on failed write
+              }
+              capturedUndoEntryId = null
+            }
+            throw writeErr
+          } finally {
+            if (!isDryRunPreview && (typedToolName !== 'undo_last_agent_action' || !toolSucceeded)) {
+              uiBridge?.completeTask(
+                toolSucceeded && didMutateLedger && capturedUndoEntryId
+                  ? {
+                      lastUndoEntryId: capturedUndoEntryId,
+                      lastUndoSummaryZh: auditSummary,
+                      lastUndoSummaryEn: auditSummary
+                    }
+                  : undefined
+              )
+            }
           }
-          auditSummary = writeRes.summary
-          return writeRes.data
         })
 
-        if (!isSecurityContextIntact(controller, { requireFullControl: true })) {
+        if (
+          !isSecurityContextIntact(controller, {
+            allowLedgerGenerationChange: allowLedgerGenChange || didMutateLedger,
+            requireFullControl: true
+          })
+        ) {
           this.blockedByLockCount += 1
           this.appendActionAudit({
             toolName: typedToolName,
@@ -1320,6 +1790,13 @@ export class McpService {
             'blocked'
           )
         }
+        if ((repos.uiControlBridge ?? this.uiControlBridge)?.isTakeoverPaused()) {
+          throw new McpPolicyError(
+            'AGENT_TAKEOVER_PAUSED',
+            `Blocked ${typedToolName}: agent takeover is paused; destructive execution aborted`,
+            'blocked'
+          )
+        }
 
         destructiveBackupPath = await this.ensurePreWriteBackup(repos, typedToolName, true)
 
@@ -1338,12 +1815,28 @@ export class McpService {
           destructiveBackupPath
         )
         destructiveSummary = execRes.summary
+        if (
+          !isSecurityContextIntact(controller, {
+            allowLedgerGenerationChange: allowLedgerGenChange,
+            requireFullControl: true
+          })
+        ) {
+          throw new McpPolicyError(
+            'LOCKED',
+            'Destructive MCP response suppressed due to vault lock or permission revocation',
+            'blocked'
+          )
+        }
+        repos.onLedgerMutated?.({
+          reason: typedToolName,
+          source: 'mcp'
+        })
         return execRes.data
       })
 
       if (
         !isSecurityContextIntact(controller, {
-          allowLedgerGenerationChange: allowLedgerGenChange,
+          allowLedgerGenerationChange: true,
           requireFullControl: true
         })
       ) {
@@ -1390,6 +1883,17 @@ export class McpService {
         err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
           ? (err as { code: string }).code
           : null
+      if (errCode === 'AGENT_TAKEOVER_PAUSED') {
+        const pausedMsg = err instanceof Error ? err.message : 'Agent takeover is paused'
+        this.appendActionAudit({
+          toolName: typedToolName,
+          accessMode: accessModeSnapshot,
+          category,
+          outcome: 'blocked',
+          summary: `${typedToolName}: ${pausedMsg}`
+        })
+        return failResult('AGENT_TAKEOVER_PAUSED', pausedMsg)
+      }
       if (errCode === 'FORBIDDEN_OPERATION' || errCode === 'MCP_POLICY_VIOLATION') {
         const policyMsg = err instanceof Error ? err.message : 'Forbidden broker operation rejected by Plan A policy'
         this.appendActionAudit({
@@ -1401,7 +1905,7 @@ export class McpService {
         })
         return failResult('MCP_POLICY_VIOLATION', policyMsg)
       }
-      if (!isSecurityContextIntact(controller)) {
+      if (!isSecurityContextIntact(controller, { allowLedgerGenerationChange: allowLedgerGenChangeForTool })) {
         this.blockedByLockCount += 1
         const code = category === 'destructive' ? 'LOCKED' : 'LOCKED_OR_REVOKED'
         if (category !== 'read' || isBrokerReadTool) {
@@ -1472,6 +1976,7 @@ export class McpService {
   }
 
   private async stopHttpServer(): Promise<void> {
+    this.closeAllSseClients()
     const srv = this.httpServer
     this.httpServer = null
     this.boundHttpPort = null
@@ -1525,8 +2030,71 @@ export class McpService {
       return
     }
 
+    // 4a. Loopback SSE stream (`GET /mcp/events`) — identical Origin/Host/Bearer/lock/killSwitch/ledgerRead enforcement
+    if (req.method === 'GET' && req.url === '/mcp/events') {
+      if (!this.config.enabled || this.config.killSwitchActive || this.guard.isLocked()) {
+        this.blockedByLockCount += 1
+        sendJson(423, {
+          error: 'LOCKED_OR_REVOKED',
+          message: 'MCP event stream is unavailable while disabled, kill-switched, or locked'
+        })
+        return
+      }
+      if (this.config.domainPermissions.ledgerRead !== true) {
+        sendJson(403, {
+          error: 'MCP_DOMAIN_DISABLED',
+          message: 'MCP domain permission "ledgerRead" is disabled; event stream access denied'
+        })
+        return
+      }
+      if (this.sseClients.size >= 16) {
+        sendJson(429, { error: 'TOO_MANY_STREAMS', message: 'Maximum concurrent SSE streams reached' })
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.flushHeaders?.()
+      res.write(`: connected\n\n`)
+      this.sseClients.add(res)
+      if (!this.sseKeepaliveTimer) {
+        this.sseKeepaliveTimer = setInterval(() => {
+          if (
+            !this.config.enabled ||
+            this.config.killSwitchActive ||
+            this.guard.isLocked() ||
+            this.config.domainPermissions.ledgerRead !== true
+          ) {
+            this.closeAllSseClients()
+            return
+          }
+          for (const client of Array.from(this.sseClients)) {
+            if (client.writableEnded || client.destroyed) {
+              this.sseClients.delete(client)
+            } else {
+              try {
+                client.write(`: keepalive\n\n`)
+              } catch {
+                this.sseClients.delete(client)
+              }
+            }
+          }
+        }, 25_000)
+        if (typeof (this.sseKeepaliveTimer as NodeJS.Timeout).unref === 'function') {
+          ;(this.sseKeepaliveTimer as NodeJS.Timeout).unref()
+        }
+      }
+      req.on('close', () => {
+        this.sseClients.delete(res)
+      })
+      return
+    }
+
     if (req.method !== 'POST' || (req.url !== '/mcp' && req.url !== '/')) {
-      sendJson(404, { error: 'NOT_FOUND', message: 'Use POST /mcp' })
+      sendJson(404, { error: 'NOT_FOUND', message: 'Use POST /mcp or GET /mcp/events' })
       return
     }
 
@@ -1661,13 +2229,79 @@ export class McpService {
           result: {
             protocolVersion: '2024-11-05',
             serverInfo: { name: 'gildstep-local-mcp', version: this.appVersion },
-            capabilities: { tools: {} }
+            capabilities: {
+              tools: {},
+              resources: { subscribe: true, listChanged: true }
+            }
           }
         })
         return
       }
       if (parsed.method === 'ping') {
         sendJson(200, { jsonrpc: '2.0', id, result: {} })
+        return
+      }
+      if (parsed.method === 'resources/list') {
+        const resAuth = isRequestStillAuthorized()
+        if (!resAuth.ok) {
+          this.blockedByLockCount += 1
+          sendJson(resAuth.status, { error: resAuth.code, message: resAuth.message })
+          return
+        }
+        if (this.config.killSwitchActive) {
+          sendJson(200, {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32001, message: 'MCP_KILL_SWITCH_ACTIVE: MCP kill switch is active' }
+          })
+          return
+        }
+        sendJson(200, {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            resources: listMcpResources()
+          }
+        })
+        return
+      }
+      if (parsed.method === 'resources/read') {
+        const resAuth = isRequestStillAuthorized()
+        if (!resAuth.ok) {
+          this.blockedByLockCount += 1
+          sendJson(resAuth.status, { error: resAuth.code, message: resAuth.message })
+          return
+        }
+        const params = (parsed.params ?? {}) as { uri?: string }
+        const uri = typeof params.uri === 'string' ? params.uri.trim() : ''
+        const readRes = await this.handleResourceRead(uri, { callerAuthOk: true })
+        const postResAuth = isRequestStillAuthorized()
+        if (!postResAuth.ok) {
+          this.blockedByLockCount += 1
+          sendJson(postResAuth.status, { error: postResAuth.code, message: postResAuth.message })
+          return
+        }
+        if (!readRes.ok) {
+          sendJson(200, {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32001, message: `${readRes.error}: ${readRes.message}` }
+          })
+          return
+        }
+        sendJson(200, {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri: readRes.uri,
+                mimeType: readRes.mimeType,
+                text: JSON.stringify(readRes.data)
+              }
+            ]
+          }
+        })
         return
       }
       if (parsed.method === 'tools/list') {
@@ -1706,7 +2340,10 @@ export class McpService {
         )
         const postCallAuth = isRequestStillAuthorized({
           allowLedgerGenerationChange:
-            callRes.ok && requestedToolName === 'destructive_restore_or_reset'
+            callRes.ok &&
+            (requestedToolName === 'destructive_restore_or_reset' ||
+              requestedToolName === 'undo_last_agent_action' ||
+              requestedToolName === 'batch_repair_ledger')
         })
         if (!postCallAuth.ok) {
           this.blockedByLockCount += 1
@@ -1753,7 +2390,11 @@ export class McpService {
         : {}
     const result = await this.handleToolCall(toolName, toolArgs, { callerAuthOk: true })
     const postDirectAuth = isRequestStillAuthorized({
-      allowLedgerGenerationChange: result.ok && toolName === 'destructive_restore_or_reset'
+      allowLedgerGenerationChange:
+        result.ok &&
+        (toolName === 'destructive_restore_or_reset' ||
+          toolName === 'undo_last_agent_action' ||
+          toolName === 'batch_repair_ledger')
     })
     if (!postDirectAuth.ok) {
       this.blockedByLockCount += 1
@@ -1764,7 +2405,8 @@ export class McpService {
       ? 200
       : result.error === 'LOCKED_OR_REVOKED' ||
           result.error === 'LOCKED' ||
-          result.error === 'MCP_KILL_SWITCH_ACTIVE'
+          result.error === 'MCP_KILL_SWITCH_ACTIVE' ||
+          result.error === 'AGENT_TAKEOVER_PAUSED'
         ? 423
         : result.error === 'FORBIDDEN' ||
             result.error === 'DOMAIN_PERMISSION_DENIED' ||

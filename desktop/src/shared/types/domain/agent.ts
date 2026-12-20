@@ -1392,3 +1392,191 @@ export interface AgentDiagnoseDataHealthResult {
   providerUsed: string
   generatedAt: string
 }
+
+// ---------------------------------------------------------------------------
+// Unified Bi-Directional Agent Runtime, Telemetry, Undo Journal & UI Control Bus
+// ---------------------------------------------------------------------------
+
+export type {
+  ContradictionAuditInput,
+  ContradictionAuditReport,
+  ContradictionAuditSummary,
+  ContradictionFinding,
+  ContradictionRepairAction,
+  ContradictionRepairSuggestion,
+  ContradictionRuleCode,
+  ContradictionSeverity
+} from '../../engine/ledgerContradictionAuditor'
+export { CONTRADICTION_RULE_CODES } from '../../engine/ledgerContradictionAuditor'
+
+export type {
+  BeginnerBriefInput,
+  BeginnerCreditCardBillItem,
+  BeginnerEarningsScheduleSample,
+  BeginnerHealthGrade,
+  BeginnerMoverItem,
+  BeginnerPortfolioBrief,
+  BeginnerQuoteWarningItem,
+  BeginnerRecommendedAction,
+  BeginnerRiskItem,
+  BeginnerUpcomingEarningsItem
+} from '../../engine/beginnerCoachBrief'
+
+export const AGENT_AUTONOMY_MODES = ['full_delegation_with_undo', 'confirm_each_batch'] as const
+export type AgentAutonomyMode = (typeof AGENT_AUTONOMY_MODES)[number]
+
+export const RUNTIME_HEALTH_EVENT_KINDS = [
+  'uncaught_exception',
+  'unhandled_rejection',
+  'child_process_gone',
+  'renderer_process_gone',
+  'renderer_console_error',
+  'renderer_ui_error',
+  'ipc_error',
+  'quote_degraded',
+  'sync_error',
+  'broker_pending_check',
+  'db_health_changed',
+  'self_heal_action'
+] as const
+export type RuntimeHealthEventKind = (typeof RUNTIME_HEALTH_EVENT_KINDS)[number]
+
+export const RUNTIME_HEALTH_SEVERITIES = ['info', 'warn', 'error', 'critical'] as const
+export type RuntimeHealthSeverity = (typeof RUNTIME_HEALTH_SEVERITIES)[number]
+
+export interface RuntimeHealthEvent {
+  id: string
+  timestamp: string
+  kind: RuntimeHealthEventKind
+  severity: RuntimeHealthSeverity
+  code: string
+  source: string
+  view?: string
+  symbol?: string
+  market?: Market
+  message: string
+  count?: number
+}
+
+export interface RuntimeHealthFeedResult {
+  events: RuntimeHealthEvent[]
+  summary: {
+    totalBuffered: number
+    errorCount: number
+    warnCount: number
+    criticalCount: number
+    latestTimestamp: string | null
+    countsByKind: Record<string, number>
+  }
+}
+
+export interface AgentUndoEntry {
+  entryId: string
+  toolName: string
+  actorLabel: string
+  summaryZh: string
+  summaryEn: string
+  profile: ProfileId
+  createdAt: string
+  snapshotFileName: string
+  sizeBytes: number
+  undone: boolean
+  undoneAt: string | null
+  privacyRedacted: boolean
+}
+
+export interface AgentUndoActionResult {
+  undone: boolean
+  entry: AgentUndoEntry
+  ledgerGeneration: number
+}
+
+export const AGENT_UI_COMMAND_ACTIONS = [
+  'navigate',
+  'open_modal',
+  'focus_symbol',
+  'highlight_events',
+  'refresh_data'
+] as const
+export type AgentUiCommandAction = (typeof AGENT_UI_COMMAND_ACTIONS)[number]
+
+export interface AgentUiCommand {
+  commandId: string
+  action: AgentUiCommandAction
+  view?: string
+  modal?: string
+  symbol?: string
+  market?: Market
+  eventIds?: string[]
+  reasonZh?: string
+  reasonEn?: string
+  issuedAt: string
+}
+
+export interface RendererUiStateSnapshot {
+  activeView: string
+  activeModal: string | null
+  aiDrawerOpen: boolean
+  selectedSymbol: string | null
+  viewScope: ViewScope
+  displayCurrency: string
+  hasBootstrapError: boolean
+  recentToastCodes: string[]
+  updatedAt: string
+}
+
+export interface AgentTakeoverState {
+  active: boolean
+  actorLabel: string
+  autonomyMode: AgentAutonomyMode
+  currentTaskZh: string | null
+  currentTaskEn: string | null
+  lastUndoEntryId: string | null
+  lastUndoSummaryZh: string | null
+  lastUndoSummaryEn: string | null
+  paused: boolean
+  updatedAt: string
+}
+
+export interface LedgerMutatedEvent {
+  reason: string
+  source: 'mcp' | 'copilot' | 'undo' | 'ipc'
+  ledgerGeneration: number
+  undoEntryId?: string | null
+  affectedEventIds?: string[]
+  mutatedAt: string
+}
+
+export interface SafeRepairOperationInput {
+  action:
+    | 'edit_ledger_event'
+    | 'reverse_ledger_event'
+    | 'link_transfer_pairs'
+    | 'apply_stock_split'
+    | 'confirm_pending_fund'
+    | 'set_manual_fx'
+  params: Record<string, unknown>
+}
+
+export interface ApplySafeRepairInput {
+  dryRun?: boolean
+  operations: SafeRepairOperationInput[]
+}
+
+export interface SafeRepairOperationResult {
+  index: number
+  action: SafeRepairOperationInput['action']
+  status: 'preview_ready' | 'applied' | 'skipped' | 'error'
+  summaryZh: string
+  summaryEn: string
+  affectedEventIds?: string[]
+  error?: string
+}
+
+export interface ApplySafeRepairResult {
+  dryRun: boolean
+  appliedCount: number
+  failedCount: number
+  undoEntryId: string | null
+  results: SafeRepairOperationResult[]
+}

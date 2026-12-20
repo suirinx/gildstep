@@ -35,10 +35,7 @@ import {
   AGENT_FEATURE_TOGGLE_KEYS,
   createDefaultAgentFeatureConfig
 } from '../../../shared/types/domain'
-import {
-  customStrategyDefinitionSchema,
-  type CustomStrategyDefinition
-} from '../../../shared/engine/strategyRegistryCustom'
+import type { CustomStrategyDefinition } from '../../../shared/engine/strategyRegistryCustom'
 import type { SqliteEngine } from '../../db/engine'
 import type { AiTranslateFn, RealtimeTranslationService } from '../intel/realtimeTranslationService'
 import {
@@ -733,6 +730,9 @@ export class AgentFeatureEnhancementService {
     signal?: AbortSignal
   ): Promise<AgentGenerateCustomStrategyDslResult> {
     this.assertFeatureEnabled('customStrategyDslGenerator')
+    const { customStrategyDefinitionSchema } = await import(
+      '../../../shared/engine/strategyRegistryCustom'
+    )
     const generatedAt = this.nowProvider().toISOString()
     const prompt = input.prompt.trim().slice(0, 1200)
 

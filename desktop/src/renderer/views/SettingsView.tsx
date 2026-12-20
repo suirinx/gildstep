@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { useLedgerText, useSystemText } from '@renderer/i18n'
-import type { LocalePreference } from '@shared/i18n'
+import type { LocalePreference } from '@shared/i18n/runtime'
 import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,

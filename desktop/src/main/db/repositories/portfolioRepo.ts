@@ -1,4 +1,4 @@
-import type { AppLocale } from '../../../shared/i18n'
+import type { AppLocale } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import crypto from 'node:crypto'
 import type { AccountTrackingMode } from '../../../shared/types/domain'
@@ -51,7 +51,7 @@ import {
   mapInstrumentRow,
   mapPositionEntryRow,
   mapPriceObservationRow,
-  mapQuoteRow,
+  readQuotesCacheWithObservations,
   type AccountRow,
   type AssetRow,
   type CalibrationEntryRow,
@@ -357,9 +357,9 @@ export class PortfolioRepository {
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.idGenerator = options.idGenerator ?? (() => crypto.randomUUID())
     this.getLedgerGenerationCallback = options.getLedgerGeneration
-    this.ledgerReadCache = new PortfolioReadCache<LedgerDataSnapshot>(engine, (d) =>
-      structuredClone(d)
-    )
+    // Read cache returns the shared read-only snapshot directly without full-ledger structuredClone;
+    // computeAssetPositions shallow-clones returned AssetRecords and import helpers clone working arrays.
+    this.ledgerReadCache = new PortfolioReadCache<LedgerDataSnapshot>(engine)
   }
 
   /** Revision-keyed ledger snapshot cache shared by back-to-back dashboard reads (v0.7). */
@@ -456,10 +456,10 @@ export class PortfolioRepository {
     }
   }
 
-  private nextSeqInDay(_eventDate: string): number {
-    // P1-01: Local MAX+1 intraday sequencing is disabled; deterministic replay relies on
-    // causal dependencies -> optional explicit intradaySequence -> op priority rank -> operationHash ASC.
-    return 0
+  private nextSeqInDay(eventDate: string): number {
+    const sql = 'SELECT COALESCE(MAX(seq_in_day), -1) + 1 AS next_seq FROM ledger_events WHERE event_date = ?'
+    const row = this.engine.get<{ next_seq: number }>(sql, eventDate)
+    return row?.next_seq ?? 0
   }
 
   private markSnapshotsDirtyFrom(fromDate: string): void {
@@ -661,7 +661,7 @@ export class PortfolioRepository {
     const calibrationEntries = this.engine
       .all<CalibrationEntryRow>('SELECT * FROM calibration_entries')
       .map(mapCalibrationRow)
-    const quotes = this.engine.all<QuoteRow>('SELECT * FROM quotes_cache').map(mapQuoteRow)
+    const quotes = readQuotesCacheWithObservations(this.engine, this.nowProvider().getTime())
     const fxRates = this.engine.all<FxRow>('SELECT * FROM fx_rates').map(mapFxRow)
 
     const fxRecordMap: Record<string, number> = {}
@@ -1484,9 +1484,7 @@ export class PortfolioRepository {
   // -------------------------------------------------------------------------
 
   public getQuotesCache(): QuoteCacheRecord[] {
-    return this.engine
-      .all<QuoteRow>('SELECT * FROM quotes_cache ORDER BY asset_id ASC')
-      .map(mapQuoteRow)
+    return readQuotesCacheWithObservations(this.engine, this.nowProvider().getTime())
   }
 
   public saveQuotesBatch(quotes: readonly QuoteCacheRecord[]): QuoteCacheRecord[] {
@@ -1581,11 +1579,13 @@ export class PortfolioRepository {
             // Use explicit navDate for OTC funds and Asia/Shanghai calendar date for spot quotes
             // so US overnight close timestamps align with buildHistoricalQuotesForDate (R3-A).
             const tradeDate = q.navDate ?? this.toMarketCalendarDate(q.quoteAt)
-            const priceType: PriceObservationType = q.navDate
-              ? 'official_nav'
-              : q.source === 'manual'
-                ? 'manual'
-                : 'spot'
+            const priceType: PriceObservationType =
+              q.priceType ??
+              (q.navDate
+                ? 'official_nav'
+                : q.source === 'manual'
+                  ? 'manual'
+                  : 'spot')
             this.recordPriceObservationInternal({
               instrumentId,
               tradeDate,
@@ -1598,7 +1598,7 @@ export class PortfolioRepository {
               priceUnit: q.priceUnit,
               priceType,
               source: q.source,
-              isStale: false,
+              isStale: Boolean(q.isStale),
               isManual: q.source === 'manual'
             })
             if (q.source === 'manual' && q.officialPriceScaled > 0) {
@@ -1694,9 +1694,9 @@ export class PortfolioRepository {
         })
       }
 
-      return mapQuoteRow(
-        this.engine.get<QuoteRow>('SELECT * FROM quotes_cache WHERE asset_id = ?', assetId)!
-      )
+      return readQuotesCacheWithObservations(
+        this.engine, this.nowProvider().getTime(), assetId
+      )[0]!
     })
   }
 
@@ -1726,9 +1726,9 @@ export class PortfolioRepository {
         },
         existing
       )
-      return mapQuoteRow(
-        this.engine.get<QuoteRow>('SELECT * FROM quotes_cache WHERE asset_id = ?', assetId)!
-      )
+      return readQuotesCacheWithObservations(
+        this.engine, this.nowProvider().getTime(), assetId
+      )[0]!
     })
   }
 

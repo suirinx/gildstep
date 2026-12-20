@@ -345,7 +345,9 @@ export function validateIncomingOperation(
         const trimmedVal = rawVal.trim()
         const normalizedVal =
           SIGNED_AMOUNT_OP_TYPES.has(op.opType) &&
-          (moneyField === 'grossAmount' || moneyField === 'amount') &&
+          (moneyField === 'grossAmount' ||
+            moneyField === 'amount' ||
+            (op.opType === 'DIVIDEND_TAX_ADJUSTMENT' && moneyField === 'tax')) &&
           trimmedVal.startsWith('-')
             ? trimmedVal.slice(1)
             : trimmedVal

@@ -3,7 +3,7 @@
 // alongside constituents and without re-normalizing undisclosed fund sleeves to 100%.
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 import type {
   ComputedPosition,
   FundDisclosureHolding,
@@ -28,24 +28,50 @@ import { BPS_SCALE, BPS_SCALE_BIGINT, mulDivHalfEven, toSafeNumber } from './mon
 
 /**
  * Normalizes direct holding symbols and fund disclosure underlying symbols to a canonical key
- * so e.g. `600519.SH`, `SH600519`, and `600519` merge cleanly, and `700.HK` / `0700.HK` / `00700`
- * (HK market) align to `00700`.
+ * so e.g. `600519.SH`, `SH600519`, and `600519` merge cleanly, `700.HK` / `0700.HK` / `00700`
+ * (HK market) align to `00700`, US class shares (`BRK-B` / `BRK.B` / `BRK B`) unify to `BRK.B`,
+ * and `CN_OTC_FUND` codes are namespaced (`CN_OTC_FUND:000001`) so they never collide with
+ * `CN_A` stocks (`000001`).
  */
 export function normalizeUnderlyingKey(symbol: string, market?: Market | null): string {
-  let clean = symbol.trim().toUpperCase().replace(/\s+/g, '')
+  let clean = symbol.trim().toUpperCase()
   if (clean.length === 0) return ''
 
+  const hadOtcMarker =
+    clean.endsWith('.OF') || clean.startsWith('OF.') || clean.startsWith('F.')
   const hadHkSuffix = clean.endsWith('.HK')
+  const isOtcFund = market === 'CN_OTC_FUND' || hadOtcMarker
+
+  if (clean.startsWith('OF.')) {
+    clean = clean.slice(3)
+  } else if (clean.startsWith('F.')) {
+    clean = clean.slice(2)
+  }
+  clean = clean.replace(/^US[.:]/, '')
   clean = clean.replace(/\.(SH|SS|SZ|BJ|HK|US|OF)$/i, '')
 
+  // Unify US share-class separators ("BRK-B", "BRK.B", "BRK B", "BRK/B") -> "BRK.B"
+  const usClassMatch = /^([A-Z]{1,4})(?:\s+|[/-])([A-Z])$/.exec(clean)
+  if (usClassMatch) {
+    clean = `${usClassMatch[1]}.${usClassMatch[2]}`
+  }
+
+  clean = clean.replace(/\s+/g, '')
+  if (clean.length === 0) return ''
+
+  if (isOtcFund) {
+    const code = /^\d{1,6}$/.test(clean) ? clean.padStart(6, '0') : clean
+    return `CN_OTC_FUND:${code}`
+  }
+
   // Strip exchange prefix on 6-digit CN A-share/ETF codes (e.g. SH600519 -> 600519)
-  const cnPrefixed = /^(?:SH|SZ|BJ)(\d{6})$/.exec(clean)
+  const cnPrefixed = /^(?:SH|SZ|BJ)[.:]?(\d{6})$/.exec(clean)
   if (cnPrefixed) {
     return cnPrefixed[1]
   }
 
   // Strip HK prefix (e.g. HK00700 -> 00700)
-  const hkPrefixed = /^HK(\d{1,5})$/.exec(clean)
+  const hkPrefixed = /^HK[.:]?(\d{1,5})$/.exec(clean)
   if (hkPrefixed) {
     return hkPrefixed[1].padStart(5, '0')
   }
@@ -114,6 +140,7 @@ function detectMarketFromCell(raw: string | undefined): Market | null {
     return 'CN_A'
   }
   if (upper === 'CN_ETF') return 'CN_ETF'
+  if (upper === 'CN_OTC_FUND' || upper === 'OF' || upper === '场外基金') return 'CN_OTC_FUND'
   if (upper === 'HK' || upper === '港股') return 'HK'
   if (upper === 'US' || upper === '美股' || upper === 'NASDAQ' || upper === 'NYSE') return 'US'
   return null
@@ -297,16 +324,38 @@ function daysBetweenIso(earlierIso: string, laterIso: string): number {
   return Math.floor((t2 - t1) / 86_400_000)
 }
 
+function inferDisclosureMarketScope(d: FundDisclosureRecord): Market | null {
+  const inst = d.instrumentId?.trim().toUpperCase() ?? ''
+  if (inst.startsWith('CN_OTC_FUND:')) return 'CN_OTC_FUND'
+  if (inst.startsWith('CN_ETF:')) return 'CN_ETF'
+  if (inst.startsWith('CN_A:')) return 'CN_A'
+  if (inst.startsWith('HK:')) return 'HK'
+  if (inst.startsWith('US:')) return 'US'
+  if (inst.startsWith('JP:')) return 'JP'
+  if (inst.startsWith('KR:')) return 'KR'
+  const sym = d.fundSymbol.trim().toUpperCase()
+  if (sym.endsWith('.OF') || sym.startsWith('OF.') || sym.startsWith('F.')) return 'CN_OTC_FUND'
+  if (/\.(?:SH|SS|SZ|BJ)$/.test(sym) || /^(?:SH|SZ|BJ)[.:]?\d{6}$/.test(sym)) return 'CN_ETF'
+  if (sym.endsWith('.HK') || /^HK[.:]?\d{1,5}$/.test(sym)) return 'HK'
+  if (sym.endsWith('.US') || /^US[.:]/.test(sym)) return 'US'
+  return null
+}
+
 function pickLatestDisclosureForFund(
   pos: ComputedPosition,
   disclosures: readonly FundDisclosureRecord[]
 ): FundDisclosureRecord | null {
-  const normFundSym = normalizeUnderlyingKey(pos.asset.symbol, pos.asset.market)
+  if (!isFundPosition(pos)) return null
+  const normFundKey = normalizeUnderlyingKey(pos.asset.symbol, pos.asset.market)
   const matches = disclosures.filter((d) => {
-    if (pos.asset.instrumentId && d.instrumentId && d.instrumentId === pos.asset.instrumentId) {
-      return true
+    if (pos.asset.instrumentId && d.instrumentId) {
+      return d.instrumentId === pos.asset.instrumentId
     }
-    return normalizeUnderlyingKey(d.fundSymbol, pos.asset.market) === normFundSym
+    const disclosureScope = inferDisclosureMarketScope(d)
+    if (disclosureScope && disclosureScope !== pos.asset.market) {
+      return false
+    }
+    return normalizeUnderlyingKey(d.fundSymbol, disclosureScope ?? pos.asset.market) === normFundKey
   })
   if (matches.length === 0) return null
   matches.sort((a, b) => {
@@ -890,6 +939,33 @@ export function computeRecursiveLookthrough(input: {
     if (key) disclosureByKey.set(key, d)
   }
 
+  const lookupDisclosureForHolding = (
+    symbol: string,
+    market?: Market | null
+  ): { fundKey: string; disclosure: RecursiveFundDisclosureInput } | null => {
+    const scopedKey = normalizeUnderlyingKey(symbol, market)
+    if (!scopedKey) return null
+    const direct = disclosureByKey.get(scopedKey)
+    if (direct) {
+      if (direct.market && market && direct.market !== market) {
+        return null
+      }
+      if (!direct.market && market === 'CN_A') {
+        return null
+      }
+      return { fundKey: scopedKey, disclosure: direct }
+    }
+    // Fallback for CN_OTC_FUND holdings when a disclosure omitted explicit market
+    if (market === 'CN_OTC_FUND') {
+      const bareKey = normalizeUnderlyingKey(symbol, null)
+      const fallback = bareKey ? disclosureByKey.get(bareKey) : undefined
+      if (fallback && (!fallback.market || fallback.market === 'CN_OTC_FUND')) {
+        return { fundKey: bareKey, disclosure: fallback }
+      }
+    }
+    return null
+  }
+
   let totalPortfolioBig = cashBig
   for (const h of input.directHoldings) {
     if (h.valueBaseMinor > 0) totalPortfolioBig += BigInt(Math.trunc(h.valueBaseMinor))
@@ -971,14 +1047,14 @@ export function computeRecursiveLookthrough(input: {
       const childKey = normalizeUnderlyingKey(child.underlyingSymbol, child.market)
       if (!childKey) continue
 
-      const childDisclosure = disclosureByKey.get(childKey)
-      if (childDisclosure && depth < maxDepth && !visitedPath.has(childKey)) {
+      const childMatch = lookupDisclosureForHolding(child.underlyingSymbol, child.market)
+      if (childMatch && depth < maxDepth && !visitedPath.has(childMatch.fundKey)) {
         const nextVisited = new Set(visitedPath)
-        nextVisited.add(childKey)
+        nextVisited.add(childMatch.fundKey)
         expandFund(
-          childKey,
+          childMatch.fundKey,
           childVal,
-          [...rootFundNames, childDisclosure.fundName],
+          [...rootFundNames, childMatch.disclosure.fundName],
           depth + 1,
           nextVisited
         )
@@ -1008,10 +1084,10 @@ export function computeRecursiveLookthrough(input: {
     const key = normalizeUnderlyingKey(h.symbol, h.market)
     if (!key) continue
 
-    const disclosure = disclosureByKey.get(key)
-    if (disclosure) {
+    const matched = lookupDisclosureForHolding(h.symbol, h.market)
+    if (matched) {
       // Expand fund strictly without adding the fund wrapper itself (zero double-counting!)
-      expandFund(key, valBig, [disclosure.fundName], 1, new Set([key]))
+      expandFund(matched.fundKey, valBig, [matched.disclosure.fundName], 1, new Set([matched.fundKey]))
     } else {
       const acc = getOrCreate(key, h.symbol, h.name, h.market ?? null, h.sector, h.region)
       acc.directBig += valBig

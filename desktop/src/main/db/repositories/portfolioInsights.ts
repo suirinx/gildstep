@@ -6,7 +6,7 @@
 // enforces endpoint valuation coverage, separates available vs frozen cash, scopes
 // mandatory obligations cleanly, and avoids double-counting liability holdings.
 
-import { tShared } from '../../../shared/i18n'
+import { tShared } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import type { AppLocale } from '../../../shared/i18n/types'
 import type {

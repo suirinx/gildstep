@@ -4,7 +4,7 @@
 // and MA5 anti-chase staged entry tranches without mutating any state.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import type {
   AssetClass,
   AssetRecord,

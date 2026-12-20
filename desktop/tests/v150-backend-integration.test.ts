@@ -483,11 +483,11 @@ describe('Gildstep v1.5.0 Backend Integration', () => {
   })
 
   it('2. exposes MCP 34 tools including privacy-safe get_symbol_catalysts across all 3 access modes and enforces vault lock', async () => {
-    expect(MCP_READ_ONLY_TOOLS).toHaveLength(32)
-    expect(MCP_WRITE_TOOLS).toHaveLength(10)
+    expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
+    expect(MCP_WRITE_TOOLS).toHaveLength(22)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
-    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(64)
     expect(getMcpToolCategory('get_symbol_catalysts')).toBe('read')
 
     const h = await createV150Harness({

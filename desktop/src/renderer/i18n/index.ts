@@ -1,10 +1,18 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney as formatLedgerMoney } from '@shared/engine/money'
-import { formatMoney as formatAmount, getAppLocale, resources, type AppLocale } from '@shared/i18n'
+import { formatMoney as formatAmount, getAppLocale, coreResources, type AppLocale } from '@shared/i18n/core'
 import { useAppStore } from '../stores/useAppStore'
 
-export { rendererI18n, setRendererLocale } from './instance'
+export {
+  createLazyRendererI18n,
+  ensureRendererLocaleLoaded,
+  isRendererLocaleLoaded,
+  registerRendererLocaleBundle,
+  rendererI18n,
+  setRendererLocale,
+  tRenderer
+} from './instance'
 
 // Preserve the ledger's compact yuan notation in Chinese and explicit signs in both languages.
 export const formatMoney: typeof formatLedgerMoney = (minor, currency, options) => {
@@ -19,12 +27,24 @@ export const formatMoney: typeof formatLedgerMoney = (minor, currency, options) 
 // Cache resource strings only. Personal names, notes and report text always pass through
 // verbatim. An older demo ledger can contain the seed values in the other language.
 function indexLabels(locale: AppLocale, demo: boolean) {
-  const source = resources[locale === 'en' ? 'zh-CN' : 'en']
-  const target = resources[locale]
+  const source = coreResources[locale === 'en' ? 'zh-CN' : 'en']
+  const target = coreResources[locale]
   const labels = new Map<string, string>()
-  function add(from: Record<string, string>, to: Record<string, string>) {
+  function add(from: Record<string, unknown>, to: Record<string, unknown>) {
     for (const [key, value] of Object.entries(from)) {
-      if (to[key] && !value.includes('{{')) labels.set(value, to[key])
+      const targetVal = to[key]
+      if (typeof value === 'string' && typeof targetVal === 'string') {
+        if (!value.includes('{{')) labels.set(value, targetVal)
+      } else if (
+        value &&
+        targetVal &&
+        typeof value === 'object' &&
+        typeof targetVal === 'object' &&
+        !Array.isArray(value) &&
+        !Array.isArray(targetVal)
+      ) {
+        add(value as Record<string, unknown>, targetVal as Record<string, unknown>)
+      }
     }
   }
   if (!demo) {
@@ -60,16 +80,16 @@ function getMessageLabels(locale: AppLocale): Map<string, string> {
 
 const BUILTIN_GROUP_MAP = {
   en: new Map<string, string>([
-    [(resources['zh-CN'].taxonomy as Record<string, string>).defaultGroup, 'Default Investment Portfolio'],
-    [(resources.en.taxonomy as Record<string, string>).defaultGroup, 'Default Investment Portfolio'],
-    [(resources['zh-CN'].taxonomy as Record<string, string>).otherAssets, 'Personal Non-Investment'],
-    [(resources.en.taxonomy as Record<string, string>).otherAssets, 'Personal Non-Investment']
+    [(coreResources['zh-CN'].taxonomy as Record<string, string>).defaultGroup, 'Default Investment Portfolio'],
+    [(coreResources.en.taxonomy as Record<string, string>).defaultGroup, 'Default Investment Portfolio'],
+    [(coreResources['zh-CN'].taxonomy as Record<string, string>).otherAssets, 'Personal Non-Investment'],
+    [(coreResources.en.taxonomy as Record<string, string>).otherAssets, 'Personal Non-Investment']
   ]),
   'zh-CN': new Map<string, string>([
-    ['Default Investment Portfolio', (resources['zh-CN'].taxonomy as Record<string, string>).defaultGroup],
-    [(resources.en.taxonomy as Record<string, string>).defaultGroup, (resources['zh-CN'].taxonomy as Record<string, string>).defaultGroup],
-    ['Personal Non-Investment', (resources['zh-CN'].taxonomy as Record<string, string>).otherAssets],
-    [(resources.en.taxonomy as Record<string, string>).otherAssets, (resources['zh-CN'].taxonomy as Record<string, string>).otherAssets]
+    ['Default Investment Portfolio', (coreResources['zh-CN'].taxonomy as Record<string, string>).defaultGroup],
+    [(coreResources.en.taxonomy as Record<string, string>).defaultGroup, (coreResources['zh-CN'].taxonomy as Record<string, string>).defaultGroup],
+    ['Personal Non-Investment', (coreResources['zh-CN'].taxonomy as Record<string, string>).otherAssets],
+    [(coreResources.en.taxonomy as Record<string, string>).otherAssets, (coreResources['zh-CN'].taxonomy as Record<string, string>).otherAssets]
   ])
 }
 
@@ -117,8 +137,8 @@ export function localizeDefaultGroupName(
   locale: AppLocale = getAppLocale()
 ): string {
   const trimmed = group.name.trim()
-  const zhTax = resources['zh-CN'].taxonomy as Record<string, string>
-  const enTax = resources.en.taxonomy as Record<string, string>
+  const zhTax = coreResources['zh-CN'].taxonomy as Record<string, string>
+  const enTax = coreResources.en.taxonomy as Record<string, string>
   if (group.id === 'grp-default-invest') {
     const zhDefault = zhTax.defaultGroup
     const enDefault = enTax.defaultGroup

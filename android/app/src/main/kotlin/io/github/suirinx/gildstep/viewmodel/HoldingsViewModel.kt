@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
@@ -38,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
+@Immutable
 data class AssetClassHoldingGroup(
     val assetClass: String,
     val holdings: List<ComputedHolding>,
@@ -45,6 +47,7 @@ data class AssetClassHoldingGroup(
     val expanded: Boolean = true,
 )
 
+@Immutable
 data class AssetDetailState(
     val holding: ComputedHolding,
     val accountName: String = "",
@@ -59,6 +62,7 @@ data class AssetDetailState(
     val chartError: String? = null,
 )
 
+@Immutable
 data class HoldingsUiState(
     val isLoading: Boolean = true,
     val isRefreshingQuotes: Boolean = false,

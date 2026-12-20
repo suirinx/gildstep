@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney, useLedgerText } from '@renderer/i18n'
-import { formatPercent } from '@shared/i18n'
+import { formatPercent } from '@shared/i18n/runtime'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'
 import { resolveFxRateMicros } from '@shared/engine/accounting'
 import { FX_SCALE, convertMinorCurrency } from '@shared/engine/money'

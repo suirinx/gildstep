@@ -1,4 +1,4 @@
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import {
   CYQ_MAX_LOOKBACK_BARS,
   computeChipDistributionPure

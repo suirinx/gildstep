@@ -576,9 +576,8 @@ class PlanViewModel(
             _uiState.update { it.copy(isRepairing = true) }
             runCatching {
                 require(file.name.endsWith(".sqlite.bak")) { "Encrypted .gsbackup requires recovery passphrase in Recovery screen" }
-                container.recoveryGuard.restoreFromVerifiedStagingFile(file)
+                container.restoreLedgerFromStagingFile(file)
             }.onSuccess {
-                container.ledgerRepo.notifyChanged()
                 _uiState.update { it.copy(isRepairing = false, statusMessage = "BACKUP_RESTORED:${file.name}") }
                 manualTrigger.value += 1L
             }.onFailure { err ->

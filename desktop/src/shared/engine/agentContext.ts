@@ -32,7 +32,7 @@ import type {
   WatchlistItemRecord
 } from '../types/domain'
 import { CURRENCIES, MARKETS } from '../types/domain'
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 import { applySignalGuardrail } from './decisionSignals'
 import { BPS_SCALE_BIGINT, mulDivHalfEven, toSafeNumber } from './money'
 import { sanitizeRiskExposureForRatioMode, sanitizeTickerForRatioMode } from './riskExposure'

@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.market
 
+import androidx.compose.runtime.Immutable
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentity
 import java.time.DayOfWeek
 import java.time.Instant
@@ -28,6 +29,7 @@ data class QuoteRefreshOutcome(
     val errorMessage: String? = null,
 )
 
+@Immutable
 data class MarketQuoteCoordinatorState(
     val isRefreshing: Boolean = false,
     val lastUpdatedAtUtc: String? = null,

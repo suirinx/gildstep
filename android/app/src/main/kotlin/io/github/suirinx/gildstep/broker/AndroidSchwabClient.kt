@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -75,6 +77,9 @@ class AndroidSchwabClient(
     private val cachedAccountNumberToHash = ConcurrentHashMap<String, String>()
     // P1 #3: Monotonic synchronized credential epoch so delayed OAuth/refresh responses after disconnect() NEVER resurrect session!
     private val credentialEpoch = AtomicLong(1L)
+    // P1-15: Single-flight OAuth refresh mutex + monotonic refresh generation so concurrent callers share ONE refresh request.
+    private val tokenRefreshMutex = Mutex()
+    private val tokenRefreshGeneration = AtomicLong(0L)
     private val tokenLock = Any()
 
     fun saveClientCredentials(
@@ -95,6 +100,7 @@ class AndroidSchwabClient(
         validateRedirectUri(cleanRedirect)
         synchronized(tokenLock) {
             credentialEpoch.incrementAndGet()
+            tokenRefreshGeneration.incrementAndGet()
             cachedAccountNumberToHash.clear()
             prefs.edit { clear() }
             saveEncrypted(KEY_CLIENT_ID, cleanId)
@@ -250,52 +256,96 @@ class AndroidSchwabClient(
         getConnectionStatus()
     }
 
-    suspend fun refreshAccessTokenIfNeeded(force: Boolean = false): String = withContext(Dispatchers.IO) {
+    suspend fun refreshAccessTokenIfNeeded(force: Boolean = false): String =
+        refreshAccessTokenIfNeededInternal(force = force, observedRefreshGeneration = null)
+
+    private suspend fun refreshAccessTokenIfNeededInternal(
+        force: Boolean,
+        observedRefreshGeneration: Long?,
+    ): String = withContext(Dispatchers.IO) {
         assertKeystoreUnlocked()
-        var epoch = 0L
-        var accessStr: String? = null
-        var expMs: Long? = null
-        var cid: String? = null
-        var csec: String? = null
-        var rtok: String? = null
-        synchronized(tokenLock) {
-            epoch = credentialEpoch.get()
-            accessStr = loadDecrypted(KEY_ACCESS_TOKEN)
-            expMs = loadDecrypted(KEY_EXPIRES_AT_MS)?.toLongOrNull()
-            cid = loadDecrypted(KEY_CLIENT_ID)
-            csec = loadDecrypted(KEY_CLIENT_SECRET)
-            rtok = loadDecrypted(KEY_REFRESH_TOKEN)
-        }
-        val nowMs = System.currentTimeMillis()
-
-        if (!force &&
-            !accessStr.isNullOrBlank() &&
-            expMs != null &&
-            expMs > nowMs + TOKEN_EXPIRY_BUFFER_MS
-        ) {
-            return@withContext accessStr
-        }
-
-        val clientId = cid
-        val clientSecret = csec
-        val refreshToken = rtok
-        if (clientId.isNullOrBlank() || clientSecret.isNullOrBlank() || refreshToken.isNullOrBlank()) {
-            throw BrokerApiException(
-                errorCode = "AUTH_REQUIRED",
-                message = "Schwab OAuth session is missing or expired; sign in again",
-            )
+        var initialEpoch = 0L
+        var priorRefreshGen = 0L
+        if (!force) {
+            var fastAccess: String? = null
+            var fastExpMs: Long? = null
+            synchronized(tokenLock) {
+                initialEpoch = credentialEpoch.get()
+                priorRefreshGen = tokenRefreshGeneration.get()
+                fastAccess = loadDecrypted(KEY_ACCESS_TOKEN)
+                fastExpMs = loadDecrypted(KEY_EXPIRES_AT_MS)?.toLongOrNull()
+            }
+            val fastNow = System.currentTimeMillis()
+            if (!fastAccess.isNullOrBlank() &&
+                fastExpMs != null &&
+                fastExpMs > fastNow + TOKEN_EXPIRY_BUFFER_MS
+            ) {
+                return@withContext fastAccess
+            }
+        } else {
+            synchronized(tokenLock) {
+                initialEpoch = credentialEpoch.get()
+                priorRefreshGen = observedRefreshGeneration ?: tokenRefreshGeneration.get()
+            }
         }
 
-        val tokenUrl = "$normalizedBaseUrl/v1/oauth/token"
-        assertSchwabUrl(tokenUrl)
+        // Single-flight lock held across the token refresh HTTP round-trip and persistence so
+        // concurrent callers never trigger overlapping refresh_token grants or clobber rotated tokens.
+        tokenRefreshMutex.withLock {
+            assertKeystoreUnlocked()
+            var epoch = 0L
+            var currentRefreshGen = 0L
+            var accessStr: String? = null
+            var expMs: Long? = null
+            var cid: String? = null
+            var csec: String? = null
+            var rtok: String? = null
+            synchronized(tokenLock) {
+                epoch = credentialEpoch.get()
+                currentRefreshGen = tokenRefreshGeneration.get()
+                accessStr = loadDecrypted(KEY_ACCESS_TOKEN)
+                expMs = loadDecrypted(KEY_EXPIRES_AT_MS)?.toLongOrNull()
+                cid = loadDecrypted(KEY_CLIENT_ID)
+                csec = loadDecrypted(KEY_CLIENT_SECRET)
+                rtok = loadDecrypted(KEY_REFRESH_TOKEN)
+            }
+            if (epoch != initialEpoch) {
+                throw BrokerApiException(
+                    errorCode = "SESSION_DISCONNECTED",
+                    message = "Schwab credentials changed or disconnected while awaiting token refresh",
+                )
+            }
+            val nowMs = System.currentTimeMillis()
+            val tokenStillValid = !accessStr.isNullOrBlank() &&
+                expMs != null &&
+                expMs > nowMs + TOKEN_EXPIRY_BUFFER_MS
 
-        val form = FormBody.Builder()
-            .add("grant_type", "refresh_token")
-            .add("refresh_token", refreshToken)
-            .build()
+            // Reuse freshly rotated access token if another single-flight caller already refreshed it!
+            if (tokenStillValid && (!force || currentRefreshGen != priorRefreshGen)) {
+                return@withLock accessStr
+            }
 
-        val respObj = executeTokenRequest(tokenUrl, clientId, clientSecret, form)
-        persistTokenPayload(respObj, expectedEpoch = epoch)
+            val clientId = cid
+            val clientSecret = csec
+            val refreshToken = rtok
+            if (clientId.isNullOrBlank() || clientSecret.isNullOrBlank() || refreshToken.isNullOrBlank()) {
+                throw BrokerApiException(
+                    errorCode = "AUTH_REQUIRED",
+                    message = "Schwab OAuth session is missing or expired; sign in again",
+                )
+            }
+
+            val tokenUrl = "$normalizedBaseUrl/v1/oauth/token"
+            assertSchwabUrl(tokenUrl)
+
+            val form = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("refresh_token", refreshToken)
+                .build()
+
+            val respObj = executeTokenRequest(tokenUrl, clientId, clientSecret, form)
+            persistTokenPayload(respObj, expectedEpoch = epoch)
+        }
     }
 
     fun getConnectionStatus(): BrokerConnectionStatus {
@@ -339,6 +389,7 @@ class AndroidSchwabClient(
     fun disconnect() {
         synchronized(tokenLock) {
             credentialEpoch.incrementAndGet()
+            tokenRefreshGeneration.incrementAndGet()
             cachedAccountNumberToHash.clear()
             prefs.edit { clear() }
         }
@@ -1896,6 +1947,7 @@ class AndroidSchwabClient(
                 saveEncrypted(KEY_REFRESH_TOKEN, refreshToken)
             }
             saveEncrypted(KEY_EXPIRES_AT_MS, expiresAtEpochMs.toString())
+            tokenRefreshGeneration.incrementAndGet()
         }
         return accessToken
     }
@@ -1912,6 +1964,7 @@ class AndroidSchwabClient(
         }
         val reqEpoch = credentialEpoch.get()
         var token = refreshAccessTokenIfNeeded(force = false)
+        val usedTokenGen = tokenRefreshGeneration.get()
         if (credentialEpoch.get() != reqEpoch) {
             throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session changed before dispatch")
         }
@@ -1922,7 +1975,7 @@ class AndroidSchwabClient(
             if (credentialEpoch.get() != reqEpoch) {
                 throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session disconnected before 401 retry")
             }
-            token = refreshAccessTokenIfNeeded(force = true)
+            token = refreshAccessTokenIfNeededInternal(force = true, observedRefreshGeneration = usedTokenGen)
             if (credentialEpoch.get() != reqEpoch) {
                 throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session disconnected during 401 refresh")
             }

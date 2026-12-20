@@ -87,6 +87,7 @@ import io.github.suirinx.gildstep.ui.components.CreditCardEditorDialog
 import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.QuoteFreshnessStrip
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -146,6 +147,7 @@ fun OverviewScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val haptic = LocalHapticFeedback.current
     var holdingFilter by rememberSaveable { mutableStateOf(ValuationHoldingFilter.ALL) }
     var holdingSort by rememberSaveable { mutableStateOf(ValuationHoldingSort.BY_VALUE) }
@@ -733,30 +735,32 @@ fun OverviewScreen(
                                                                 modifier = Modifier.size(18.dp),
                                                             )
                                                         }
-                                                        DropdownMenu(
-                                                            expanded = menuExpanded,
-                                                            onDismissRequest = { menuExpanded = false },
-                                                            containerColor = colors.elevated,
-                                                        ) {
-                                                            onEditHolding?.let { editCb ->
-                                                                DropdownMenuItem(
-                                                                    text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
-                                                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
-                                                                    onClick = {
-                                                                        menuExpanded = false
-                                                                        editCb(h)
-                                                                    },
-                                                                )
-                                                            }
-                                                            onDeleteHolding?.let { delCb ->
-                                                                DropdownMenuItem(
-                                                                    text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
-                                                                    leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
-                                                                    onClick = {
-                                                                        menuExpanded = false
-                                                                        delCb(h)
-                                                                    },
-                                                                )
+                                                        if (!isAppLocked) {
+                                                            DropdownMenu(
+                                                                expanded = menuExpanded,
+                                                                onDismissRequest = { menuExpanded = false },
+                                                                containerColor = colors.elevated,
+                                                            ) {
+                                                                onEditHolding?.let { editCb ->
+                                                                    DropdownMenuItem(
+                                                                        text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
+                                                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                                                        onClick = {
+                                                                            menuExpanded = false
+                                                                            editCb(h)
+                                                                        },
+                                                                    )
+                                                                }
+                                                                onDeleteHolding?.let { delCb ->
+                                                                    DropdownMenuItem(
+                                                                        text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
+                                                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                                                                        onClick = {
+                                                                            menuExpanded = false
+                                                                            delCb(h)
+                                                                        },
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -889,7 +893,7 @@ fun OverviewScreen(
     // Dedicated Detail BottomSheets for ALL 3 clickable Net Worth Tiles (`总资产 / 流动现金 / 总负债`)
     val sheetSummary = state.summary
     val sheetType = activeTileSheet
-    if (sheetType != null && sheetSummary != null) {
+    if (sheetType != null && sheetSummary != null && !isAppLocked) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { activeTileSheet = null },

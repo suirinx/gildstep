@@ -189,6 +189,64 @@ function computeAvgCostUnitPriceScaled(
   return toSafeNumber(avg, 'avgCostUnitPriceScaled')
 }
 
+/**
+ * Deterministic intraday priority tie-breaker used ONLY when `eventDate` and `seqInDay` are equal
+ * (e.g. same-day imported BUY + SELL with equal `seqInDay`), ensuring supply/credit events
+ * (`OPENING_POSITION`, `BUY`, `DRIP`, `DEPOSIT`, `TRANSFER_INTERNAL`, `CALIBRATE_SHARES`, `SPLIT`)
+ * deterministically replay before outflows (`SELL`, `WITHDRAW`) instead of depending on random UUID sort.
+ */
+const REPLAY_EVENT_PRIORITY_RANK: Readonly<Record<string, number>> = {
+  OPENING_POSITION: 10,
+  OPENING_SNAPSHOT: 10,
+  LEGACY_MATCHED: 15,
+  TRANSFER_EXTERNAL: 15,
+  BUY: 20,
+  DEPOSIT: 20,
+  CONTRIBUTION: 20,
+  FUND_SUBSCRIBE_PENDING: 20,
+  FUND_SUBSCRIBE_CONFIRM: 20,
+  TRANSFER_INTERNAL: 20,
+  DIVIDEND: 25,
+  INTEREST: 25,
+  DRIP: 25,
+  DIVIDEND_TAX_ADJUSTMENT: 25,
+  CALIBRATE_SHARES: 28,
+  CALIBRATION: 28,
+  SPLIT: 30,
+  CORPORATE_ACTION: 30,
+  SELL: 40,
+  WITHDRAW: 40,
+  REDEMPTION: 40,
+  REPAYMENT: 40,
+  FEE: 50,
+  VALUATION: 50,
+  ADJUSTMENT: 50,
+  REVERSAL: 50
+}
+
+export function getReplayEventPriorityRank(eventType: string): number {
+  return REPLAY_EVENT_PRIORITY_RANK[eventType] ?? 99
+}
+
+export function compareChronologicalWithPriority(
+  dateA: string,
+  seqA: number,
+  eventTypeA: string,
+  idA: string,
+  dateB: string,
+  seqB: number,
+  eventTypeB: string,
+  idB: string
+): number {
+  if (dateA !== dateB) return dateA < dateB ? -1 : 1
+  if (seqA !== seqB) return seqA - seqB
+  const rankA = getReplayEventPriorityRank(eventTypeA)
+  const rankB = getReplayEventPriorityRank(eventTypeB)
+  if (rankA !== rankB) return rankA - rankB
+  if (idA === idB) return 0
+  return idA < idB ? -1 : 1
+}
+
 function isWithinCutoff(
   eventDate: string,
   seqInDay: number,
@@ -267,7 +325,18 @@ export function computeAssetPositions(
       if (reversedEventIds.has(ev.id) || reversalEventIds.has(ev.id)) return false
       return true
     })
-    .sort((a, b) => compareChronological(a.eventDate, a.seqInDay, a.id, b.eventDate, b.seqInDay, b.id))
+    .sort((a, b) =>
+      compareChronologicalWithPriority(
+        a.eventDate,
+        a.seqInDay,
+        a.eventType,
+        a.id,
+        b.eventDate,
+        b.seqInDay,
+        b.eventType,
+        b.id
+      )
+    )
 
   // Track active pending fund subscriptions by pending eventId
   const pendingByEventId = new Map<string, { nativeMinor: bigint; baseMinor: bigint }>()
@@ -990,7 +1059,7 @@ export function computeAssetPositions(
 
       results.push({
         assetId: asset.id,
-        asset,
+        asset: { ...asset },
         accountId: asset.accountId,
         effectiveGroupId: effectiveGroup,
         includeInInvestment: includeInInv,
@@ -1158,7 +1227,7 @@ export function computeAssetPositions(
 
     results.push({
       assetId: asset.id,
-      asset,
+      asset: { ...asset },
       accountId: asset.accountId,
       effectiveGroupId: effectiveGroup,
       includeInInvestment: includeInInv,
@@ -1356,12 +1425,14 @@ export function computeCashFxAttributionBaseMinor(
   }
 
   activeLegs.sort((a, b) => {
-    const cmp = compareChronological(
+    const cmp = compareChronologicalWithPriority(
       a.ev.eventDate,
       a.ev.seqInDay,
+      a.ev.eventType,
       a.ev.id,
       b.ev.eventDate,
       b.ev.seqInDay,
+      b.ev.eventType,
       b.ev.id
     )
     if (cmp !== 0) return cmp

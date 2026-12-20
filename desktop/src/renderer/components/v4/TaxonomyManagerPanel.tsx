@@ -15,7 +15,7 @@ import type {
   TaxonomyKind,
   TaxonomyNodeRecord
 } from '@shared/types/domain'
-import { formatPercent } from '@shared/i18n'
+import { formatPercent } from '@shared/i18n/runtime'
 import { Badge } from '../common/Badge'
 import { Dialog } from '../common/Dialog'
 import { EmptyState } from '../common/EmptyState'

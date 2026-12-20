@@ -15,9 +15,10 @@ import {
   X
 } from 'lucide-react'
 import type { DisplayCurrencyCode, TrayActionType, ViewScope } from '@shared/types/domain'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import { formatMoney } from './i18n'
 import { Badge } from './components/common/Badge'
+import { classifySafeUiErrorTag } from './components/common/AppErrorBoundary'
 import { MaskedValue } from './components/common/MaskedValue'
 import { ToastStack } from './components/common/ToastStack'
 import { LockScreen } from './components/layout/LockScreen'
@@ -26,6 +27,7 @@ import { Sidebar } from './components/layout/Sidebar'
 import { StatusBar } from './components/layout/StatusBar'
 import { TitleBar } from './components/layout/TitleBar'
 import { WorkspaceContextHeader } from './components/layout/WorkspaceContextHeader'
+import { AgentTakeoverHudBanner } from './components/agent/AgentTakeoverHudBanner'
 import { BrokerTradeApprovalModal } from './components/v191/BrokerTradeApprovalModal'
 import { AgentEnhancementOnboardingModal } from './components/modals/AgentEnhancementOnboardingModal'
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard'
@@ -514,10 +516,24 @@ export function McpApprovalModal({ nowMs }: McpApprovalModalProps) {
   useEffect(() => {
     if (nowMs !== undefined || !pending) return
     setTickNowMs(Date.now())
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setTickNowMs(Date.now())
+      }
+    }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       setTickNowMs(Date.now())
     }, 1000)
-    return () => window.clearInterval(timer)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      window.clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
   }, [nowMs, pending])
 
   if (!pending) return null
@@ -934,6 +950,13 @@ export default function App({ views, renderModals }: AppProps) {
   const handleBrokerDropFolderEvent = useAppStore((s) => s.handleBrokerDropFolderEvent)
   const handleSchwabCallbackEvent = useAppStore((s) => s.handleSchwabCallbackEvent)
   const handleLanDraftReceived = useAppStore((s) => s.handleLanDraftReceived)
+  const handleLedgerMutated = useAppStore((s) => s.handleLedgerMutated)
+  const handleAgentUiCommand = useAppStore((s) => s.handleAgentUiCommand)
+  const handleAgentTakeoverState = useAppStore((s) => s.handleAgentTakeoverState)
+  const handleRuntimeHealthEvent = useAppStore((s) => s.handleRuntimeHealthEvent)
+  const loadAgentTakeoverState = useAppStore((s) => s.loadAgentTakeoverState)
+  const loadAgentUndoJournal = useAppStore((s) => s.loadAgentUndoJournal)
+  const toasts = useAppStore((s) => s.toasts)
   const openSettingsSection = useAppStore((s) => s.openSettingsSection)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -1111,10 +1134,14 @@ export default function App({ views, renderModals }: AppProps) {
     if (dbHealthState && dbHealthState !== 'healthy') return
     void loadMcpPendingApprovals()
     void listPendingTradeApprovals()
+    void loadAgentTakeoverState()
+    void loadAgentUndoJournal({ limit: 15, includeUndone: true })
   }, [
     bootstrapped,
     dbHealthState,
     listPendingTradeApprovals,
+    loadAgentTakeoverState,
+    loadAgentUndoJournal,
     loadMcpPendingApprovals,
     security.isLocked,
     security.lockConfigState,
@@ -1204,6 +1231,18 @@ export default function App({ views, renderModals }: AppProps) {
     if (typeof api.onAgentStreamEvent === 'function') {
       unsubs.push(api.onAgentStreamEvent(handleAgentStreamEvent))
     }
+    if (typeof api.onLedgerMutated === 'function') {
+      unsubs.push(api.onLedgerMutated((ev) => void handleLedgerMutated(ev)))
+    }
+    if (typeof api.onAgentUiCommand === 'function') {
+      unsubs.push(api.onAgentUiCommand(handleAgentUiCommand))
+    }
+    if (typeof api.onAgentTakeoverState === 'function') {
+      unsubs.push(api.onAgentTakeoverState(handleAgentTakeoverState))
+    }
+    if (typeof api.onRuntimeHealthEvent === 'function') {
+      unsubs.push(api.onRuntimeHealthEvent(handleRuntimeHealthEvent))
+    }
     if (typeof api.onBrokerDropFolderEvent === 'function') {
       unsubs.push(api.onBrokerDropFolderEvent(handleBrokerDropFolderEvent))
     }
@@ -1237,14 +1276,77 @@ export default function App({ views, renderModals }: AppProps) {
   }, [
     bootstrapped,
     handleAgentStreamEvent,
+    handleAgentTakeoverState,
+    handleAgentUiCommand,
     handleBrokerDropFolderEvent,
     handleLanDraftReceived,
+    handleLedgerMutated,
+    handleRuntimeHealthEvent,
     handleSchwabCallbackEvent,
     openSettingsSection,
     pushToast,
     security.isLocked,
     security.lockConfigState,
     t
+  ])
+
+  // Global privacy-safe renderer error telemetry (allowlisted error class tag + activeView ONLY)
+  useEffect(() => {
+    const onWindowError = (event: ErrorEvent) => {
+      const activeView = useAppStore.getState().activeView
+      void window.folioApi?.reportRendererError?.({
+        code: classifySafeUiErrorTag(event.error),
+        kind: 'renderer_ui_error',
+        activeView
+      })
+    }
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const activeView = useAppStore.getState().activeView
+      void window.folioApi?.reportRendererError?.({
+        code: classifySafeUiErrorTag(event.reason),
+        kind: 'renderer_ui_error',
+        activeView
+      })
+    }
+    window.addEventListener('error', onWindowError)
+    window.addEventListener('unhandledrejection', onUnhandledRejection)
+    return () => {
+      window.removeEventListener('error', onWindowError)
+      window.removeEventListener('unhandledrejection', onUnhandledRejection)
+    }
+  }, [])
+
+  // Report throttled, sanitized UI runtime snapshot to main process UiControlBridge
+  useEffect(() => {
+    const isLocked =
+      security.isLocked || security.lockConfigState === 'lock_config_corrupted'
+    if (isLocked || !bootstrapped) return
+    const timer = window.setTimeout(() => {
+      const safeToastCodes = toasts.slice(-6).map((item) => `toast_${item.tone}`)
+      void window.folioApi?.reportAgentUiState?.({
+        activeView,
+        activeModal: activeModal ?? null,
+        aiDrawerOpen,
+        selectedSymbol: instrumentDossierRequest?.symbol ?? null,
+        viewScope,
+        displayCurrency,
+        hasBootstrapError: Boolean(bootstrapError),
+        recentToastCodes: safeToastCodes
+      })
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [
+    activeModal,
+    activeView,
+    aiDrawerOpen,
+    bootstrapError,
+    bootstrapped,
+    displayCurrency,
+    instrumentDossierRequest?.symbol,
+    security.isLocked,
+    security.lockConfigState,
+    toasts,
+    viewScope
   ])
 
   // Sync Theme (follow-system with dark default fallback, or explicit light/dark), Accent Preset & Color Convention tokens on <html>
@@ -1532,6 +1634,7 @@ export default function App({ views, renderModals }: AppProps) {
       <TitleBar />
       <AppUpdateBanner />
       <BrokerDropFolderBanner />
+      <AgentTakeoverHudBanner />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />

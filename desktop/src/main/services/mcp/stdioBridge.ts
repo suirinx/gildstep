@@ -1,19 +1,34 @@
-// Minimal standalone stdio JSON-RPC 2.0 thin bridge for Gildstep Local Read-Only MCP.
+// Minimal standalone stdio JSON-RPC 2.0 thin bridge for Gildstep Local MCP.
 // STRICT SECURITY INVARIANT: NEVER opens SQLite directly; forwards all requests exclusively
 // to the SecurityGuard-protected loopback HTTP channel (127.0.0.1) with Bearer authentication.
 
 import { request as httpRequest } from 'node:http'
 import { createInterface } from 'node:readline'
 
+export const DEFAULT_STDIO_BRIDGE_TIMEOUT_MS = 95_000
+export const MIN_STDIO_BRIDGE_TIMEOUT_MS = 1_000
+export const MAX_STDIO_BRIDGE_TIMEOUT_MS = 600_000
+
 export interface StdioBridgeConfig {
   port: number
   token: string
+  timeoutMs?: number
+}
+
+export function resolveStdioBridgeTimeoutMs(raw?: string | number | null): number {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_STDIO_BRIDGE_TIMEOUT_MS
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isFinite(parsed) || parsed < MIN_STDIO_BRIDGE_TIMEOUT_MS) {
+    return DEFAULT_STDIO_BRIDGE_TIMEOUT_MS
+  }
+  return Math.min(MAX_STDIO_BRIDGE_TIMEOUT_MS, Math.trunc(parsed))
 }
 
 export function forwardJsonRpcToLoopback(
   config: StdioBridgeConfig,
   rawLine: string
 ): Promise<string> {
+  const timeoutMs = resolveStdioBridgeTimeoutMs(config.timeoutMs)
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -27,7 +42,7 @@ export function forwardJsonRpcToLoopback(
           Authorization: `Bearer ${config.token}`,
           'Content-Length': Buffer.byteLength(rawLine, 'utf8')
         },
-        timeout: 15_000
+        timeout: timeoutMs
       },
       (res) => {
         const chunks: Buffer[] = []
@@ -68,7 +83,8 @@ export function readStdioBridgeConfig(env: NodeJS.ProcessEnv): StdioBridgeConfig
   const port = Number(env.GILDSTEP_MCP_PORT ?? env.FOLIO_MCP_PORT ?? '19450')
   const token = env.GILDSTEP_MCP_TOKEN ?? env.FOLIO_MCP_TOKEN
   if (!token?.trim() || !Number.isInteger(port) || port < 1024 || port > 65535) return null
-  return { port, token }
+  const timeoutMs = resolveStdioBridgeTimeoutMs(env.GILDSTEP_MCP_TIMEOUT_MS)
+  return { port, token, timeoutMs }
 }
 
 // Run when executed directly as a standalone thin bridge CLI

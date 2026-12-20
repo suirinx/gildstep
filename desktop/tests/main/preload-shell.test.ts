@@ -986,6 +986,43 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
         IPC_CHANNELS.AGENT_DIAGNOSE_DATA_HEALTH,
         [{ issues: [{ code: 'MISSING_PRICE', symbol: 'NVDA', severity: 'error' }] }]
       ],
+      // Unified Bi-Directional Agent Runtime, Undo Journal, Contradiction Audit, Telemetry & UI Control Bus
+      ['getAgentTakeoverState', IPC_CHANNELS.AGENT_RUNTIME_GET_TAKEOVER_STATE, []],
+      [
+        'setAgentAutonomyMode',
+        IPC_CHANNELS.AGENT_RUNTIME_SET_AUTONOMY_MODE,
+        [{ autonomyMode: 'full_delegation_with_undo' }]
+      ],
+      ['pauseAgentTakeover', IPC_CHANNELS.AGENT_RUNTIME_PAUSE_TAKEOVER, []],
+      ['resumeAgentTakeover', IPC_CHANNELS.AGENT_RUNTIME_RESUME_TAKEOVER, []],
+      ['listAgentUndoJournal', IPC_CHANNELS.AGENT_RUNTIME_LIST_UNDO_JOURNAL, [{ limit: 15 }]],
+      ['undoAgentAction', IPC_CHANNELS.AGENT_RUNTIME_UNDO_ACTION, [{}]],
+      [
+        'auditLedgerContradictions',
+        IPC_CHANNELS.AGENT_RUNTIME_AUDIT_LEDGER_CONTRADICTIONS,
+        [{ asOfDate: '2026-12-15' }]
+      ],
+      [
+        'getBeginnerPortfolioBrief',
+        IPC_CHANNELS.AGENT_RUNTIME_GET_BEGINNER_BRIEF,
+        [{ scope: 'investment' }]
+      ],
+      [
+        'applySafeLedgerRepair',
+        IPC_CHANNELS.AGENT_RUNTIME_APPLY_SAFE_REPAIR,
+        [{ dryRun: true, operations: [] }]
+      ],
+      ['listRuntimeHealthEvents', IPC_CHANNELS.DIAGNOSTICS_LIST_RUNTIME_EVENTS, [{ limit: 20 }]],
+      [
+        'reportRendererError',
+        IPC_CHANNELS.DIAGNOSTICS_REPORT_RENDERER_ERROR,
+        [{ kind: 'renderer_error', code: 'REACT_BOUNDARY', activeView: 'dashboard' }]
+      ],
+      [
+        'reportAgentUiState',
+        IPC_CHANNELS.AGENT_UI_REPORT_STATE,
+        [{ activeView: 'dashboard', activeModal: null }]
+      ],
       // Window & OS Shell
       ['minimizeWindow', IPC_CHANNELS.WINDOW_MINIMIZE, []],
       ['toggleMaximizeWindow', IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, []],
@@ -1116,6 +1153,58 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
           receivedAt: '2026-12-15T00:00:00.000Z',
           sizeBytes: 512,
           pendingReviewCount: 1
+        }
+      ],
+      [
+        'onLedgerMutated',
+        IPC_EVENTS.LEDGER_MUTATED,
+        {
+          reason: 'mcp_write',
+          source: 'mcp',
+          ledgerGeneration: 2,
+          undoEntryId: 'undo-1',
+          affectedEventIds: ['ev-1'],
+          occurredAt: '2026-12-15T00:00:00.000Z'
+        }
+      ],
+      [
+        'onAgentUiCommand',
+        IPC_EVENTS.AGENT_UI_COMMAND,
+        {
+          commandId: 'cmd-1',
+          action: 'navigate',
+          view: 'dashboard',
+          issuedAt: '2026-12-15T00:00:00.000Z'
+        }
+      ],
+      [
+        'onAgentTakeoverState',
+        IPC_EVENTS.AGENT_TAKEOVER_STATE,
+        {
+          active: true,
+          actorLabel: 'MCP Agent',
+          autonomyMode: 'full_delegation_with_undo',
+          currentTaskZh: '正在核查',
+          currentTaskEn: 'Auditing',
+          lastUndoEntryId: null,
+          lastUndoSummaryZh: null,
+          lastUndoSummaryEn: null,
+          paused: false,
+          updatedAt: '2026-12-15T00:00:00.000Z'
+        }
+      ],
+      [
+        'onRuntimeHealthEvent',
+        IPC_EVENTS.RUNTIME_HEALTH_EVENT,
+        {
+          id: 'ev-1',
+          occurredAt: '2026-12-15T00:00:00.000Z',
+          kind: 'quote_degraded',
+          severity: 'warn',
+          code: 'QUOTE_FALLBACK',
+          source: 'quotes',
+          summaryZh: '行情回退',
+          summaryEn: 'Quote fallback'
         }
       ]
     ]
@@ -1295,10 +1384,10 @@ describe('DesktopShell security helpers (CSP, Explorer path whitelist, Tray & Po
 
   it('prefers Gildstep bridge settings and accepts legacy clients without overriding an explicit empty token', () => {
     const legacy = { FOLIO_MCP_PORT: '19451', FOLIO_MCP_TOKEN: 'old' }
-    expect(readStdioBridgeConfig(legacy)).toEqual({ port: 19451, token: 'old' })
+    expect(readStdioBridgeConfig(legacy)).toEqual({ port: 19451, token: 'old', timeoutMs: 95000 })
     expect(readStdioBridgeConfig({
-      ...legacy, GILDSTEP_MCP_TOKEN: 'new', GILDSTEP_MCP_PORT: '19452'
-    })).toEqual({ port: 19452, token: 'new' })
+      ...legacy, GILDSTEP_MCP_TOKEN: 'new', GILDSTEP_MCP_PORT: '19452', GILDSTEP_MCP_TIMEOUT_MS: '120000'
+    })).toEqual({ port: 19452, token: 'new', timeoutMs: 120000 })
     expect(readStdioBridgeConfig({ ...legacy, GILDSTEP_MCP_TOKEN: '' })).toBeNull()
     expect(readStdioBridgeConfig({ ...legacy, GILDSTEP_MCP_PORT: '19450x' })).toBeNull()
   })

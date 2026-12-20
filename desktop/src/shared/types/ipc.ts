@@ -445,7 +445,23 @@ import type {
   AgentSummarizeFlashNews48hInput,
   AgentSummarizeFlashNews48hResult,
   PriceUnit,
-  UpdateAgentFeatureConfigInput
+  UpdateAgentFeatureConfigInput,
+  AgentAutonomyMode,
+  AgentTakeoverState,
+  AgentUiCommand,
+  AgentUndoActionResult,
+  AgentUndoEntry,
+  ApplySafeRepairInput,
+  ApplySafeRepairResult,
+  BeginnerPortfolioBrief,
+  ContradictionAuditReport,
+  ContradictionRuleCode,
+  LedgerMutatedEvent,
+  RendererUiStateSnapshot,
+  RuntimeHealthEvent,
+  RuntimeHealthEventKind,
+  RuntimeHealthFeedResult,
+  RuntimeHealthSeverity
 } from './domain'
 
 // ---------------------------------------------------------------------------
@@ -491,6 +507,7 @@ export type IpcErrorCode =
   | 'AGENT_EXECUTION_FAILED'
   | 'AGENT_OUTPUT_INVALID'
   | 'AGENT_RUN_IN_PROGRESS'
+  | 'AGENT_TAKEOVER_PAUSED'
   | 'IO_ERROR'
   | 'CANCELLED'
   | 'INTERNAL_ERROR'
@@ -931,6 +948,20 @@ export const IPC_CHANNELS = {
   AGENT_GENERATE_CUSTOM_STRATEGY_DSL: 'agent:generateCustomStrategyDsl',
   AGENT_DIAGNOSE_DATA_HEALTH: 'agent:diagnoseDataHealth',
 
+  // Unified Bi-Directional Agent Runtime, Undo Journal, Contradiction Audit, Telemetry & UI Control Bus
+  AGENT_RUNTIME_GET_TAKEOVER_STATE: 'agentRuntime:getTakeoverState',
+  AGENT_RUNTIME_SET_AUTONOMY_MODE: 'agentRuntime:setAutonomyMode',
+  AGENT_RUNTIME_PAUSE_TAKEOVER: 'agentRuntime:pauseTakeover',
+  AGENT_RUNTIME_RESUME_TAKEOVER: 'agentRuntime:resumeTakeover',
+  AGENT_RUNTIME_LIST_UNDO_JOURNAL: 'agentRuntime:listUndoJournal',
+  AGENT_RUNTIME_UNDO_ACTION: 'agentRuntime:undoAction',
+  AGENT_RUNTIME_AUDIT_LEDGER_CONTRADICTIONS: 'agentRuntime:auditLedgerContradictions',
+  AGENT_RUNTIME_GET_BEGINNER_BRIEF: 'agentRuntime:getBeginnerBrief',
+  AGENT_RUNTIME_APPLY_SAFE_REPAIR: 'agentRuntime:applySafeRepair',
+  DIAGNOSTICS_LIST_RUNTIME_EVENTS: 'diagnostics:listRuntimeEvents',
+  DIAGNOSTICS_REPORT_RENDERER_ERROR: 'diagnostics:reportRendererError',
+  AGENT_UI_REPORT_STATE: 'agentUi:reportState',
+
   // Window & OS Shell
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
@@ -956,7 +987,12 @@ export const IPC_EVENTS = {
   BROKER_TRADE_APPROVAL_REQUESTED: 'broker:tradeApprovalRequested',
   BROKER_IBKR_REPLIES_UPDATED: 'broker:ibkrRepliesUpdated',
   // v1.9.5 LAN Wi-Fi sync draft-received push notification (lands in human review inbox!)
-  SYNC_LAN_DRAFT_RECEIVED: 'sync:lanDraftReceived'
+  SYNC_LAN_DRAFT_RECEIVED: 'sync:lanDraftReceived',
+  // Unified Bi-Directional Agent Runtime push events
+  LEDGER_MUTATED: 'event:ledgerMutated',
+  AGENT_UI_COMMAND: 'event:agentUiCommand',
+  AGENT_TAKEOVER_STATE: 'event:agentTakeoverState',
+  RUNTIME_HEALTH_EVENT: 'event:runtimeHealthEvent'
 } as const
 
 // ---------------------------------------------------------------------------
@@ -4012,6 +4048,54 @@ export interface FolioApi {
     input: AgentDiagnoseDataHealthInput
   ) => Promise<IpcResult<AgentDiagnoseDataHealthResult>>
 
+  // Unified Bi-Directional Agent Runtime, Undo Journal, Contradiction Audit, Telemetry & UI Control Bus
+  getAgentTakeoverState: () => Promise<IpcResult<AgentTakeoverState>>
+  setAgentAutonomyMode: (input: {
+    autonomyMode: AgentAutonomyMode
+  }) => Promise<IpcResult<AgentTakeoverState>>
+  pauseAgentTakeover: () => Promise<IpcResult<AgentTakeoverState>>
+  resumeAgentTakeover: () => Promise<IpcResult<AgentTakeoverState>>
+  listAgentUndoJournal: (input?: {
+    limit?: number
+    includeUndone?: boolean
+  }) => Promise<IpcResult<AgentUndoEntry[]>>
+  undoAgentAction: (input?: { entryId?: string }) => Promise<IpcResult<AgentUndoActionResult>>
+  auditLedgerContradictions: (input?: {
+    asOfDate?: string
+    rulesFilter?: ContradictionRuleCode[]
+    privacyRatioOnly?: boolean
+  }) => Promise<IpcResult<ContradictionAuditReport>>
+  getBeginnerPortfolioBrief: (input?: {
+    scope?: ViewScope
+    groupScopeKey?: string
+    asOfDate?: string
+    privacyRatioOnly?: boolean
+  }) => Promise<IpcResult<BeginnerPortfolioBrief>>
+  applySafeLedgerRepair: (
+    input: ApplySafeRepairInput
+  ) => Promise<IpcResult<ApplySafeRepairResult>>
+  listRuntimeHealthEvents: (input?: {
+    limit?: number
+    severity?: RuntimeHealthSeverity
+    kind?: RuntimeHealthEventKind
+    since?: string
+  }) => Promise<IpcResult<RuntimeHealthFeedResult>>
+  reportRendererError: (input: {
+    code: string
+    kind?: 'renderer_ui_error' | 'renderer_console_error'
+    activeView?: string
+  }) => Promise<IpcResult<{ recorded: boolean }>>
+  reportAgentUiState: (input: {
+    activeView?: string
+    activeModal?: string | null
+    aiDrawerOpen?: boolean
+    selectedSymbol?: string | null
+    viewScope?: ViewScope
+    displayCurrency?: string
+    hasBootstrapError?: boolean
+    recentToastCodes?: string[]
+  }) => Promise<IpcResult<RendererUiStateSnapshot>>
+
   // Window & OS Shell
   minimizeWindow: () => Promise<IpcResult<void>>
   toggleMaximizeWindow: () => Promise<IpcResult<{ maximized: boolean }>>
@@ -4035,6 +4119,10 @@ export interface FolioApi {
   onBrokerTradeApprovalRequested: (cb: (approval: BrokerPendingTradeApproval) => void) => () => void
   onBrokerIbkrRepliesUpdated: (cb: (replies: PendingIbkrReplyChallenge[]) => void) => () => void
   onLanDraftReceived: (cb: (event: LanSyncDraftReceivedEvent) => void) => () => void
+  onLedgerMutated: (cb: (event: LedgerMutatedEvent) => void) => () => void
+  onAgentUiCommand: (cb: (command: AgentUiCommand) => void) => () => void
+  onAgentTakeoverState: (cb: (state: AgentTakeoverState) => void) => () => void
+  onRuntimeHealthEvent: (cb: (event: RuntimeHealthEvent) => void) => () => void
 }
 
 export type FolioBridgeApi = FolioApi

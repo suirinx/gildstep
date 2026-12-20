@@ -64,6 +64,7 @@ import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.ui.components.CreditCardFormFieldsState
 import io.github.suirinx.gildstep.ui.components.CreditCardMetaFieldsSection
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -100,6 +101,7 @@ fun QuickRecordSheet(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val haptic = LocalHapticFeedback.current
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
     val needsSymbol = state.eventType in setOf("BUY", "SELL", "DIVIDEND", "OPENING_POSITION", "CALIBRATE_SHARES")
@@ -873,7 +875,7 @@ fun QuickRecordSheet(
     }
 
     // Opening Snapshot `as_of_date` Overlap Calibration Preview Dialog
-    state.pendingOverlapPreview?.let { preview ->
+    state.pendingOverlapPreview?.takeIf { !isAppLocked }?.let { preview ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissOverlapPreview() },
             containerColor = colors.card,

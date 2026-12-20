@@ -64,6 +64,7 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.market.PredictionCategory
 import io.github.suirinx.gildstep.market.PredictionHistoryRange
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -89,6 +90,7 @@ fun PredictionMarketsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val context = LocalContext.current
     var activeCategory by rememberSaveable { mutableStateOf(PredictionCategory.HOT) }
     var showOriginalEnglish by rememberSaveable { mutableStateOf(false) }
@@ -274,7 +276,8 @@ fun PredictionMarketsScreen(
         val seriesColors = listOf(colors.accent, colors.sageAccent, colors.statusWarn, colors.statusDanger)
         var enabledIds by remember(ev.eventId) { mutableStateOf(ev.outcomes.map { it.id }.toSet()) }
 
-        AlertDialog(
+        if (!isAppLocked) {
+            AlertDialog(
             onDismissRequest = { viewModel.selectPredictionEvent(null) },
             containerColor = colors.card,
             title = {
@@ -371,6 +374,7 @@ fun PredictionMarketsScreen(
                 }
             },
         )
+        }
     }
 }
 

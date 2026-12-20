@@ -1,7 +1,7 @@
 // Pure Market Intel, RSS/Atom XXE-safe parser, SEC 13F XML parser & KOL Sandbox engine.
 // Zero Electron / DOM / Node fs dependencies.
 
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 import {
   type IntelFeedSourceRecord,
   type IntelItemRecord,

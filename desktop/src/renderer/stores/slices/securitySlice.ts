@@ -1,4 +1,5 @@
-import { normalizeLocale } from '@shared/i18n'
+import { normalizeLocale } from '@shared/i18n/runtime'
+import { ensureRendererLocaleLoaded } from '../../i18n/instance'
 import { ALL_GROUP_SCOPE_KEY, type BootstrapState, type ColorConvention } from '@shared/types/domain'
 import type { IpcResult } from '@shared/types/ipc'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
@@ -144,6 +145,8 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
       try {
         const result = await api.getLocale()
         if (seq !== seqs.current('locale') || !result.ok) return
+        await ensureRendererLocaleLoaded(result.data.resolvedLocale)
+        if (seq !== seqs.current('locale')) return
         applyLocale(result.data)
       } catch {
         // Keep a usable lock/recovery screen even if a previous preload is still running.
@@ -157,6 +160,8 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
       try {
         const result = await api.setLocale(preference)
         if (seq !== seqs.current('locale') || !result.ok) return false
+        await ensureRendererLocaleLoaded(result.data.resolvedLocale)
+        if (seq !== seqs.current('locale')) return false
         const changed = applyLocale(result.data)
         if (changed && get().bootstrapped && !isSecurityBlocked(get().security)) {
           // Refresh only localized projections. Do not reapply settings or change the active profile.
@@ -187,6 +192,7 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
           get().localeState.preference === 'system'
         ) {
           const systemLocale = normalizeLocale(window.navigator.language)
+          await ensureRendererLocaleLoaded(systemLocale)
           applyLocale({ preference: 'system', resolvedLocale: systemLocale, systemLocale })
         }
         set({

@@ -1,13 +1,27 @@
 import type { LocalePreference, LocaleState } from '@shared/i18n/types'
 import type { UnifiedMarketQuoteSnapshot } from '@shared/engine/marketQuoteNormalizer'
-import { tShared } from '@shared/i18n'
-import { setRendererLocale } from '../../i18n/instance'
+import { setRendererLocale, tRenderer } from '../../i18n/instance'
 import {
   ALL_GROUP_SCOPE_KEY,
   DEFAULT_APP_SETTINGS,
   type AccountRecord,
+  type AgentAutonomyMode,
   type AgentFeatureEnhancementConfig,
   type AgentProviderId,
+  type AgentTakeoverState,
+  type AgentUiCommand,
+  type AgentUndoActionResult,
+  type AgentUndoEntry,
+  type ApplySafeRepairInput,
+  type ApplySafeRepairResult,
+  type BeginnerPortfolioBrief,
+  type ContradictionAuditReport,
+  type ContradictionRuleCode,
+  type LedgerMutatedEvent,
+  type RuntimeHealthEvent,
+  type RuntimeHealthEventKind,
+  type RuntimeHealthFeedResult,
+  type RuntimeHealthSeverity,
   type UpdateAgentFeatureConfigInput,
   type MarketDataSourcePreference,
   createDefaultAgentFeatureConfig,
@@ -1181,6 +1195,15 @@ export interface SensitiveDataSlice {
   customCsvMappings: CustomCsvMappingProfile[]
   healthCenter: HealthCenterSummary | null
   timeMachineHoldings: TimeMachineHoldingsResult | null
+  // Unified Bi-Directional Agent Runtime state (cleared on lock)
+  agentTakeoverState: AgentTakeoverState | null
+  dismissedTakeoverUndoId: string | null
+  runtimeHealthEvents: RuntimeHealthEvent[]
+  highlightedEventIds: string[]
+  agentUndoJournal: AgentUndoEntry[]
+  latestContradictionAudit: ContradictionAuditReport | null
+  latestBeginnerBrief: BeginnerPortfolioBrief | null
+  aiDrawerInitialMode: 'chat' | 'steward' | null
 }
 
 export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
@@ -1342,7 +1365,15 @@ export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
   unmatchedTransfers: null,
   customCsvMappings: [],
   healthCenter: null,
-  timeMachineHoldings: null
+  timeMachineHoldings: null,
+  agentTakeoverState: null,
+  dismissedTakeoverUndoId: null,
+  runtimeHealthEvents: [],
+  highlightedEventIds: [],
+  agentUndoJournal: [],
+  latestContradictionAudit: null,
+  latestBeginnerBrief: null,
+  aiDrawerInitialMode: null
 }
 
 export const RESET_ASYNC_BUSY_FLAGS = {
@@ -1429,6 +1460,11 @@ export const RESET_ASYNC_BUSY_FLAGS = {
   exportingPortableZip: false,
   loadingHealthCenter: false,
   loadingTimeMachine: false,
+  auditingLedgerContradictions: false,
+  loadingBeginnerBrief: false,
+  applyingSafeRepair: false,
+  undoingAgentAction: false,
+  loadingRuntimeHealthEvents: false,
   agentBatchProgress: null
 } as const
 
@@ -1569,6 +1605,11 @@ export interface AppStoreState extends SensitiveDataSlice {
   exportingPortableZip: boolean
   loadingHealthCenter: boolean
   loadingTimeMachine: boolean
+  auditingLedgerContradictions: boolean
+  loadingBeginnerBrief: boolean
+  applyingSafeRepair: boolean
+  undoingAgentAction: boolean
+  loadingRuntimeHealthEvents: boolean
   agentBatchProgress: {
     currentBatch: number
     totalBatches: number
@@ -2181,6 +2222,44 @@ export interface AppStoreActions {
   ) => Promise<IpcResult<AgentFeatureEnhancementConfig> | null>
   markAgentOnboardingPrompted: () => Promise<IpcResult<AgentFeatureEnhancementConfig> | null>
   setMarketDataSourcePreferenceLocal: (pref: MarketDataSourcePreference) => void
+  handleLedgerMutated: (event: LedgerMutatedEvent) => Promise<void>
+  handleAgentUiCommand: (command: AgentUiCommand) => void
+  handleAgentTakeoverState: (state: AgentTakeoverState) => void
+  handleRuntimeHealthEvent: (event: RuntimeHealthEvent) => void
+  loadAgentTakeoverState: () => Promise<IpcResult<AgentTakeoverState> | null>
+  setAgentAutonomyMode: (
+    autonomyMode: AgentAutonomyMode
+  ) => Promise<IpcResult<AgentTakeoverState> | null>
+  pauseAgentTakeover: () => Promise<IpcResult<AgentTakeoverState> | null>
+  resumeAgentTakeover: () => Promise<IpcResult<AgentTakeoverState> | null>
+  dismissTakeoverUndoBanner: (undoEntryId: string | null) => void
+  loadAgentUndoJournal: (input?: {
+    limit?: number
+    includeUndone?: boolean
+  }) => Promise<IpcResult<AgentUndoEntry[]> | null>
+  undoAgentAction: (entryId?: string) => Promise<IpcResult<AgentUndoActionResult> | null>
+  runLedgerContradictionAudit: (input?: {
+    asOfDate?: string
+    rulesFilter?: ContradictionRuleCode[]
+    privacyRatioOnly?: boolean
+  }) => Promise<IpcResult<ContradictionAuditReport> | null>
+  loadBeginnerPortfolioBrief: (input?: {
+    scope?: ViewScope
+    groupScopeKey?: string
+    asOfDate?: string
+    privacyRatioOnly?: boolean
+  }) => Promise<IpcResult<BeginnerPortfolioBrief> | null>
+  applySafeLedgerRepair: (
+    input: ApplySafeRepairInput
+  ) => Promise<IpcResult<ApplySafeRepairResult> | null>
+  loadRuntimeHealthEvents: (input?: {
+    limit?: number
+    severity?: RuntimeHealthSeverity
+    kind?: RuntimeHealthEventKind
+    since?: string
+  }) => Promise<IpcResult<RuntimeHealthFeedResult> | null>
+  clearHighlightedEventIds: () => void
+  setAiDrawerInitialMode: (mode: 'chat' | 'steward' | null) => void
   updateAgentConfig: (
     input: UpdateLocalAgentConfigInput
   ) => Promise<IpcResult<LocalAgentConfigRecord> | null>
@@ -2646,7 +2725,7 @@ export function createStoreContext(
 
   const t = (key: string, params?: Record<string, unknown>): string => {
     const resolvedKey = key.includes(':') ? key : `shell:${key}`
-    return tShared(get().localeState.resolvedLocale, resolvedKey, params)
+    return tRenderer(get().localeState.resolvedLocale, resolvedKey, params)
   }
 
   const applyLocale = (localeState: LocaleState): boolean => {
@@ -2689,7 +2768,7 @@ export function createStoreContext(
     } else {
       set({ localeState })
     }
-    setRendererLocale(localeState.resolvedLocale)
+    void setRendererLocale(localeState.resolvedLocale)
     return changed
   }
 

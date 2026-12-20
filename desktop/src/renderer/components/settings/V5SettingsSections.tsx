@@ -45,9 +45,10 @@ import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { Dialog } from '../common/Dialog'
 import { MaskedValue } from '../common/MaskedValue'
+import { McpAutonomyParityCard } from '../agent/McpAutonomyParityCard'
 
-const MCP_READ_ONLY_TOOL_COUNT = 32
-const MCP_TOTAL_TOOL_COUNT = 46
+const MCP_READ_ONLY_TOOL_COUNT = 38
+const MCP_TOTAL_TOOL_COUNT = 64
 
 function normalizeByokEndpointForCompare(rawUrl: string): string {
   const trimmed = rawUrl.trim()
@@ -1258,6 +1259,9 @@ export function V5SettingsSections({
               </div>
             ) : null}
           </div>
+
+          {/* Unified Agent Autonomy Policy, 64 Tools / Resources / SSE Status, Pause/Resume & Recent Undo Journal */}
+          <McpAutonomyParityCard />
 
           {/* v1.9.0 Fine-Grained MCP Domain Permission Matrix + Permanently Locked Live Broker Approval */}
           <div

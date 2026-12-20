@@ -1,7 +1,7 @@
 // Pure Personal Asset Encrypted Emergency Kit structure builder & offline Markdown/HTML renderer.
 // Ledger amounts and account notes are excluded. Users must review their own free text.
 
-import { tShared } from '../i18n'
+import { tShared } from '../i18n/core'
 import { getAppLocale } from '../i18n/locale'
 import type { AppLocale } from '../i18n/types'
 import {

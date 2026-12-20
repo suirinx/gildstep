@@ -2,7 +2,7 @@
 // Spec V2.2 §3.3 & §5.3: OS notification titles & bodies MUST NEVER contain monetary amounts.
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 import type {
   AccountShortfallItem,
   AlertRuleKind,

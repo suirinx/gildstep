@@ -85,6 +85,7 @@ import io.github.suirinx.gildstep.ui.components.CreditCardMetaFieldsSection
 import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PendingOrderCheckCard
 import io.github.suirinx.gildstep.ui.components.PnlBadge
@@ -124,6 +125,7 @@ fun HoldingsScreen(
     val pendingOrderCheck by viewModel.pendingOrderCheck.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
 
     var toolbarMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var showTimeMachineSheet by rememberSaveable { mutableStateOf(false) }
@@ -299,38 +301,40 @@ fun HoldingsScreen(
                                     tint = colors.inkPrimary,
                                 )
                             }
-                            DropdownMenu(
-                                expanded = toolbarMenuExpanded,
-                                onDismissRequest = { toolbarMenuExpanded = false },
-                                containerColor = colors.elevated,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(if (isZh) "历史持仓回看" else "Historical Replay", color = colors.inkPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.History, null, tint = colors.accent) },
-                                    onClick = {
-                                        toolbarMenuExpanded = false
-                                        showTimeMachineSheet = true
-                                    },
-                                    modifier = Modifier.testTag("btn_time_machine"),
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isZh) "新建账户" else "New Account", color = colors.inkPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.Add, null, tint = colors.accent) },
-                                    onClick = {
-                                        toolbarMenuExpanded = false
-                                        showCreateAccountDialog = true
-                                    },
-                                    modifier = Modifier.testTag("btn_holdings_add_account"),
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isZh) "管理账户与分组" else "Manage Accounts & Groups", color = colors.inkPrimary) },
-                                    leadingIcon = { Icon(Icons.Rounded.AccountBalance, null, tint = colors.inkSecondary) },
-                                    onClick = {
-                                        toolbarMenuExpanded = false
-                                        showManageAccountsDialog = true
-                                    },
-                                    modifier = Modifier.testTag("btn_holdings_manage_accounts"),
-                                )
+                            if (!isAppLocked) {
+                                DropdownMenu(
+                                    expanded = toolbarMenuExpanded,
+                                    onDismissRequest = { toolbarMenuExpanded = false },
+                                    containerColor = colors.elevated,
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isZh) "历史持仓回看" else "Historical Replay", color = colors.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Rounded.History, null, tint = colors.accent) },
+                                        onClick = {
+                                            toolbarMenuExpanded = false
+                                            showTimeMachineSheet = true
+                                        },
+                                        modifier = Modifier.testTag("btn_time_machine"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isZh) "新建账户" else "New Account", color = colors.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Rounded.Add, null, tint = colors.accent) },
+                                        onClick = {
+                                            toolbarMenuExpanded = false
+                                            showCreateAccountDialog = true
+                                        },
+                                        modifier = Modifier.testTag("btn_holdings_add_account"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isZh) "管理账户与分组" else "Manage Accounts & Groups", color = colors.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Rounded.AccountBalance, null, tint = colors.inkSecondary) },
+                                        onClick = {
+                                            toolbarMenuExpanded = false
+                                            showManageAccountsDialog = true
+                                        },
+                                        modifier = Modifier.testTag("btn_holdings_manage_accounts"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -514,7 +518,7 @@ fun HoldingsScreen(
     }
 
     // Plain-Language `历史持仓回看` Dialog with Quick Presets + Material 3 DatePickerDialog + Pre-Opening Guard
-    if (showTimeMachineSheet) {
+    if (showTimeMachineSheet && !isAppLocked) {
         val today = LocalDate.now()
         val earliest = state.earliestEventDate
         val isBeforeOpening = earliest != null && pickedHistoryDate < earliest
@@ -613,7 +617,7 @@ fun HoldingsScreen(
         )
     }
 
-    if (showNativeDatePicker) {
+    if (showNativeDatePicker && !isAppLocked) {
         val initialMillis = runCatching {
             LocalDate.parse(pickedHistoryDate).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         }.getOrNull()
@@ -643,7 +647,7 @@ fun HoldingsScreen(
     }
 
     // Create Account Dialog
-    if (showCreateAccountDialog) {
+    if (showCreateAccountDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showCreateAccountDialog = false },
             containerColor = colors.card,
@@ -763,7 +767,7 @@ fun HoldingsScreen(
     }
 
     // Manage Accounts & Portfolio Groups Dialog (Archive / Delete Account + Delete Custom Group)
-    if (showManageAccountsDialog) {
+    if (showManageAccountsDialog && !isAppLocked) {
         val customGroups = state.portfolioGroups.filter {
             it.id != AccountRepository.DEFAULT_INVESTMENT_GROUP_ID &&
                 it.id != AccountRepository.DEFAULT_NET_WORTH_GROUP_ID
@@ -847,7 +851,7 @@ fun HoldingsScreen(
     }
 
     // 2-Step Confirm Delete Account Dialog
-    pendingDeleteAccount?.let { acc ->
+    pendingDeleteAccount?.takeIf { !isAppLocked }?.let { acc ->
         val counts = pendingDeleteAccountCounts
         AlertDialog(
             onDismissRequest = { pendingDeleteAccount = null },
@@ -927,7 +931,7 @@ fun HoldingsScreen(
     }
 
     // 2-Step Confirm Delete Portfolio Group Dialog
-    pendingDeleteGroup?.let { grp ->
+    pendingDeleteGroup?.takeIf { !isAppLocked }?.let { grp ->
         AlertDialog(
             onDismissRequest = { pendingDeleteGroup = null },
             containerColor = colors.card,
@@ -1011,6 +1015,7 @@ private fun HoldingCompactRow(
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     var menuExpanded by remember(holding.assetId) { mutableStateOf(false) }
 
     Row(
@@ -1133,27 +1138,29 @@ private fun HoldingCompactRow(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = colors.elevated,
-            ) {
-                DropdownMenuItem(
-                    text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
-                    onClick = {
-                        menuExpanded = false
-                        onEdit()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
-                    leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
-                    onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    },
-                )
+            if (!isAppLocked) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = colors.elevated,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
+                }
             }
         }
     }

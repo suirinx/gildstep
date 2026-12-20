@@ -1,7 +1,7 @@
 // Pure SQLite benchmark pulse & regime-points query helpers extracted from `portfolioRepo.ts`
 // (lines 7121-7229) to keep repository responsibilities cleanly decomposed with 100% behavioral parity.
 
-import type { AppLocale } from '../../../shared/i18n'
+import type { AppLocale } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import { BPS_SCALE, mulDivHalfEven, toSafeNumber } from '../../../shared/engine/money'
 import { getTodayIsoInTimezone } from '../../../shared/engine/obligations'

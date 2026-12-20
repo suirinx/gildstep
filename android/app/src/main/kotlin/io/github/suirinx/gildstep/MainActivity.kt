@@ -57,6 +57,9 @@ class MainActivity : AppCompatActivity() {
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
+                if (::container.isInitialized) {
+                    container.lockManager.suppressNextPauseLockOnce()
+                }
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -153,6 +156,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val prefs = container.preferencesRepo.preferences.value
+        container.lockManager.onActivityResumed(
+            biometricLockEnabled = prefs.biometricLockEnabled,
+            pinLockEnabled = prefs.pinLockEnabled,
+        )
         val locked = container.lockManager.isLocked
         val sensitive = container.sensitiveScreenActive.value
         applyWindowProtection(
@@ -165,7 +172,11 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         container.marketQuoteCoordinator.onAppBackgrounded()
         val prefs = container.preferencesRepo.preferences.value
-        if (prefs.biometricLockEnabled || prefs.pinLockEnabled) {
+        if (container.lockManager.shouldLockOnPause(
+                biometricLockEnabled = prefs.biometricLockEnabled,
+                pinLockEnabled = prefs.pinLockEnabled,
+            )
+        ) {
             container.lockManager.lockApp("App moved to background")
         }
         val lockedNow = container.lockManager.isLocked
@@ -245,6 +256,7 @@ class MainActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     container.lockManager.onBiometricPromptOutcome(succeeded = true)
+                    container.marketQuoteCoordinator.onAppUnlocked()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {

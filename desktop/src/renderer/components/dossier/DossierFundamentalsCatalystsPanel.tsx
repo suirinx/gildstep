@@ -26,7 +26,7 @@ import type {
   SymbolCatalystStatus
 } from '@shared/types/domain'
 import { useTranslation } from 'react-i18next'
-import { formatDate, formatNumber, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, type AppLocale } from '@shared/i18n/runtime'
 import { useSystemText } from '../../i18n'
 import { Badge } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'

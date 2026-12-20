@@ -72,6 +72,7 @@ import io.github.suirinx.gildstep.model.PersistedValuationDeviation
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.FundDetailExtendedSections
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.PublicQuoteKlineCard
@@ -122,6 +123,7 @@ fun AssetDetailScreen(
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val holding = detail.holding
     var showAlertDialog by rememberSaveable { mutableStateOf(false) }
     var alertKind by rememberSaveable { mutableStateOf("price_above") }
@@ -201,30 +203,32 @@ fun AssetDetailScreen(
                                     tint = colors.inkPrimary,
                                 )
                             }
-                            DropdownMenu(
-                                expanded = overflowExpanded,
-                                onDismissRequest = { overflowExpanded = false },
-                                containerColor = colors.elevated,
-                            ) {
-                                if (onEditHoldingPosition != null) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            showEditHoldingDialog = true
-                                        },
-                                    )
-                                }
-                                if (onDeleteHoldingPosition != null) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
-                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            showDeleteHoldingDialog = true
-                                        },
-                                    )
+                            if (!isAppLocked) {
+                                DropdownMenu(
+                                    expanded = overflowExpanded,
+                                    onDismissRequest = { overflowExpanded = false },
+                                    containerColor = colors.elevated,
+                                ) {
+                                    if (onEditHoldingPosition != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
+                                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                            onClick = {
+                                                overflowExpanded = false
+                                                showEditHoldingDialog = true
+                                            },
+                                        )
+                                    }
+                                    if (onDeleteHoldingPosition != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
+                                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                                            onClick = {
+                                                overflowExpanded = false
+                                                showDeleteHoldingDialog = true
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -564,7 +568,7 @@ fun AssetDetailScreen(
         }
     }
 
-    if (showAlertDialog) {
+    if (showAlertDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showAlertDialog = false },
             containerColor = colors.card,

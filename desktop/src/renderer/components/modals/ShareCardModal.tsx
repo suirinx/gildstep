@@ -7,7 +7,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { formatDate, formatNumber, formatPercent, tShared, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent, tShared, type AppLocale } from '@shared/i18n/core'
 import { localizeBenchmark } from '@shared/engine/analytics'
 import { useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'

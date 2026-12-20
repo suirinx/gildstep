@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle2, ExternalLink } from 'lucide-react'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import type { BrokerPendingOrderCheck } from '@shared/types/domain'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'

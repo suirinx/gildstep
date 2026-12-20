@@ -1,4 +1,4 @@
-import { tShared } from '../../../shared/i18n'
+import { tShared } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import type { AppLocale } from '../../../shared/i18n/types'
 import crypto from 'node:crypto'

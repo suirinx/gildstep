@@ -14,7 +14,7 @@ import type {
   Market
 } from '../types/domain'
 import type { BrokerNormalizedSnapshot } from './brokerSyncParsers'
-import { buildContentFingerprint } from './csv'
+import { buildContentFingerprint } from './csvFingerprint'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import { toSafeNumber } from './money'
 

@@ -88,6 +88,7 @@ data class RecordEconomicEventInput(
     val feeMinor: Long = 0L,
     val taxMinor: Long = 0L,
     val txFxRateMicros: Long = MoneyMath.FX_SCALE,
+    val txBaseCurrency: String? = null,
     val splitRatioMicros: Long? = null,
     val intradaySequence: Int? = null,
     val source: String = "manual",
@@ -1058,11 +1059,17 @@ class LedgerRepository(
                     } else {
                         0L
                     }
+                    val activeBaseCurrency = readActiveBaseCurrencyInTx(db)
+                    val effectiveFxMicros = if (overlappingSnapshot.currency.equals(activeBaseCurrency, ignoreCase = true)) {
+                        MoneyMath.FX_SCALE
+                    } else {
+                        overlappingSnapshot.txFxRateMicros
+                    }
                     val residualBase = MoneyMath.convertCurrencyMinor(
                         safeResidualCost,
                         overlappingSnapshot.currency,
-                        "CNY",
-                        overlappingSnapshot.txFxRateMicros,
+                        activeBaseCurrency,
+                        effectiveFxMicros,
                     ) ?: safeResidualCost
                     val posUpd = ContentValues().apply {
                         put("quantity_delta_scaled", calibratedResidualQtyScaled)
@@ -1070,6 +1077,7 @@ class LedgerRepository(
                         put("gross_amount_minor", safeResidualCost)
                         put("fee_minor", 0L)
                         put("tax_minor", 0L)
+                        put("tx_fx_rate_micros", effectiveFxMicros)
                         put("base_amount_minor", residualBase)
                     }
                     db.update("position_entries", posUpd, "event_id = ?", arrayOf(snapEventId))
@@ -1271,8 +1279,9 @@ class LedgerRepository(
                 val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
                     .coerceAtLeast(1)
                 setMetaInTx(db, "local_actor_id", identity.deviceId, now)
-                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now, actorEpoch)
 
+                val affectedBuckets = queryPositionBucketsForEventInTx(db, targetEventId).toMutableSet()
                 reverseEventInTx(
                     db = db,
                     targetEventId = targetEventId,
@@ -1283,6 +1292,7 @@ class LedgerRepository(
                     actorEpoch = actorEpoch,
                     keyEpoch = keyEpoch,
                     now = now,
+                    validateDownstreamOversell = false,
                 )
                 val newReceipt = writeOperationInTx(
                     db = db,
@@ -1294,6 +1304,17 @@ class LedgerRepository(
                     keyEpoch = keyEpoch,
                     now = now,
                 )
+                if (!replacementInput.allowShortOrOversell) {
+                    affectedBuckets += queryPositionBucketsForEventInTx(db, newReceipt.eventId)
+                    for ((accId, instId) in affectedBuckets) {
+                        validateChronologicalPositionInTx(
+                            db = db,
+                            accountId = accId,
+                            instrumentId = instId,
+                            errorMessage = "Edited event would cause a subsequent sale to exceed available holding",
+                        )
+                    }
+                }
                 setTransactionSuccessful()
                 newReceipt
             } finally {
@@ -1359,7 +1380,14 @@ class LedgerRepository(
                 } else {
                     0L
                 }
-                val opType = if (deltaQty > 0L) "OPENING_POSITION" else "SELL"
+                // P1-5: Downward calibration with unitPriceScaled == 0L emits canonical CALIBRATE_SHARES
+                // (proportional cost-basis adjustment) instead of booking a fake 0-proceeds SELL / 100% realized loss!
+                val opType = when {
+                    deltaQty > 0L -> "OPENING_POSITION"
+                    unitPriceScaled == 0L -> "CALIBRATE_SHARES"
+                    else -> "SELL"
+                }
+                val qtyForOp = if (opType == "CALIBRATE_SHARES") deltaQty else absDelta
                 val out = writeOperationInTx(
                     db = db,
                     input = RecordEconomicEventInput(
@@ -1370,7 +1398,7 @@ class LedgerRepository(
                         symbol = symbol,
                         market = market,
                         assetName = assetName,
-                        quantityScaled = absDelta,
+                        quantityScaled = qtyForOp,
                         unitPriceScaled = unitPriceScaled,
                         grossAmountMinor = grossMinor,
                         settleCashAutomatically = false,
@@ -1403,6 +1431,7 @@ class LedgerRepository(
         actorEpoch: Int,
         keyEpoch: Int,
         now: String,
+        validateDownstreamOversell: Boolean = true,
     ): CommittedOperationReceipt {
         data class TargetLeg(val id: String, val businessDate: String, val eventType: String, val batchId: String?)
 
@@ -1436,6 +1465,12 @@ class LedgerRepository(
         }
 
         var firstReceipt: CommittedOperationReceipt? = null
+        val affectedBuckets = linkedSetOf<Pair<String, String>>()
+        if (validateDownstreamOversell) {
+            for (leg in targets) {
+                affectedBuckets += queryPositionBucketsForEventInTx(db, leg.id)
+            }
+        }
         for (leg in targets) {
             val disputed = db.rawQuery(
                 """
@@ -1516,13 +1551,56 @@ class LedgerRepository(
                 firstReceipt = CommittedOperationReceipt(opId, revEventId, signedOp.operationHash, nextSeq)
             }
         }
+        if (validateDownstreamOversell) {
+            for ((accId, instId) in affectedBuckets) {
+                validateChronologicalPositionInTx(
+                    db = db,
+                    accountId = accId,
+                    instrumentId = instId,
+                    errorMessage = "Cannot reverse event because a subsequent sale would exceed available holding",
+                )
+            }
+        }
         return firstReceipt!!
     }
 
-    private fun queryActiveHeldQuantityInTx(db: SQLiteDatabase, accountId: String, instrumentId: String): Long =
+    private data class ChronoPositionStep(
+        val eventType: String,
+        val businessDate: String,
+        val intradaySequence: Int?,
+        val opPriorityRank: Int,
+        val operationHash: String,
+        val quantityDeltaScaled: Long,
+        val splitRatioMicros: Long?,
+    )
+
+    private fun queryPositionBucketsForEventInTx(db: SQLiteDatabase, eventId: String): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        db.rawQuery(
+            "SELECT DISTINCT account_id, instrument_id FROM position_entries WHERE event_id = ?",
+            arrayOf(eventId),
+        ).use { c ->
+            while (c.moveToNext()) out += c.getString(0) to c.getString(1)
+        }
+        return out
+    }
+
+    /**
+     * P1-4: Replays active settled position entries chronologically (respecting `business_date`,
+     * `intraday_sequence`, `op_priority_rank`, `operation_hash`, and multiplicative `split_ratio_micros`).
+     * Returns `null` if ANY step in the timeline (including downstream SELLs!) oversells below zero.
+     */
+    private fun replayPositionChronologicallyInTx(
+        db: SQLiteDatabase,
+        accountId: String,
+        instrumentId: String,
+        extraStep: ChronoPositionStep? = null,
+    ): Long? {
+        val steps = mutableListOf<ChronoPositionStep>()
         db.rawQuery(
             """
-            SELECT COALESCE(SUM(p.quantity_delta_scaled), 0)
+            SELECT e.event_type, e.business_date, e.intraday_sequence, e.op_priority_rank,
+                   e.operation_hash, p.quantity_delta_scaled, p.split_ratio_micros
             FROM position_entries p
             JOIN ledger_events e ON e.id = p.event_id
             WHERE p.account_id = ?
@@ -1533,8 +1611,80 @@ class LedgerRepository(
             """.trimIndent(),
             arrayOf(accountId, instrumentId),
         ).use { c ->
-            if (c.moveToFirst()) c.getLong(0) else 0L
+            while (c.moveToNext()) {
+                steps += ChronoPositionStep(
+                    eventType = c.getString(0),
+                    businessDate = c.getString(1),
+                    intradaySequence = if (c.isNull(2)) null else c.getInt(2),
+                    opPriorityRank = c.getInt(3),
+                    operationHash = c.getString(4),
+                    quantityDeltaScaled = c.getLong(5),
+                    splitRatioMicros = if (c.isNull(6)) null else c.getLong(6),
+                )
+            }
         }
+        if (extraStep != null) {
+            steps += extraStep
+        }
+        steps.sortWith(
+            compareBy<ChronoPositionStep>(
+                { it.businessDate },
+                { it.intradaySequence ?: Int.MAX_VALUE },
+                { it.opPriorityRank },
+                { it.operationHash },
+            ),
+        )
+        var heldQty = 0L
+        for (step in steps) {
+            when (step.eventType.trim().uppercase()) {
+                "SPLIT", "CORPORATE_ACTION" -> {
+                    val ratio = step.splitRatioMicros
+                    if (ratio != null && ratio > 0L) {
+                        if (heldQty > 0L) {
+                            heldQty = MoneyMath.mulDivHalfEven(heldQty, ratio, MoneyMath.FX_SCALE)
+                        }
+                    } else if (step.quantityDeltaScaled != 0L) {
+                        heldQty += step.quantityDeltaScaled
+                        if (heldQty < 0L) return null
+                    }
+                }
+
+                "SELL", "REDEMPTION" -> {
+                    val sellQty = kotlin.math.abs(step.quantityDeltaScaled)
+                    if (sellQty > heldQty) return null
+                    heldQty -= sellQty
+                }
+
+                "CALIBRATION", "CALIBRATE_SHARES", "TRANSFER_INTERNAL" -> {
+                    val nextQty = heldQty + step.quantityDeltaScaled
+                    if (nextQty < 0L) return null
+                    heldQty = nextQty
+                }
+
+                "BUY", "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT",
+                "LEGACY_MATCHED", "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_CONFIRM", "DRIP" -> {
+                    heldQty += kotlin.math.abs(step.quantityDeltaScaled)
+                }
+            }
+        }
+        return heldQty
+    }
+
+    private fun validateChronologicalPositionInTx(
+        db: SQLiteDatabase,
+        accountId: String,
+        instrumentId: String,
+        extraStep: ChronoPositionStep? = null,
+        errorMessage: String = "Sell quantity exceeds available holding in this account",
+    ) {
+        val finalQty = replayPositionChronologicallyInTx(db, accountId, instrumentId, extraStep)
+        if (finalQty == null) {
+            throw IllegalArgumentException(errorMessage)
+        }
+    }
+
+    private fun queryActiveHeldQuantityInTx(db: SQLiteDatabase, accountId: String, instrumentId: String): Long =
+        replayPositionChronologicallyInTx(db, accountId, instrumentId) ?: 0L
 
     /**
      * Round 7 Wave 2: Direct edit of an existing holding's shares, average cost basis, optional account,
@@ -1573,17 +1723,7 @@ class LedgerRepository(
                 val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
                     .coerceAtLeast(1)
                 setMetaInTx(db, "local_actor_id", identity.deviceId, now)
-                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
-
-                // Cancel prior settled position_entries on this asset so WAC resets cleanly without touching cash_entries!
-                val cancelCv = ContentValues().apply { put("pending_status", "cancelled") }
-                db.update("position_entries", cancelCv, "asset_id = ? AND pending_status = 'settled'", arrayOf(existing.id))
-                val snapCalCv = ContentValues().apply {
-                    put("overlap_calibrated", 1)
-                    put("quantity_scaled", 0L)
-                    put("updated_at", now)
-                }
-                db.update("holdings_snapshots", snapCalCv, "asset_id = ?", arrayOf(existing.id))
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now, actorEpoch)
 
                 // If moving to a different account that does not already have this instrument, migrate asset row directly
                 val existingInTarget = if (targetAccId != existing.accountId) {
@@ -1595,48 +1735,189 @@ class LedgerRepository(
                     existing.id
                 }
 
-                if (existingInTarget == existing.id) {
-                    val assetUpd = ContentValues().apply {
-                        put("name", effectiveName)
-                        put("account_id", targetAccount.id)
-                        put("group_id", targetAccount.groupId)
-                        put(
-                            "include_in_investment",
-                            if (targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability")) 1 else 0,
-                        )
-                        put("archived", if (targetSharesScaled == 0L) 1 else 0)
-                        put("updated_at", now)
-                    }
-                    db.update("assets", assetUpd, "id = ?", arrayOf(existing.id))
-                } else if (existingInTarget != null) {
-                    // Target account already owns this instrument: archive old asset shell and update target name
-                    val oldArch = ContentValues().apply {
-                        put("archived", 1)
-                        put("updated_at", now)
-                    }
-                    db.update("assets", oldArch, "id = ?", arrayOf(existing.id))
-                    val targetNameUpd = ContentValues().apply {
-                        put("name", effectiveName)
-                        put("archived", 0)
-                        put("updated_at", now)
-                    }
-                    db.update("assets", targetNameUpd, "id = ?", arrayOf(existingInTarget))
-                    // Supersede target's prior settled positions as well so exact edited shares/cost apply
-                    db.update("position_entries", cancelCv, "asset_id = ? AND pending_status = 'settled'", arrayOf(existingInTarget))
-                } else {
-                    val moveUpd = ContentValues().apply {
-                        put("name", effectiveName)
-                        put("account_id", targetAccount.id)
-                        put("group_id", targetAccount.groupId)
-                        put(
-                            "include_in_investment",
-                            if (targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability")) 1 else 0,
-                        )
-                        put("archived", if (targetSharesScaled == 0L) 1 else 0)
-                        put("updated_at", now)
-                    }
-                    db.update("assets", moveUpd, "id = ?", arrayOf(existing.id))
+                // P1-2: Collect all prior active non-reversal events of the superseded asset(s), preserve their
+                // settled cash impact via compensating ADJUSTMENT op(s), and emit canonical REVERSAL operations
+                // into ledger_operations + sync_outbox so cross-device sync NEVER 2x double-counts!
+                val supersededAssetIds = buildList {
+                    add(existing.id)
+                    if (existingInTarget != null && existingInTarget != existing.id) add(existingInTarget)
                 }
+                val priorActiveEventIds = linkedSetOf<String>()
+                for (aid in supersededAssetIds) {
+                    db.rawQuery(
+                        """
+                        SELECT DISTINCT p.event_id
+                        FROM position_entries p
+                        JOIN ledger_events e ON e.id = p.event_id
+                        WHERE p.asset_id = ?
+                          AND p.pending_status = 'settled'
+                          AND e.materialized_status = 'active'
+                          AND e.event_type != 'REVERSAL'
+                        ORDER BY e.business_date ASC, COALESCE(e.intraday_sequence, 999999) ASC, e.op_priority_rank ASC, e.operation_hash ASC
+                        """.trimIndent(),
+                        arrayOf(aid),
+                    ).use { c ->
+                        while (c.moveToNext()) priorActiveEventIds += c.getString(0)
+                    }
+                }
+                val cashDeltaByAccountCurrency = linkedMapOf<Pair<String, String>, Long>()
+                for (eid in priorActiveEventIds) {
+                    db.rawQuery(
+                        "SELECT account_id, currency, amount_delta_minor FROM cash_entries WHERE event_id = ?",
+                        arrayOf(eid),
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val key = c.getString(0) to c.getString(1)
+                            cashDeltaByAccountCurrency[key] = (cashDeltaByAccountCurrency[key] ?: 0L) + c.getLong(2)
+                        }
+                    }
+                }
+                for (eid in priorActiveEventIds) {
+                    val stillActive = db.rawQuery(
+                        "SELECT materialized_status FROM ledger_events WHERE id = ?",
+                        arrayOf(eid),
+                    ).use { c -> c.moveToFirst() && c.getString(0) == "active" }
+                    if (stillActive) {
+                        reverseEventInTx(
+                            db = db,
+                            targetEventId = eid,
+                            reason = "Edited holding position",
+                            ledgerId = ledgerId,
+                            identity = identity,
+                            keyManager = keyManager,
+                            actorEpoch = actorEpoch,
+                            keyEpoch = keyEpoch,
+                            now = now,
+                            validateDownstreamOversell = false,
+                        )
+                    }
+                }
+
+                // Cancel prior settled position_entries and opening snapshots on superseded asset(s)
+                val cancelCv = ContentValues().apply { put("pending_status", "cancelled") }
+                for (aid in supersededAssetIds) {
+                    db.update("position_entries", cancelCv, "asset_id = ? AND pending_status = 'settled'", arrayOf(aid))
+                }
+                val snapCalCv = ContentValues().apply {
+                    put("overlap_calibrated", 1)
+                    put("quantity_scaled", 0L)
+                    put("updated_at", now)
+                }
+                for (aid in supersededAssetIds) {
+                    db.update("holdings_snapshots", snapCalCv, "asset_id = ?", arrayOf(aid))
+                }
+
+                // Preserve broker cash balance across local + remote sync when reversed prior BUY/SELL had cash legs
+                for ((accCcy, netCashDelta) in cashDeltaByAccountCurrency) {
+                    if (netCashDelta != 0L) {
+                        writeOperationInTx(
+                            db = db,
+                            input = RecordEconomicEventInput(
+                                accountId = accCcy.first,
+                                eventType = "ADJUSTMENT",
+                                businessDate = businessDate,
+                                currency = accCcy.second,
+                                grossAmountMinor = netCashDelta,
+                                note = "Preserve cash balance after holding edit",
+                            ),
+                            ledgerId = ledgerId,
+                            identity = identity,
+                            keyManager = keyManager,
+                            actorEpoch = actorEpoch,
+                            keyEpoch = keyEpoch,
+                            now = now,
+                        )
+                    }
+                }
+
+                val targetAssetId = when {
+                    existingInTarget == existing.id -> {
+                        val assetUpd = ContentValues().apply {
+                            put("name", effectiveName)
+                            put("account_id", targetAccount.id)
+                            put("group_id", targetAccount.groupId)
+                            put(
+                                "include_in_investment",
+                                if (targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability")) 1 else 0,
+                            )
+                            put("archived", if (targetSharesScaled == 0L) 1 else 0)
+                            put("updated_at", now)
+                        }
+                        db.update("assets", assetUpd, "id = ?", arrayOf(existing.id))
+                        existing.id
+                    }
+
+                    existingInTarget != null -> {
+                        // Target account already owns this instrument: archive old asset shell and update target name
+                        val oldArch = ContentValues().apply {
+                            put("archived", 1)
+                            put("updated_at", now)
+                        }
+                        db.update("assets", oldArch, "id = ?", arrayOf(existing.id))
+                        val targetNameUpd = ContentValues().apply {
+                            put("name", effectiveName)
+                            put("archived", if (targetSharesScaled == 0L) 1 else 0)
+                            put("updated_at", now)
+                        }
+                        db.update("assets", targetNameUpd, "id = ?", arrayOf(existingInTarget))
+                        emitAssetUpsertInTx(
+                            db = db,
+                            ledgerId = ledgerId,
+                            identity = identity,
+                            keyManager = keyManager,
+                            actorEpoch = actorEpoch,
+                            keyEpoch = keyEpoch,
+                            assetId = existing.id,
+                            accountId = existing.accountId,
+                            symbol = existing.symbol,
+                            market = existing.market,
+                            assetName = existing.name,
+                            assetClass = existing.assetClass,
+                            currency = existing.currency,
+                            includeInInvestment = existing.includeInInvestment,
+                            archived = true,
+                            businessDate = businessDate,
+                            now = now,
+                        )
+                        existingInTarget
+                    }
+
+                    else -> {
+                        val moveUpd = ContentValues().apply {
+                            put("name", effectiveName)
+                            put("account_id", targetAccount.id)
+                            put("group_id", targetAccount.groupId)
+                            put(
+                                "include_in_investment",
+                                if (targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability")) 1 else 0,
+                            )
+                            put("archived", if (targetSharesScaled == 0L) 1 else 0)
+                            put("updated_at", now)
+                        }
+                        db.update("assets", moveUpd, "id = ?", arrayOf(existing.id))
+                        existing.id
+                    }
+                }
+
+                emitAssetUpsertInTx(
+                    db = db,
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    assetId = targetAssetId,
+                    accountId = targetAccount.id,
+                    symbol = existing.symbol,
+                    market = existing.market,
+                    assetName = effectiveName,
+                    assetClass = existing.assetClass,
+                    currency = existing.currency,
+                    includeInInvestment = targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability"),
+                    archived = targetSharesScaled == 0L,
+                    businessDate = businessDate,
+                    now = now,
+                )
 
                 val out = if (targetSharesScaled > 0L) {
                     val grossMinor = if (avgCostScaled > 0L) {
@@ -1760,7 +2041,17 @@ class LedgerRepository(
         }.getOrNull()
 
         val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
         db.transaction {
+            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
+            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now, actorEpoch)
+
             val exclusiveEventIds = mutableListOf<String>()
             db.rawQuery(
                 """
@@ -1776,6 +2067,64 @@ class LedgerRepository(
             ).use { c ->
                 while (c.moveToNext()) exclusiveEventIds += c.getString(0)
             }
+
+            // P1-2: Emit canonical REVERSAL operations (and ASSET_UPSERT archived=true) into
+            // ledger_operations + sync_outbox BEFORE purging local projection rows so the next
+            // sync or paired device NEVER resurrects purged holdings!
+            val activeEventsToReverse = linkedSetOf<String>()
+            db.rawQuery(
+                """
+                SELECT DISTINCT p.event_id
+                FROM position_entries p
+                JOIN ledger_events e ON e.id = p.event_id
+                WHERE p.asset_id = ?
+                  AND e.materialized_status = 'active'
+                  AND e.event_type != 'REVERSAL'
+                """.trimIndent(),
+                arrayOf(existing.id),
+            ).use { c ->
+                while (c.moveToNext()) activeEventsToReverse += c.getString(0)
+            }
+            for (eid in activeEventsToReverse) {
+                val stillActive = db.rawQuery(
+                    "SELECT materialized_status FROM ledger_events WHERE id = ?",
+                    arrayOf(eid),
+                ).use { c -> c.moveToFirst() && c.getString(0) == "active" }
+                if (stillActive) {
+                    reverseEventInTx(
+                        db = db,
+                        targetEventId = eid,
+                        reason = "Purged holding position",
+                        ledgerId = ledgerId,
+                        identity = identity,
+                        keyManager = keyManager,
+                        actorEpoch = actorEpoch,
+                        keyEpoch = keyEpoch,
+                        now = now,
+                        validateDownstreamOversell = false,
+                    )
+                }
+            }
+            emitAssetUpsertInTx(
+                db = db,
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                assetId = existing.id,
+                accountId = existing.accountId,
+                symbol = existing.symbol,
+                market = existing.market,
+                assetName = existing.name,
+                assetClass = existing.assetClass,
+                currency = existing.currency,
+                includeInInvestment = existing.includeInInvestment,
+                archived = true,
+                businessDate = businessDate,
+                now = now,
+            )
+
             val extraRevs = mutableListOf<String>()
             for (eid in exclusiveEventIds) {
                 db.rawQuery("SELECT id FROM ledger_events WHERE reverses_event_id = ?", arrayOf(eid)).use { c ->
@@ -1870,6 +2219,22 @@ class LedgerRepository(
             db.delete("sync_conflicts", null, null)
             db.delete("sync_outbox", null, null)
             db.delete("ledger_operations", null, null)
+            db.delete("sync_cursors", null, null)
+            db.delete("sync_checkpoints", null, null)
+            db.delete("trusted_devices", null, null)
+            db.delete("vault_key_ring", null, null)
+
+            // P1-2: Rotate ledger_id (fresh 64-hex vault ID) AND advance local_actor_epoch cleanly when wiping
+            // history so resetting actorSeq back to 1 NEVER collides or forks the hash chain with paired devices!
+            val prevActorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val nextActorEpoch = (prevActorEpoch + 1).coerceAtLeast(2)
+            val rotatedLedgerId = randomHex(32)
+            val identity = resolveIdentity()
+            setMetaInTx(db, "ledger_id", rotatedLedgerId, now)
+            setMetaInTx(db, "local_actor_epoch", nextActorEpoch.toString(), now)
+            setMetaInTx(db, "active_key_epoch", "1", now)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, rotatedLedgerId, identity, keyEpoch = 1, now = now, actorEpoch = nextActorEpoch)
 
             if (!keepAccounts) {
                 db.delete("alert_events", null, null)
@@ -2186,7 +2551,10 @@ class LedgerRepository(
             removeOrphanBrokerAliasesInTx(db)
             accountRepo.ensureDefaultGroupsInTx(db, now)
 
-            // Pass 1: Structural account ops (ACCOUNT_CREATE / ACCOUNT_UPDATE / ACCOUNT_ARCHIVE)
+            // Pass 1: Structural account ops (ACCOUNT_CREATE / ACCOUNT_UPDATE / ACCOUNT_ARCHIVE / ASSET_UPSERT)
+            data class AssetMetadataState(val name: String?, val archived: Boolean?)
+            val latestAssetMetaByKey = linkedMapOf<Pair<String, String>, AssetMetadataState>()
+            val latestAssetMetaById = linkedMapOf<String, AssetMetadataState>()
             for (op in orderedApplied) {
                 when (op.opType.uppercase()) {
                     "ACCOUNT_CREATE", "ACCOUNT_UPDATE" -> {
@@ -2204,6 +2572,8 @@ class LedgerRepository(
                     }
                     "ASSET_UPSERT" -> {
                         val accId = op.payload.stringField("accountId")
+                        val archivedFlag = op.payload["archived"]?.jsonPrimitive?.booleanOrNull
+                        val explicitName = op.payload.stringField("assetName") ?: op.payload.stringField("name")
                         if (!accId.isNullOrBlank()) {
                             val ccy = op.payload.stringField("currency")?.trim()?.uppercase()
                                 ?.takeIf { it in GildstepConstants.SUPPORTED_CURRENCIES }
@@ -2218,16 +2588,33 @@ class LedgerRepository(
                             )
                             val resolved = resolveInstrumentFromRemotePayload(op.payload, ccy)
                             if (resolved != null) {
-                                val displayName = op.payload.stringField("assetName")
-                                    ?: op.payload.stringField("name")
-                                    ?: resolved.displaySymbol
+                                val displayName = explicitName ?: resolved.displaySymbol
                                 val assetClass = op.payload.stringField("assetClass") ?: resolved.defaultAssetClass
                                 val includeInv = op.payload["includeInInvestment"]?.jsonPrimitive?.booleanOrNull
                                     ?: (acc.includeInInvestment && assetClass !in setOf("real_estate", "liability"))
                                 val inst = accountRepo.upsertInstrumentInTx(db, resolved, displayName, assetClass, now)
-                                accountRepo.upsertAssetInTx(db, inst, acc, displayName, assetClass, includeInv, null, now)
+                                val asset = accountRepo.upsertAssetInTx(db, inst, acc, displayName, assetClass, includeInv, null, now)
+                                val updCv = ContentValues().apply {
+                                    if (!explicitName.isNullOrBlank()) put("name", explicitName)
+                                    if (archivedFlag != null) put("archived", if (archivedFlag) 1 else 0)
+                                    put("updated_at", now)
+                                }
+                                db.update("assets", updCv, "id = ?", arrayOf(asset.id))
+                                val metaState = AssetMetadataState(explicitName, archivedFlag)
+                                latestAssetMetaByKey[acc.id to inst.id] = metaState
+                                if (op.entityId.isNotBlank()) latestAssetMetaById[op.entityId] = metaState
+                                latestAssetMetaById[asset.id] = metaState
                                 mutated = true
                             }
+                        } else if (op.entityId.isNotBlank() && (explicitName != null || archivedFlag != null)) {
+                            val metaState = AssetMetadataState(explicitName, archivedFlag)
+                            latestAssetMetaById[op.entityId] = metaState
+                            val updCv = ContentValues().apply {
+                                if (!explicitName.isNullOrBlank()) put("name", explicitName)
+                                if (archivedFlag != null) put("archived", if (archivedFlag) 1 else 0)
+                                put("updated_at", now)
+                            }
+                            if (db.update("assets", updCv, "id = ?", arrayOf(op.entityId)) > 0) mutated = true
                         }
                     }
                 }
@@ -2360,7 +2747,7 @@ class LedgerRepository(
                     ?.let { (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value }
                     ?: 0L
                 val taxMinor = op.payload.stringField("tax")
-                    ?.let { (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value }
+                    ?.let { (MoneyMath.parseMinorUnits(it, currency, allowNegative = opType == "DIVIDEND_TAX_ADJUSTMENT") as? MoneyParseResult.Ok)?.value }
                     ?: 0L
                 val txFxRateMicros = op.payload.stringField("txFxRate")
                     ?.let { (MoneyMath.parseFxMicros(it) as? MoneyParseResult.Ok)?.value }
@@ -2466,6 +2853,7 @@ class LedgerRepository(
                     val signedQty = when (opType) {
                         "SELL", "REDEMPTION" -> -kotlin.math.abs(qtyScaled)
                         "CALIBRATION", "CALIBRATE_SHARES" -> qtyScaled
+                        "TRANSFER_INTERNAL" -> if (qtyScaled > 0L && transferDir in setOf("out", "outgoing")) -qtyScaled else qtyScaled
                         else -> kotlin.math.abs(qtyScaled)
                     }
                     val posCv = ContentValues().apply {
@@ -2478,7 +2866,7 @@ class LedgerRepository(
                         put("include_in_investment_snapshot", if (asset.includeInInvestment) 1 else 0)
                         put("quantity_delta_scaled", signedQty)
                         put("unit_price_scaled", kotlin.math.abs(unitPriceScaled))
-                        put("gross_amount_minor", absGross)
+                        put("gross_amount_minor", if (opType == "DIVIDEND_TAX_ADJUSTMENT") directedGross else absGross)
                         put("fee_minor", feeMinor)
                         put("tax_minor", taxMinor)
                         put("currency", currency)
@@ -2603,6 +2991,29 @@ class LedgerRepository(
             }
             db.releaseReversedBrokerClaims()
             db.linkBrokerWithholding(eventByEntity)
+
+            // Re-apply latest ASSET_UPSERT metadata (custom name / archived) after Pass 2 so
+            // archived or purged assets are never un-archived if Pass 2 re-materialized a reversed op.
+            for ((accInst, meta) in latestAssetMetaByKey) {
+                val updCv = ContentValues().apply {
+                    if (!meta.name.isNullOrBlank()) put("name", meta.name)
+                    if (meta.archived != null) put("archived", if (meta.archived) 1 else 0)
+                    put("updated_at", now)
+                }
+                if (db.update("assets", updCv, "account_id = ? AND instrument_id = ?", arrayOf(accInst.first, accInst.second)) > 0) {
+                    mutated = true
+                }
+            }
+            for ((aid, meta) in latestAssetMetaById) {
+                val updCv = ContentValues().apply {
+                    if (!meta.name.isNullOrBlank()) put("name", meta.name)
+                    if (meta.archived != null) put("archived", if (meta.archived) 1 else 0)
+                    put("updated_at", now)
+                }
+                if (db.update("assets", updCv, "id = ?", arrayOf(aid)) > 0) {
+                    mutated = true
+                }
+            }
         }
 
         if (mutated && !db.inTransaction()) {
@@ -2826,12 +3237,31 @@ class LedgerRepository(
             null
         }
 
-        // P0-10 + Round 6 H-03 (R6-28): Local Oversell Guard with ZERO real holding quantity leak!
-        if (instrumentAsset != null && opType in setOf("SELL", "REDEMPTION") && !input.allowShortOrOversell) {
-            val heldQty = queryActiveHeldQuantityInTx(db, account.id, instrumentAsset.first.id)
-            if (kotlin.math.abs(input.quantityScaled) > heldQty) {
-                throw IllegalArgumentException(
-                    "Sell quantity exceeds available holding in this account",
+        // P0-10 + Round 6 H-03 (R6-28) + P1-4: Chronological Oversell Guard (respects business_date,
+        // intraday_sequence, multiplicative split_ratio_micros, AND checks downstream SELLs!) with ZERO digit leak.
+        if (instrumentAsset != null && !input.allowShortOrOversell) {
+            val isReductionOrSplit = opType in setOf("SELL", "REDEMPTION", "SPLIT", "CORPORATE_ACTION") ||
+                (opType in setOf("CALIBRATION", "CALIBRATE_SHARES", "TRANSFER_INTERNAL") && input.quantityScaled < 0L)
+            if (isReductionOrSplit) {
+                val hypotheticalDelta = when (opType) {
+                    "SELL", "REDEMPTION" -> -kotlin.math.abs(input.quantityScaled)
+                    else -> input.quantityScaled
+                }
+                val hypotheticalStep = ChronoPositionStep(
+                    eventType = mapToLedgerEventType(opType),
+                    businessDate = input.businessDate,
+                    intradaySequence = input.intradaySequence,
+                    opPriorityRank = IntradayOrdering.priorityRank(opType),
+                    operationHash = "f".repeat(64),
+                    quantityDeltaScaled = hypotheticalDelta,
+                    splitRatioMicros = input.splitRatioMicros,
+                )
+                validateChronologicalPositionInTx(
+                    db = db,
+                    accountId = account.id,
+                    instrumentId = instrumentAsset.first.id,
+                    extraStep = hypotheticalStep,
+                    errorMessage = "Sell quantity exceeds available holding in this account",
                 )
             }
         }
@@ -2851,6 +3281,14 @@ class LedgerRepository(
             "FUND_SUBSCRIBE_PENDING"
         } else {
             opType
+        }
+
+        val activeBaseCcy = readActiveBaseCurrencyInTx(db)
+        val effectiveTxBaseCurrency: String? = when {
+            !input.txBaseCurrency.isNullOrBlank() -> input.txBaseCurrency.trim().uppercase()
+            input.currency.equals(activeBaseCcy, ignoreCase = true) -> activeBaseCcy
+            input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE -> activeBaseCcy
+            else -> null
         }
 
         val opBrokerAliases = if (
@@ -2881,6 +3319,7 @@ class LedgerRepository(
             feeMinor = input.feeMinor,
             taxMinor = input.taxMinor,
             txFxRateMicros = input.txFxRateMicros,
+            txBaseCurrency = effectiveTxBaseCurrency,
             settleCashAutomatically = input.settleCashAutomatically,
             note = effectiveNote,
             pendingConfirmation = input.pendingConfirmation || effectiveWireOpType == "FUND_SUBSCRIBE_PENDING",
@@ -2963,7 +3402,11 @@ class LedgerRepository(
 
         if (instrumentAsset != null && effectiveWireOpType in POSITION_OP_TYPES) {
             val (inst, asset) = instrumentAsset
-            val signedQty = if (effectiveWireOpType in setOf("SELL", "REDEMPTION")) -kotlin.math.abs(input.quantityScaled) else kotlin.math.abs(input.quantityScaled)
+            val signedQty = when (effectiveWireOpType) {
+                "SELL", "REDEMPTION" -> -kotlin.math.abs(input.quantityScaled)
+                "CALIBRATION", "CALIBRATE_SHARES", "TRANSFER_INTERNAL" -> input.quantityScaled
+                else -> kotlin.math.abs(input.quantityScaled)
+            }
             val posCv = ContentValues().apply {
                 put("id", "pos-${UUID.randomUUID().toString().take(12)}")
                 put("event_id", eventId)
@@ -2974,7 +3417,7 @@ class LedgerRepository(
                 put("include_in_investment_snapshot", if (asset.includeInInvestment) 1 else 0)
                 put("quantity_delta_scaled", signedQty)
                 put("unit_price_scaled", kotlin.math.abs(input.unitPriceScaled))
-                put("gross_amount_minor", absGross)
+                put("gross_amount_minor", if (effectiveWireOpType == "DIVIDEND_TAX_ADJUSTMENT") resolvedGross else absGross)
                 put("fee_minor", input.feeMinor)
                 put("tax_minor", input.taxMinor)
                 put("currency", input.currency)
@@ -3171,6 +3614,7 @@ class LedgerRepository(
         identity: DeviceIdentityKeys,
         keyEpoch: Int,
         now: String,
+        actorEpoch: Int = 1,
     ) {
         val cv = ContentValues().apply {
             put("device_id", identity.deviceId)
@@ -3179,7 +3623,7 @@ class LedgerRepository(
             put("platform", "android")
             put("ed25519_public_key_b64", SyncCrypto.b64Encode(identity.ed25519PublicKeyRaw))
             put("x25519_public_key_b64", SyncCrypto.b64Encode(identity.x25519PublicKeyRaw))
-            put("current_actor_epoch", 1)
+            put("current_actor_epoch", actorEpoch.coerceAtLeast(1))
             put("min_key_epoch", 1)
             put("max_key_epoch", keyEpoch)
             put("status", "active")
@@ -3187,6 +3631,84 @@ class LedgerRepository(
             put("last_seen_at", now)
         }
         db.insertWithOnConflict("trusted_devices", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    private fun emitAssetUpsertInTx(
+        db: SQLiteDatabase,
+        ledgerId: String,
+        identity: DeviceIdentityKeys,
+        keyManager: VaultKeyManager,
+        actorEpoch: Int,
+        keyEpoch: Int,
+        assetId: String,
+        accountId: String,
+        symbol: String,
+        market: String,
+        assetName: String,
+        assetClass: String,
+        currency: String,
+        includeInInvestment: Boolean,
+        archived: Boolean,
+        businessDate: String,
+        now: String,
+    ) {
+        val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
+        val nextSeq = prevSeq + 1L
+        val opId = UUID.randomUUID().toString()
+        val resolved = InstrumentIdentityResolver.resolve(
+            symbol = symbol,
+            market = market,
+            assetType = if (assetClass == "etf") "etf" else null,
+            currencyOverride = currency,
+        )
+        val payloadObj = buildJsonObject {
+            put("accountId", JsonPrimitive(accountId))
+            put("archived", JsonPrimitive(archived))
+            put("assetClass", JsonPrimitive(assetClass))
+            put("assetId", JsonPrimitive(assetId))
+            put("assetName", JsonPrimitive(assetName))
+            put("currency", JsonPrimitive(currency))
+            put("includeInInvestment", JsonPrimitive(includeInInvestment))
+            put("instrumentIdentityKey", JsonPrimitive(resolved.identityKey))
+            put("market", JsonPrimitive(resolved.market))
+            put("symbol", JsonPrimitive(resolved.standardSymbol))
+        }
+        val signedOp = buildSignedWireOperation(
+            opId = opId,
+            ledgerId = ledgerId,
+            keyEpoch = keyEpoch,
+            identity = identity,
+            actorEpoch = actorEpoch,
+            actorSeq = nextSeq,
+            businessDate = businessDate,
+            opType = "ASSET_UPSERT",
+            entityType = "asset",
+            entityId = assetId,
+            payloadObj = payloadObj,
+            recordedAtUtc = now,
+            previousHash = prevHash,
+        )
+        insertWireOperationAndOutboxInTx(db, signedOp, keyManager, now)
+    }
+
+    private fun readActiveBaseCurrencyInTx(db: SQLiteDatabase): String {
+        val raw = db.rawQuery(
+            "SELECT value_json FROM local_preferences WHERE key = ?",
+            arrayOf(PreferencesRepository.KEY_USER_PREFERENCES),
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        val parsed = raw?.let { str ->
+            runCatching {
+                json.parseToJsonElement(str).jsonObject.stringField("baseCurrency")
+            }.getOrNull()
+        }?.trim()?.uppercase()
+        return if (parsed != null && parsed in GildstepConstants.SUPPORTED_CURRENCIES) parsed else "CNY"
+    }
+
+    private fun extractTxBaseCurrency(payloadJson: String?): String? {
+        if (payloadJson.isNullOrBlank() || !payloadJson.contains("txBaseCurrency")) return null
+        return runCatching {
+            json.parseToJsonElement(payloadJson).jsonObject.stringField("txBaseCurrency")
+        }.getOrNull()?.trim()?.uppercase()?.takeIf { it in GildstepConstants.SUPPORTED_CURRENCIES }
     }
 
     private fun setMetaInTx(db: SQLiteDatabase, key: String, value: String, now: String) {
@@ -3388,11 +3910,14 @@ class LedgerRepository(
         val out = mutableListOf<PositionEntryRecord>()
         db.rawQuery(
             """
-            SELECT id, event_id, asset_id, instrument_id, account_id, group_id_snapshot,
-                   include_in_investment_snapshot, quantity_delta_scaled, unit_price_scaled,
-                   gross_amount_minor, fee_minor, tax_minor, currency, tx_fx_rate_micros,
-                   base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
-            FROM position_entries
+            SELECT p.id, p.event_id, p.asset_id, p.instrument_id, p.account_id, p.group_id_snapshot,
+                   p.include_in_investment_snapshot, p.quantity_delta_scaled, p.unit_price_scaled,
+                   p.gross_amount_minor, p.fee_minor, p.tax_minor, p.currency, p.tx_fx_rate_micros,
+                   p.base_amount_minor, p.cost_basis_override_minor, p.split_ratio_micros, p.pending_status,
+                   o.payload_json
+            FROM position_entries p
+            LEFT JOIN ledger_events e ON e.id = p.event_id
+            LEFT JOIN ledger_operations o ON o.operation_id = e.source_operation_id
             """.trimIndent(),
             null,
         ).use { c ->
@@ -3416,6 +3941,7 @@ class LedgerRepository(
                     costBasisOverrideMinor = if (c.isNull(15)) null else c.getLong(15),
                     splitRatioMicros = if (c.isNull(16)) null else c.getLong(16),
                     pendingStatus = c.getString(17),
+                    txBaseCurrency = if (c.isNull(18)) null else extractTxBaseCurrency(c.getString(18)),
                 )
             }
         }
@@ -3428,10 +3954,12 @@ class LedgerRepository(
         val out = mutableListOf<CashEntryRecord>()
         db.rawQuery(
             """
-            SELECT id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
-                   currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
-                   settlement_status, entry_role
-            FROM cash_entries
+            SELECT c.id, c.event_id, c.account_id, c.group_id_snapshot, c.include_in_investment_snapshot,
+                   c.currency, c.amount_delta_minor, c.tx_fx_rate_micros, c.base_amount_minor,
+                   c.settlement_status, c.entry_role, o.payload_json
+            FROM cash_entries c
+            LEFT JOIN ledger_events e ON e.id = c.event_id
+            LEFT JOIN ledger_operations o ON o.operation_id = e.source_operation_id
             """.trimIndent(),
             null,
         ).use { c ->
@@ -3448,6 +3976,7 @@ class LedgerRepository(
                     baseAmountMinor = c.getLong(8),
                     settlementStatus = c.getString(9),
                     entryRole = c.getString(10),
+                    txBaseCurrency = if (c.isNull(11)) null else extractTxBaseCurrency(c.getString(11)),
                 )
             }
         }
@@ -4280,6 +4809,7 @@ class LedgerRepository(
         "REPAYMENT" -> -kotlin.math.abs(grossMinor) to "repayment"
         "CREDIT_CARD_SPEND" -> -kotlin.math.abs(grossMinor) to "reconcile_adj"
         "CREDIT_CARD_REPAY" -> kotlin.math.abs(grossMinor) to "repayment"
+        "ADJUSTMENT" -> if (grossMinor != 0L) grossMinor to "reconcile_adj" else null
         "TRANSFER_INTERNAL" -> (grossMinor - feeMinor) to "internal_transfer"
         else -> null
     }
@@ -4288,6 +4818,7 @@ class LedgerRepository(
         "OPENING_SNAPSHOT" -> "HOLDINGS_SNAPSHOT"
         "CREDIT_CARD_SPEND" -> "ADJUSTMENT"
         "CREDIT_CARD_REPAY" -> "REPAYMENT"
+        "CALIBRATE_SHARES" -> "CALIBRATION"
         else -> opType
     }
 
@@ -4308,6 +4839,7 @@ class LedgerRepository(
         feeMinor: Long,
         taxMinor: Long,
         txFxRateMicros: Long,
+        txBaseCurrency: String? = null,
         settleCashAutomatically: Boolean,
         note: String?,
         pendingConfirmation: Boolean = false,
@@ -4338,6 +4870,9 @@ class LedgerRepository(
             "txFxRate" to escapeJson(MoneyMath.formatCanonicalFx(txFxRateMicros)),
             "unitPrice" to escapeJson(MoneyMath.formatCanonicalPrice(unitPriceScaled)),
         )
+        if (!txBaseCurrency.isNullOrBlank()) {
+            fields["txBaseCurrency"] = escapeJson(txBaseCurrency.trim().uppercase())
+        }
         if (pendingConfirmation) {
             fields["pendingConfirmation"] = "true"
         }
@@ -4396,8 +4931,8 @@ class LedgerRepository(
         private val POSITION_OP_TYPES = setOf(
             "BUY", "SELL", "DIVIDEND", "INTEREST", "DRIP", "SPLIT", "CORPORATE_ACTION",
             "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",
-            "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REDEMPTION",
-            "CALIBRATION", "CALIBRATE_SHARES",
+            "TRANSFER_INTERNAL", "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM",
+            "REDEMPTION", "CALIBRATION", "CALIBRATE_SHARES",
         )
 
         private val MATERIALIZABLE_ECONOMIC_OP_TYPES = setOf(

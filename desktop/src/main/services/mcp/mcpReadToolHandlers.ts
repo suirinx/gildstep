@@ -1,4 +1,4 @@
-import { getAppLocale } from '../../../shared/i18n'
+import { getAppLocale } from '../../../shared/i18n/core'
 import {
   ASSET_CLASSES,
   BROKER_LIVE_ORDER_SIDES,

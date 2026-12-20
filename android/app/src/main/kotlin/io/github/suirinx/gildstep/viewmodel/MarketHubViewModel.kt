@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.market.MarketRadarService
@@ -107,6 +108,7 @@ enum class CalendarCategoryFilter {
     EARNINGS,
 }
 
+@Immutable
 data class MarketChartQuickTarget(
     val symbol: String,
     val nameZh: String,
@@ -129,6 +131,7 @@ enum class HeatmapMetricMode {
     CUMULATIVE_RETURN,
 }
 
+@Immutable
 data class Top50EarningsCoverageSummary(
     val totalCount: Int,
     val coveredCount: Int,
@@ -141,6 +144,7 @@ data class Top50EarningsCoverageSummary(
         get() = totalCount > 0 && failedCount == 0 && timedOutCount == 0 && (coveredCount + pendingCount) >= totalCount
 }
 
+@Immutable
 data class MarketHubUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,

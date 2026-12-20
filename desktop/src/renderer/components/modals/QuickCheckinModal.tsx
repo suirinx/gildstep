@@ -1,8 +1,8 @@
 import { Trans, useTranslation } from 'react-i18next'
-import { useLedgerText } from '@renderer/i18n'
+import { tRenderer, useLedgerText } from '@renderer/i18n'
 import { ipcErrorText } from '@renderer/i18n/ipcErrorText'
 import type { IpcErrorCode } from '@shared/types/ipc'
-import { tShared, type AppLocale } from '@shared/i18n'
+import type { AppLocale } from '@shared/i18n/runtime'
 import { formatDate, formatMoney, formatNumber } from '@shared/i18n/formatters'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -86,7 +86,7 @@ function parseOptionalMinor(
   const trimmed = raw.trim()
   if (trimmed.length === 0) {
     if (options?.emptyAsZero) return { ok: true, value: 0 }
-    return { ok: false, error: tShared(locale, 'checkin:required', { fieldLabel }) }
+    return { ok: false, error: tRenderer(locale, 'checkin:required', { fieldLabel }) }
   }
   try {
     const val = toMinorUnits(trimmed, currency)

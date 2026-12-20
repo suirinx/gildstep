@@ -2,7 +2,8 @@
 // for 星阶 · Gildstep v0.2 (Schema v3).
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
+import { buildContentFingerprint, parseDelimitedTable } from './csvFingerprint'
 import type {
   CsvColumnMapping,
   CsvImportPreviewRow,
@@ -169,32 +170,7 @@ export const EVENT_TYPE_ALIASES: Readonly<Record<string, LedgerEventType>> = {
   定投确认: 'FUND_SUBSCRIBE_CONFIRM'
 }
 
-export function buildContentFingerprint(parts: {
-  accountId: string
-  eventDate: string
-  eventType: LedgerEventType
-  symbol: string
-  quantityScaled: number
-  unitPriceScaled: number
-  grossAmountMinor: number
-  currency: CurrencyCode
-  feeMinor?: number
-  taxMinor?: number
-}): string {
-  return [
-    'fp',
-    parts.accountId.trim(),
-    parts.eventDate,
-    parts.eventType,
-    parts.symbol.trim().toUpperCase(),
-    String(parts.quantityScaled),
-    String(parts.unitPriceScaled),
-    String(parts.grossAmountMinor),
-    parts.currency,
-    String(parts.feeMinor ?? 0),
-    String(parts.taxMinor ?? 0)
-  ].join('|')
-}
+export { buildContentFingerprint }
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (year < 1970 || year > 2200 || month < 1 || month > 12 || day < 1) return false
@@ -263,142 +239,7 @@ export function classifyCurrencyToken(
 // 2. Delimited Table Parser (Auto-Detects TSV Paste vs RFC 4180 CSV)
 // ---------------------------------------------------------------------------
 
-function countUnquotedDelimiters(line: string, delimiter: ',' | '\t'): number {
-  let inQuotes = false
-  let count = 0
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < line.length && line[i + 1] === '"') {
-          i += 1
-        } else {
-          inQuotes = false
-        }
-      }
-      continue
-    }
-    if (ch === '"') {
-      inQuotes = true
-    } else if (ch === delimiter) {
-      count += 1
-    }
-  }
-  return count
-}
-
-function detectDelimiter(text: string): ',' | '\t' {
-  const sampleLines = text
-    .split(/\r\n|\n|\r/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0)
-    .slice(0, 5)
-
-  if (sampleLines.length === 0) return ','
-
-  const firstTabs = countUnquotedDelimiters(sampleLines[0], '\t')
-  const firstCommas = countUnquotedDelimiters(sampleLines[0], ',')
-  if (firstTabs > 0 && firstTabs >= firstCommas) {
-    return '\t'
-  }
-
-  let totalTabs = 0
-  let totalCommas = 0
-  for (const line of sampleLines) {
-    totalTabs += countUnquotedDelimiters(line, '\t')
-    totalCommas += countUnquotedDelimiters(line, ',')
-  }
-  if (totalTabs > 0 && totalTabs > totalCommas) {
-    return '\t'
-  }
-  return ','
-}
-
-function parseTableWithDelimiter(text: string, delimiter: ',' | '\t'): string[][] {
-  const records: string[][] = []
-  let currentRow: string[] = []
-  let currentField = ''
-  let inQuotes = false
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < text.length && text[i + 1] === '"') {
-          currentField += '"'
-          i += 1
-        } else {
-          inQuotes = false
-        }
-      } else {
-        currentField += ch
-      }
-      continue
-    }
-
-    if (ch === '"' && currentField.length === 0) {
-      inQuotes = true
-    } else if (ch === delimiter) {
-      currentRow.push(currentField)
-      currentField = ''
-    } else if (ch === '\r') {
-      if (i + 1 < text.length && text[i + 1] === '\n') {
-        i += 1
-      }
-      currentRow.push(currentField)
-      records.push(currentRow)
-      currentRow = []
-      currentField = ''
-    } else if (ch === '\n') {
-      currentRow.push(currentField)
-      records.push(currentRow)
-      currentRow = []
-      currentField = ''
-    } else {
-      currentField += ch
-    }
-  }
-
-  if (inQuotes || currentField.length > 0 || currentRow.length > 0) {
-    currentRow.push(currentField)
-    records.push(currentRow)
-  }
-
-  const isBlankRow = (row: ReadonlyArray<string>): boolean =>
-    row.every((cell) => cell.trim() === '')
-
-  while (records.length > 0 && isBlankRow(records[0])) {
-    records.shift()
-  }
-  while (records.length > 0 && isBlankRow(records[records.length - 1])) {
-    records.pop()
-  }
-
-  return records
-}
-
-/**
- * Auto-detects TSV (Excel / Google Sheets / web table paste) vs RFC 4180 CSV,
- * strips UTF-8 BOM and leading/trailing empty lines, and returns headers + rows.
- */
-export function parseDelimitedTable(rawText: string): {
-  headers: string[]
-  rows: string[][]
-  delimiter: ',' | '\t'
-} {
-  const text = rawText.replace(/^\uFEFF/, '')
-  if (text.trim().length === 0) {
-    return { headers: [], rows: [], delimiter: ',' }
-  }
-  const delimiter = detectDelimiter(text)
-  const records = parseTableWithDelimiter(text, delimiter)
-  if (records.length === 0) {
-    return { headers: [], rows: [], delimiter }
-  }
-  const [headers, ...rows] = records
-  return { headers, rows, delimiter }
-}
+export { parseDelimitedTable }
 
 // ---------------------------------------------------------------------------
 // 3. Broker Import Preset Catalog & Auto-Detection

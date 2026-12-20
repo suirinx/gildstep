@@ -1,4 +1,4 @@
-import { tShared, type AppLocale } from '@shared/i18n'
+import { tShared, type AppLocale } from '@shared/i18n/core'
 import { ALERT_RULE_KINDS, type AlertEventRecord } from '@shared/types/domain'
 
 // Keep historical alerts immutable. Only regenerate an exact built-in summary from its saved metrics.

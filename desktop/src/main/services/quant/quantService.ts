@@ -1,35 +1,32 @@
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import { getBuiltinBenchmarkDefinitions } from '../../../shared/engine/analytics'
 import { getTodayIsoInTimezone } from '../../../shared/engine/obligations'
 import {
   BUILTIN_QUANT_ETF_UNIVERSE,
+  getLocalizedBuiltinQuantEtfName
+} from '../../../shared/engine/quantLabShared'
+import {
   computeEtfDualMomentumRotationPure,
-  getLocalizedBuiltinQuantEtfName,
-  runCostAwareBacktestPure,
   runMultiFactorScreenerPure,
-  type CustomStrategyBacktestInput,
-  type CustomStrategySimulationMode,
   type EtfRotationEntryInput,
-  type PointInTimeFundamentalRecord,
   type QuantScreenerEntryInput,
-  type QuantScreenerFundamentalsInput,
+  type QuantScreenerFundamentalsInput
+} from '../../../shared/engine/quantLabScreener'
+import {
+  runCostAwareBacktestPure,
   type RunCostAwareBacktestInput
-} from '../../../shared/engine/quantLab'
+} from '../../../shared/engine/quantLabBacktest'
+import type { CustomStrategyBacktestInput } from '../../../shared/engine/quantLabCustomBacktest'
+import type {
+  CustomStrategySimulationMode,
+  PointInTimeFundamentalRecord
+} from '../../../shared/engine/strategyRegistry'
 import { areSameInstrument } from '../../../shared/engine/instrumentIdentity'
-import { resolveBacktestableDeclarativeStrategy } from '../../../shared/engine/strategyRegistry'
-import {
-  BUILTIN_L4_SECTOR_UNIVERSE,
-  getLocalizedL4SectorName,
-  getScreeningUniversePrewarmTargets,
-  runControlledScreeningFunnelPure,
-  type ScreeningFunnelEntryInput,
-  type ScreeningUniversePrewarmTarget
+import type {
+  ScreeningFunnelEntryInput,
+  ScreeningUniversePrewarmTarget
 } from '../../../shared/engine/screeningFunnel'
-import {
-  runCostAwareBacktestWithWorker,
-  runCustomStrategyBacktestWithWorker,
-  type RunCustomStrategyBacktestWorkerOptions
-} from './quantBacktestWorker'
+import type { RunCustomStrategyBacktestWorkerOptions } from './quantBacktestWorker'
 import {
   isNonInvestmentAssetClass,
   SCREENING_FUNNEL_TIERS,
@@ -70,6 +67,7 @@ export interface QuantServiceOptions {
     Partial<Pick<OhlcvService, 'syncSymbolOhlcv'>>
   fundamentalsMacroService?: Pick<FundamentalsMacroService, 'getCachedFundamentals'> | null
   customStrategyStore?: Pick<CustomStrategyStore, 'getCustomStrategies'> | null
+  getCustomStrategyStore?: () => Promise<Pick<CustomStrategyStore, 'getCustomStrategies'>>
   nowProvider?: () => Date
   /** Optional compiled worker script path override (primarily for integration / testing). */
   workerScriptPath?: string
@@ -106,6 +104,7 @@ export class QuantService {
   private readonly ohlcvService: QuantServiceOptions['ohlcvService']
   private readonly fundamentalsMacroService: QuantServiceOptions['fundamentalsMacroService']
   private readonly customStrategyStore: QuantServiceOptions['customStrategyStore']
+  private readonly getCustomStrategyStore?: QuantServiceOptions['getCustomStrategyStore']
   private readonly nowProvider: () => Date
   private readonly workerScriptPath?: string
 
@@ -114,6 +113,7 @@ export class QuantService {
     this.ohlcvService = options.ohlcvService
     this.fundamentalsMacroService = options.fundamentalsMacroService ?? null
     this.customStrategyStore = options.customStrategyStore ?? null
+    this.getCustomStrategyStore = options.getCustomStrategyStore
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.workerScriptPath = options.workerScriptPath
   }
@@ -285,11 +285,16 @@ export class QuantService {
     })
   }
 
-  public runScreeningFunnel(
+  public async runScreeningFunnel(
     repos: QuantFunnelReposReadAccess,
     input: ScreeningFunnelRequest = {},
     locale: AppLocale = getAppLocale()
-  ): ScreeningFunnelResult {
+  ): Promise<ScreeningFunnelResult> {
+    const {
+      BUILTIN_L4_SECTOR_UNIVERSE,
+      getLocalizedL4SectorName,
+      runControlledScreeningFunnelPure
+    } = await import('../../../shared/engine/screeningFunnel')
     const now = this.nowProvider()
     const nowIso = now.toISOString()
     const todayIso = getTodayIsoInTimezone(now, 'Asia/Shanghai')
@@ -713,17 +718,23 @@ export class QuantService {
     input: QuantBacktestRequest,
     locale: AppLocale = getAppLocale()
   ): Promise<QuantBacktestResult> {
+    const { runCostAwareBacktestWithWorker } = await import('./quantBacktestWorker')
     return runCostAwareBacktestWithWorker(this.prepareBacktestInput(repos, input, locale))
   }
 
-  private prepareCustomStrategyBacktestInput(
+  private async prepareCustomStrategyBacktestInput(
     repos: QuantReposReadAccess,
     input: QuantServiceRunCustomStrategyBacktestInput,
     locale: AppLocale = getAppLocale(),
     customStrategiesOverride?: readonly CustomStrategyDefinition[]
-  ): CustomStrategyBacktestInput {
+  ): Promise<CustomStrategyBacktestInput> {
     const customStrategies =
-      customStrategiesOverride ?? this.customStrategyStore?.getCustomStrategies() ?? []
+      customStrategiesOverride ??
+      this.customStrategyStore?.getCustomStrategies() ??
+      (this.getCustomStrategyStore ? (await this.getCustomStrategyStore()).getCustomStrategies() : [])
+    const { resolveBacktestableDeclarativeStrategy } = await import(
+      '../../../shared/engine/strategyRegistry'
+    )
     const strategy = resolveBacktestableDeclarativeStrategy(input.strategyId, customStrategies)
     if (!strategy) {
       throw new DbEngineError(
@@ -833,7 +844,7 @@ export class QuantService {
     customStrategiesOverride?: readonly CustomStrategyDefinition[],
     workerOptions?: RunCustomStrategyBacktestWorkerOptions
   ): Promise<CustomStrategyBacktestResult> {
-    const prepared = this.prepareCustomStrategyBacktestInput(
+    const prepared = await this.prepareCustomStrategyBacktestInput(
       repos,
       input,
       locale,
@@ -843,6 +854,7 @@ export class QuantService {
       ...(this.workerScriptPath ? { workerScriptPath: this.workerScriptPath } : {}),
       ...workerOptions
     }
+    const { runCustomStrategyBacktestWithWorker } = await import('./quantBacktestWorker')
     return runCustomStrategyBacktestWithWorker(prepared, mergedOptions)
   }
 
@@ -1016,6 +1028,9 @@ export class QuantService {
       }
     }
 
+    const { getScreeningUniversePrewarmTargets } = await import(
+      '../../../shared/engine/screeningFunnel'
+    )
     const targets = getScreeningUniversePrewarmTargets({
       tiers: input.tiers,
       markets: input.markets,

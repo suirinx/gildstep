@@ -12,8 +12,9 @@
 //   invalidates the snapshot, even when it does not bump the ledger generation.
 // - Reads issued inside an open transaction bypass the cache entirely (never stored), so
 //   uncommitted or rolled-back rows can never leak into a cached snapshot.
-// - Callers receive shallow-cloned arrays/maps so in-place sort/push never corrupts the
-//   shared snapshot.
+// - Callers treat the returned snapshot as read-only; cached snapshots are returned
+//   directly without full-ledger `structuredClone` overhead (callers that need to push
+//   temporary items during an import clone their own local working array).
 
 import type { SqliteEngine } from '../engine'
 import { META_KEYS } from '../schema'
@@ -51,14 +52,17 @@ export function readLedgerRevisionKey(engine: ReadCacheEngineLike): string | nul
 export class PortfolioReadCache<T> {
   private entry: { key: string; data: T } | null = null
   private readonly stats: ReadCacheStats = { hits: 0, misses: 0, bypasses: 0, invalidations: 0 }
+  private readonly cloneSnapshot?: (data: T) => T
 
   constructor(
     private readonly engine: ReadCacheEngineLike,
-    private readonly cloneSnapshot: (data: T) => T
-  ) {}
+    cloneSnapshot?: (data: T) => T
+  ) {
+    this.cloneSnapshot = cloneSnapshot
+  }
 
   /**
-   * Returns a (shallow-cloned) cached snapshot when the revision key is unchanged,
+   * Returns the cached read-only snapshot when the revision key is unchanged,
    * otherwise invokes `loader` and stores the result.
    */
   public getOrLoad(loader: () => T): T {
@@ -74,14 +78,15 @@ export class PortfolioReadCache<T> {
     }
     if (this.entry && this.entry.key === key) {
       this.stats.hits += 1
-      return this.cloneSnapshot(this.entry.data)
+      return this.cloneSnapshot ? this.cloneSnapshot(this.entry.data) : this.entry.data
     }
     this.stats.misses += 1
     const data = loader()
     // Re-read the key AFTER loading: if anything changed concurrently, do not store.
     const keyAfter = readLedgerRevisionKey(this.engine)
     this.entry = keyAfter === key ? { key, data } : null
-    return this.entry ? this.cloneSnapshot(data) : data
+    if (!this.entry) return data
+    return this.cloneSnapshot ? this.cloneSnapshot(data) : data
   }
 
   public invalidate(): void {

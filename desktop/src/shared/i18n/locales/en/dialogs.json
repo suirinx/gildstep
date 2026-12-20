@@ -45,5 +45,7 @@
   "proxyFailed": "Proxy configuration failed for {{sessions}}. Outbound requests are blocked until all sessions use the same settings.",
   "rowDate": "Transaction date on CSV row {{row}}",
   "saveCalendar": "Export Market Calendar (.ics)",
-  "calendarFile": "iCalendar"
+  "calendarFile": "iCalendar",
+  "brokerPickFolder": "Choose Folder",
+  "brokerImportFile": "Import File (XML/CSV/OFX/JSON)"
 }

@@ -18,11 +18,13 @@ import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.EncryptedSyncObject
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectKind
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectRef
+import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransportErrorCode
 import io.github.suirinx.gildstep.sync.transports.SyncTransportException
 import io.github.suirinx.gildstep.sync.transports.SyncTransportHelpers
 import io.github.suirinx.gildstep.sync.transports.TransportCursor
+import io.github.suirinx.gildstep.sync.transports.WebDavTransport
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -80,6 +82,7 @@ class SyncCoordinator(
     private val minBatchTargetBytes: Int = 64 * 1024,
     private val maxBatchTargetBytes: Int = 256 * 1024,
     private val installEpoch: ((EpochRotationBundle, DeviceIdentityKeys, VaultKeyManager) -> Unit)? = null,
+    private val maxRemoteDownloadChunkSize: Int = 20,
 ) {
     private val json = Json {
         encodeDefaults = true
@@ -116,6 +119,7 @@ class SyncCoordinator(
             )
         }
 
+        val targetScopeKey = computeTargetScopeKey(transport)
         return@withLock try {
             val receiveEpoch: (EpochRotationBundle) -> Unit = { bundle ->
                 if (bundle.payload.ledgerId == ledgerId && bundle.payload.keyEpoch > keyManager.activeKeyEpoch) {
@@ -172,12 +176,24 @@ class SyncCoordinator(
                     receiveEpoch = receiveEpoch,
                 )
             }
-            recordTransportStatus(transport.id, success = true, errorCode = null, timestampUtc = summary.completedAtUtc)
+            recordTransportStatus(
+                transportId = transport.id,
+                success = true,
+                errorCode = null,
+                timestampUtc = summary.completedAtUtc,
+                expectedTargetScopeKey = targetScopeKey,
+            )
             summary
         } catch (e: CancellationException) {
             throw e
         } catch (e: SyncTransportException) {
-            recordTransportStatus(transport.id, success = false, errorCode = e.code.name, timestampUtc = Instant.now().toString())
+            recordTransportStatus(
+                transportId = transport.id,
+                success = false,
+                errorCode = e.code.name,
+                timestampUtc = Instant.now().toString(),
+                expectedTargetScopeKey = targetScopeKey,
+            )
             SyncRunSummary(
                 transportId = transport.id,
                 succeeded = false,
@@ -186,7 +202,13 @@ class SyncCoordinator(
                 completedAtUtc = Instant.now().toString(),
             )
         } catch (e: Exception) {
-            recordTransportStatus(transport.id, success = false, errorCode = "UNEXPECTED_ERROR", timestampUtc = Instant.now().toString())
+            recordTransportStatus(
+                transportId = transport.id,
+                success = false,
+                errorCode = "UNEXPECTED_ERROR",
+                timestampUtc = Instant.now().toString(),
+                expectedTargetScopeKey = targetScopeKey,
+            )
             SyncRunSummary(
                 transportId = transport.id,
                 succeeded = false,
@@ -216,99 +238,153 @@ class SyncCoordinator(
             val unseenRefs = discovered.refs.distinctBy { it.objectId }.filter { ref ->
                 ref.kind == RemoteObjectKind.ACK || !operationStore.isInboxObjectAlreadySeen(transport.id, ref.objectId)
             }
+            val chunkSize = maxRemoteDownloadChunkSize.coerceAtLeast(1)
 
-            val downloaded = if (unseenRefs.isNotEmpty()) transport.download(unseenRefs) else emptyList()
-            val outstanding = unseenRefs.associate { it.objectId to it.kind }.toMutableMap()
-            for (obj in downloaded) {
-                if (outstanding.remove(obj.ref.objectId) != obj.ref.kind ||
-                    SyncCrypto.sha256Hex(obj.bytes) != obj.packetSha256
-                ) throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Unexpected sync download")
-            }
-            if (outstanding.isNotEmpty()) {
-                throw SyncTransportException(SyncTransportErrorCode.NETWORK_ERROR, "Incomplete sync download")
-            }
-            val incomingOps = mutableListOf<WireLedgerOperation>()
-            val checkpoints = mutableListOf<Pair<FullHistoryCheckpointPayload, SyncCheckpointRecord>>()
-            val acknowledgements = mutableListOf<WireCheckpointAckPayload>()
-            downloaded.filter { it.ref.kind == RemoteObjectKind.BOOTSTRAP }
-                .map { json.decodeFromString(EpochRotationBundle.serializer(), it.bytes.toString(Charsets.UTF_8)) }
-                .sortedBy { it.payload.keyEpoch }
-                .forEach(receiveEpoch)
-
-            for (obj in downloaded) {
-                if (obj.ref.kind == RemoteObjectKind.BOOTSTRAP) continue
-                val decoded = keyManager.decodePacket(obj.bytes)
-                val expectedKind = obj.ref.kind.name.lowercase()
-                if (decoded.header.kind != expectedKind) {
-                    throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Sync object type mismatch")
+            fun verifyDownloadedChunk(
+                requested: List<RemoteObjectRef>,
+                downloadedChunk: List<io.github.suirinx.gildstep.sync.transports.DownloadedSyncObject>,
+            ) {
+                val outstanding = requested.associate { it.objectId to it.kind }.toMutableMap()
+                for (obj in downloadedChunk) {
+                    if (outstanding.remove(obj.ref.objectId) != obj.ref.kind ||
+                        SyncCrypto.sha256Hex(obj.bytes) != obj.packetSha256
+                    ) throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Unexpected sync download")
                 }
-                when (decoded.header.kind) {
-                    "op_batch" -> {
-                        val batch = json.decodeFromString(WireBatchPayload.serializer(), String(decoded.plaintext, Charsets.UTF_8))
-                        if (batch.operations.isEmpty()) {
-                            throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Missing operations in batch")
-                        }
-                        incomingOps += batch.operations
-                    }
+                if (outstanding.isNotEmpty()) {
+                    throw SyncTransportException(SyncTransportErrorCode.NETWORK_ERROR, "Incomplete sync download")
+                }
+            }
 
-                    "checkpoint" -> {
-                        val cp = json.decodeFromString(FullHistoryCheckpointPayload.serializer(), String(decoded.plaintext, Charsets.UTF_8))
-                        if (cp.ledgerId != ledgerId || cp.keyEpoch != decoded.header.keyEpoch ||
-                            cp.protocolVersion != 1 || cp.rulesVersion != 1 || cp.checkpointId.isBlank()
-                        ) throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Invalid checkpoint")
-                        incomingOps += cp.operations
-                        checkpoints += cp to SyncCheckpointRecord(
-                            checkpointId = cp.checkpointId, ledgerId = ledgerId, keyEpoch = cp.keyEpoch,
-                            versionVector = cp.versionVector, operationCount = cp.operations.size,
-                            coveredChunkRefs = cp.coveredChunkRefs, packetSha256 = obj.packetSha256,
-                            byteLength = obj.bytes.size, remoteObjectRef = obj.ref.objectId,
-                            createdAt = cp.createdAtUtc.ifBlank { Instant.now().toString() },
+            var totalDownloadedObjects = 0
+            var appliedOps = 0
+            var quarantinedConflicts = 0
+            val pendingAcrossChunks = linkedSetOf<String>()
+
+            // P1-11: Ingest remote objects in bounded chunks (default 20 objects/chunk) instead of
+            // buffering all encrypted blobs & decrypted WireLedgerOperations into RAM simultaneously!
+            // 1. Apply BOOTSTRAP epoch rotation bundles first so newer keyEpochs are available for data chunks.
+            val bootstrapRefs = unseenRefs.filter { it.kind == RemoteObjectKind.BOOTSTRAP }
+            if (bootstrapRefs.isNotEmpty()) {
+                val bundles = mutableListOf<EpochRotationBundle>()
+                for (refChunk in bootstrapRefs.chunked(chunkSize)) {
+                    if (recoveryGuard.isWriteBlocked || lockManager?.state?.value?.syncAndOAuthLocked == true) {
+                        throw SyncTransportException(SyncTransportErrorCode.LOCKED, "Sync was paused")
+                    }
+                    val downloadedChunk = transport.download(refChunk)
+                    verifyDownloadedChunk(refChunk, downloadedChunk)
+                    totalDownloadedObjects += downloadedChunk.size
+                    for (obj in downloadedChunk) {
+                        bundles += json.decodeFromString(
+                            EpochRotationBundle.serializer(),
+                            obj.bytes.toString(Charsets.UTF_8),
                         )
                     }
+                }
+                bundles.sortedBy { it.payload.keyEpoch }.forEach(receiveEpoch)
+            }
 
-                    "ack" -> {
-                        val ack = json.decodeFromString(WireCheckpointAckPayload.serializer(), String(decoded.plaintext, Charsets.UTF_8))
-                        // Desktop v1.0 omits ledgerId and sends null checkpointId on ordinary progress.
-                        if (decoded.header.ledgerId == ledgerId && (ack.ledgerId == null || ack.ledgerId == ledgerId)) {
-                            acknowledgements += ack
+            // 2. Download, decrypt, merge, and checkpoint OP_BATCH & CHECKPOINT objects in bounded chunks.
+            val dataRefs = unseenRefs.filter {
+                it.kind == RemoteObjectKind.OP_BATCH || it.kind == RemoteObjectKind.CHECKPOINT
+            }
+            for (refChunk in dataRefs.chunked(chunkSize)) {
+                if (recoveryGuard.isWriteBlocked || lockManager?.state?.value?.syncAndOAuthLocked == true) {
+                    throw SyncTransportException(SyncTransportErrorCode.LOCKED, "Sync was paused")
+                }
+                val downloadedChunk = transport.download(refChunk)
+                verifyDownloadedChunk(refChunk, downloadedChunk)
+                totalDownloadedObjects += downloadedChunk.size
+
+                val chunkOps = mutableListOf<WireLedgerOperation>()
+                val chunkCheckpoints = mutableListOf<Pair<FullHistoryCheckpointPayload, SyncCheckpointRecord>>()
+                for (obj in downloadedChunk) {
+                    val decoded = keyManager.decodePacket(obj.bytes)
+                    val expectedKind = obj.ref.kind.name.lowercase()
+                    if (decoded.header.kind != expectedKind) {
+                        throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Sync object type mismatch")
+                    }
+                    when (decoded.header.kind) {
+                        "op_batch" -> {
+                            val batch = json.decodeFromString(WireBatchPayload.serializer(), String(decoded.plaintext, Charsets.UTF_8))
+                            if (batch.operations.isEmpty()) {
+                                throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Missing operations in batch")
+                            }
+                            chunkOps += batch.operations
+                        }
+
+                        "checkpoint" -> {
+                            val cp = json.decodeFromString(FullHistoryCheckpointPayload.serializer(), String(decoded.plaintext, Charsets.UTF_8))
+                            if (cp.ledgerId != ledgerId || cp.keyEpoch != decoded.header.keyEpoch ||
+                                cp.protocolVersion != 1 || cp.rulesVersion != 1 || cp.checkpointId.isBlank()
+                            ) throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Invalid checkpoint")
+                            chunkOps += cp.operations
+                            chunkCheckpoints += cp to SyncCheckpointRecord(
+                                checkpointId = cp.checkpointId, ledgerId = ledgerId, keyEpoch = cp.keyEpoch,
+                                versionVector = cp.versionVector, operationCount = cp.operations.size,
+                                coveredChunkRefs = cp.coveredChunkRefs, packetSha256 = obj.packetSha256,
+                                byteLength = obj.bytes.size, remoteObjectRef = obj.ref.objectId,
+                                createdAt = cp.createdAtUtc.ifBlank { Instant.now().toString() },
+                            )
+                        }
+                    }
+                }
+
+                if (chunkOps.isNotEmpty()) {
+                    val mergeOutcome = mergeEngine.ingestOperations(chunkOps, transportId = transport.id)
+                    if (mergeOutcome.rejectedOperationIds.isNotEmpty()) {
+                        throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Some operations could not be applied")
+                    }
+                    val unblocked = pendingAcrossChunks.filter { it in mergeOutcome.evaluation.appliedOperationIds }
+                    pendingAcrossChunks.removeAll(unblocked.toSet())
+                    pendingAcrossChunks.addAll(mergeOutcome.pendingOperationIds)
+                    appliedOps += mergeOutcome.appliedOperationIds.size + unblocked.size
+                    quarantinedConflicts = mergeOutcome.quarantinedConflictIds.size
+                }
+
+                for ((cp, record) in chunkCheckpoints) {
+                    if (cp.operations.any { operationStore.getOperationHashById(it.operationId) != it.operationHash }) {
+                        throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Checkpoint is incomplete")
+                    }
+                    operationStore.saveCheckpointMetadata(record)
+                    operationStore.recordCheckpointAck(cp.checkpointId, localIdentity.deviceId)
+                    uploadCheckpointAck(transport, keyManager, cp.checkpointId, localIdentity.deviceId)
+                }
+
+                operationStore.runInTransaction {
+                    for (obj in downloadedChunk) {
+                        if (obj.ref.kind == RemoteObjectKind.OP_BATCH || obj.ref.kind == RemoteObjectKind.CHECKPOINT) {
+                            operationStore.recordInboxObjectSeen(transport.id, obj.ref.objectId, obj.packetSha256)
                         }
                     }
                 }
             }
 
-            var appliedOps = 0
-            var pendingOps = 0
-            var quarantinedConflicts = 0
-            if (incomingOps.isNotEmpty()) {
-                val mergeOutcome = mergeEngine.ingestOperations(incomingOps, transportId = transport.id)
-                if (mergeOutcome.rejectedOperationIds.isNotEmpty()) {
-                    throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Some operations could not be applied")
+            // 3. Download and apply ACK objects in bounded chunks.
+            val ackRefs = unseenRefs.filter { it.kind == RemoteObjectKind.ACK }
+            for (refChunk in ackRefs.chunked(chunkSize)) {
+                if (recoveryGuard.isWriteBlocked || lockManager?.state?.value?.syncAndOAuthLocked == true) {
+                    throw SyncTransportException(SyncTransportErrorCode.LOCKED, "Sync was paused")
                 }
-                appliedOps = mergeOutcome.appliedOperationIds.size
-                pendingOps = mergeOutcome.pendingOperationIds.size
-                quarantinedConflicts = mergeOutcome.quarantinedConflictIds.size
-            }
-
-            // A retry must replay all objects if the projection or acknowledgement failed.
-            for ((cp, record) in checkpoints) {
-                if (cp.operations.any { operationStore.getOperationHashById(it.operationId) != it.operationHash }) {
-                    throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Checkpoint is incomplete")
-                }
-                operationStore.saveCheckpointMetadata(record)
-                operationStore.recordCheckpointAck(cp.checkpointId, localIdentity.deviceId)
-                uploadCheckpointAck(transport, keyManager, cp.checkpointId, localIdentity.deviceId)
-            }
-            for (ack in acknowledgements) {
-                ack.checkpointId?.let { operationStore.recordCheckpointAck(it, ack.deviceId) }
-            }
-            operationStore.runInTransaction {
-                for (obj in downloaded) {
-                    if (obj.ref.kind == RemoteObjectKind.OP_BATCH || obj.ref.kind == RemoteObjectKind.CHECKPOINT) {
-                        operationStore.recordInboxObjectSeen(transport.id, obj.ref.objectId, obj.packetSha256)
+                val downloadedChunk = transport.download(refChunk)
+                verifyDownloadedChunk(refChunk, downloadedChunk)
+                totalDownloadedObjects += downloadedChunk.size
+                for (obj in downloadedChunk) {
+                    val decoded = keyManager.decodePacket(obj.bytes)
+                    if (decoded.header.kind != "ack") {
+                        throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Sync object type mismatch")
+                    }
+                    val ack = json.decodeFromString(WireCheckpointAckPayload.serializer(), String(decoded.plaintext, Charsets.UTF_8))
+                    // Desktop v1.0 omits ledgerId and sends null checkpointId on ordinary progress.
+                    if (decoded.header.ledgerId == ledgerId && (ack.ledgerId == null || ack.ledgerId == ledgerId)) {
+                        ack.checkpointId?.let { operationStore.recordCheckpointAck(it, ack.deviceId) }
                     }
                 }
-                // Persist feed change token
-                if (discovered.nextChangeToken != null) {
+            }
+
+            val pendingOps = pendingAcrossChunks.size
+            // Persist feed change token only AFTER all chunks succeeded
+            if (discovered.nextChangeToken != null) {
+                operationStore.runInTransaction {
                     operationStore.upsertCursor(
                         SyncCursorRecord(
                             transportId = transport.id,
@@ -379,7 +455,7 @@ class SyncCoordinator(
                 succeeded = true,
                 uploadedBatches = uploadedBatches,
                 uploadedOps = opsToUpload.size,
-                downloadedObjects = downloaded.size,
+                downloadedObjects = totalDownloadedObjects,
                 appliedOps = appliedOps,
                 pendingOps = pendingOps,
                 quarantinedConflicts = quarantinedConflicts,
@@ -502,14 +578,33 @@ class SyncCoordinator(
         return out
     }
 
+    internal fun computeTargetScopeKey(transport: SyncTransport): String = when (transport) {
+        is DirectHttpTransport -> SyncStateRepository.directTargetScopeKey(
+            transportId = transport.id,
+            endpointUrl = transport.endpointUrl,
+            serverDeviceId = transport.expectedServerDeviceId,
+            peerEd25519PubB64 = transport.pinnedServerEd25519PublicKeyB64,
+        )
+        is WebDavTransport -> SyncStateRepository.webDavTargetScopeKey(transport.credentialBindingKey)
+        is SafFolderTransport -> SyncStateRepository.safTargetScopeKey(transport.deliveryScope)
+        else -> SyncStateRepository.genericTargetScopeKey(transport.id, transport.deliveryScope)
+    }
+
     private suspend fun recordTransportStatus(
         transportId: String,
         success: Boolean,
         errorCode: String?,
         timestampUtc: String,
+        expectedTargetScopeKey: String?,
     ) {
         try {
-            syncStateRepo.recordTransportStatus(transportId, success, errorCode, timestampUtc)
+            syncStateRepo.recordTransportStatus(
+                transportId = transportId,
+                success = success,
+                errorCode = errorCode,
+                timestampUtc = timestampUtc,
+                expectedTargetScopeKey = expectedTargetScopeKey,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

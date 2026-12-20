@@ -309,9 +309,11 @@ class Round73FixesAndroidTest {
         val proguardFile = proguardCandidates.firstOrNull { it.exists() }
         assertNotNull("Expected proguard-rules.pro to exist", proguardFile)
         val rulesText = proguardFile!!.readText()
-        assertTrue(rulesText.contains("-keep class com.google.mlkit.vision.text.**"))
-        assertTrue(rulesText.contains("-keep class com.google.mlkit.vision.common.**"))
-        assertTrue(rulesText.contains("-keep class com.google.mlkit.common.**"))
+        assertTrue(rulesText.contains("-keep class com.google.mlkit.vision.text.TextRecognition"))
+        assertTrue(rulesText.contains("-keep class com.google.mlkit.vision.text.chinese.**"))
+        assertTrue(rulesText.contains("-keep class com.google.mlkit.vision.text.bundled.**"))
+        assertTrue(rulesText.contains("-keep class com.google.mlkit.vision.common.InputImage"))
+        assertFalse("Blanket ZXing keep rule must stay removed for R8 slimming", rulesText.contains("-keep class com.google.zxing.**"))
     }
 
     // -------------------------------------------------------------------------

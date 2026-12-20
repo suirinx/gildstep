@@ -13,7 +13,7 @@ import type {
   CustomStrategyEvaluation,
   DeclarativeStrategyEvaluation
 } from '@shared/types/domain'
-import type { AppLocale } from '@shared/i18n'
+import type { AppLocale } from '@shared/i18n/runtime'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 

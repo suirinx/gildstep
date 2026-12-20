@@ -1,5 +1,10 @@
 package io.github.suirinx.gildstep.ui.components
 
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -11,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +28,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +59,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,7 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -69,6 +76,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -85,6 +95,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isUnspecified
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.view.WindowCompat
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.model.SyncBadgeStatus
@@ -646,6 +662,88 @@ fun StatusPill(
 }
 
 /**
+ * Defense-in-depth lock signal provided around the mounted app shell while the app is locked.
+ * Screens gate separate `Dialog` / `ModalBottomSheet` / `DropdownMenu` / `DatePickerDialog`
+ * windows on `!LocalAppLocked.current` while preserving in-progress dialog/form state flags
+ * so unlocking restores the user's session intact and zero modal windows can exist while locked.
+ */
+val LocalAppLocked = compositionLocalOf { false }
+
+/**
+ * Configures the top-most Compose [Dialog] window hosting [FailClosedLockOverlay] so it covers
+ * the entire physical viewport (`MATCH_PARENT x MATCH_PARENT`), clears dim artifacts, paints an
+ * opaque canvas background, aligns system bar icon contrast with the active theme, and enforces
+ * `FLAG_SECURE` strictly on the Lock Dialog window while locked (never blocking screenshots when unlocked).
+ */
+internal fun configureFailClosedLockWindow(
+    window: Window,
+    decorView: View,
+    backgroundColorArgb: Int,
+    isDarkSurface: Boolean,
+) {
+    window.setLayout(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+    )
+    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    window.setDimAmount(0f)
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    window.setBackgroundDrawable(backgroundColorArgb.toDrawable())
+    WindowCompat.getInsetsController(window, decorView).apply {
+        isAppearanceLightStatusBars = !isDarkSurface
+        isAppearanceLightNavigationBars = !isDarkSurface
+    }
+}
+
+/**
+ * Full-screen, non-dismissible, top-most Compose [Dialog] wrapper around [FailClosedLockOverlay].
+ * Because this [Dialog] is created strictly when `isLocked` becomes `true`, Android's
+ * `WindowManager` stacks it ABOVE any previously opened modal/popup window, absorbing all touches,
+ * Back presses, and visual visibility while leaving unlocked screenshot permissions untouched.
+ */
+@Composable
+fun FailClosedLockDialog(
+    lockState: DeviceLockState,
+    onRequestBiometricUnlock: () -> Unit,
+    onSubmitPin: (String) -> Unit,
+    isVerifyingPin: Boolean = false,
+) {
+    val colors = GildstepThemeTokens.colors
+    val canvasArgb = colors.canvas.toArgb()
+    val isDarkSurface = colors.canvas.luminance() < 0.5f
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            securePolicy = SecureFlagPolicy.SecureOn,
+        ),
+    ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                configureFailClosedLockWindow(
+                    window = window,
+                    decorView = dialogView,
+                    backgroundColorArgb = canvasArgb,
+                    isDarkSurface = isDarkSurface,
+                )
+            }
+        }
+        FailClosedLockOverlay(
+            lockState = lockState,
+            onRequestBiometricUnlock = onRequestBiometricUnlock,
+            onSubmitPin = onSubmitPin,
+            isVerifyingPin = isVerifyingPin,
+        )
+    }
+}
+
+/**
  * Strict Fail-Closed Lock Screen Overlay (P0-04 & Gate #21):
  * - Supports Biometric prompt when Keystore & hardware are available
  * - Always provides local `scrypt` PIN unlock input
@@ -662,16 +760,24 @@ fun FailClosedLockOverlay(
     val colors = GildstepThemeTokens.colors
     var pinInput by rememberSaveable { mutableStateOf("") }
 
+    // Absorb system Back while locked so underlying NavHost / sheets cannot be popped behind the lock screen.
+    BackHandler(enabled = true) {}
+
     Surface(
         modifier = modifier
             .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
             .testTag("overlay_device_lock"),
         color = colors.canvas,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
+                .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(28.dp),
             verticalArrangement = Arrangement.Center,

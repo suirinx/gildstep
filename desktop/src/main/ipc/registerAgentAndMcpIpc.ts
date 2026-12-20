@@ -49,7 +49,7 @@ import {
 import { parseNaturalLanguageActions } from '../../shared/engine/nlActionParser'
 import { toMinorUnits, toScaledPrice, toScaledQty } from '../../shared/engine/money'
 import { getTodayIsoInTimezone } from '../../shared/engine/obligations'
-import { getAppLocale } from '../../shared/i18n'
+import { getAppLocale } from '../../shared/i18n/core'
 import { createVerifiedBackup } from '../db/backup'
 import { getProfileAutoBackupDir, type FolioStoragePaths, type SqliteEngine } from '../db/engine'
 import type { DomainRepositories } from '../db/repositories'

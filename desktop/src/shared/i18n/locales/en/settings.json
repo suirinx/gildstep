@@ -524,6 +524,7 @@
     "save": "Save Sync Settings",
     "testing": "Testing…",
     "test": "Test Connection & Permissions",
+    "saveBeforeTest": "Save changes before testing WebDAV connection",
     "undo": "Discard Changes",
     "clear": "Clear Saved Credentials",
     "identity": "Device {{device}} · Local revision r{{revision}}",

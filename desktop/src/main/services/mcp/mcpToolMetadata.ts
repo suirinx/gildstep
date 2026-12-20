@@ -3,9 +3,10 @@
 // Extracted so `mcpService.ts` can import tool catalog constants, category lookups,
 // security guard keysets, and JSON schema descriptors with zero runtime behavior change.
 
-import { tShared } from '../../../shared/i18n'
+import { tShared } from '../../../shared/i18n/core'
 import {
   ACCOUNT_TYPES,
+  AGENT_UI_COMMAND_ACTIONS,
   ASSET_CLASSES,
   BROKER_LIVE_ORDER_SIDES,
   BROKER_LIVE_ORDER_TIFS,
@@ -13,14 +14,20 @@ import {
   BROKER_LIVE_PROVIDER_IDS,
   BROKER_TRADE_ACTIONS,
   COLOR_CONVENTIONS,
+  CONTRADICTION_RULE_CODES,
   CURRENCIES,
   DECISION_SIGNAL_STATUSES,
   DISPLAY_CURRENCIES,
+  LEDGER_EVENT_TYPES,
+  MARKET_DATA_SOURCE_PREFERENCES,
   MARKETS,
   OHLCV_ADJUSTMENT_MODES,
   PRICE_UNITS,
   QUANT_FACTOR_STRATEGIES,
   QUOTE_MODES,
+  REBALANCE_TARGET_LEVELS,
+  RUNTIME_HEALTH_EVENT_KINDS,
+  RUNTIME_HEALTH_SEVERITIES,
   STRATEGY_LENS_IDS,
   THEME_MODES,
   TRACKING_MODES,
@@ -74,7 +81,14 @@ export const MCP_READ_ONLY_TOOLS = [
   'get_broker_live_orders',
   'get_broker_live_quotes_or_options',
   'preview_broker_order_whatif',
-  'trigger_broker_sync_preview'
+  'trigger_broker_sync_preview',
+  // MCP v2 Read / Audit / Coaching / Diagnostics (6 tools)
+  'list_ledger_events',
+  'audit_ledger_contradictions',
+  'get_beginner_portfolio_brief',
+  'get_runtime_health_feed',
+  'get_ui_runtime_state',
+  'run_system_doctor'
 ] as const
 
 export const MCP_WRITE_TOOLS = [
@@ -87,7 +101,85 @@ export const MCP_WRITE_TOOLS = [
   'save_research_session_note',
   'create_verified_backup',
   'update_app_preferences',
-  'manage_wealth_goals_or_sip'
+  'manage_wealth_goals_or_sip',
+  // MCP v2 UI Control, Self-Healing, Snapshot-Backed Ledger Repairs & Rollback (12 tools)
+  'navigate_desktop_ui',
+  'switch_quote_source',
+  'edit_ledger_event',
+  'reverse_ledger_event',
+  'batch_repair_ledger',
+  'link_transfer_pairs',
+  'apply_stock_split',
+  'confirm_pending_fund',
+  'set_manual_price_or_fx',
+  'manage_rebalance_targets',
+  'manage_credit_cards_or_bills',
+  'undo_last_agent_action'
+] as const
+
+export const MCP_V2_READ_TOOLS = [
+  'list_ledger_events',
+  'audit_ledger_contradictions',
+  'get_beginner_portfolio_brief',
+  'get_runtime_health_feed',
+  'get_ui_runtime_state',
+  'run_system_doctor'
+] as const
+
+export const MCP_V2_WRITE_TOOLS = [
+  'navigate_desktop_ui',
+  'switch_quote_source',
+  'edit_ledger_event',
+  'reverse_ledger_event',
+  'batch_repair_ledger',
+  'link_transfer_pairs',
+  'apply_stock_split',
+  'confirm_pending_fund',
+  'set_manual_price_or_fx',
+  'manage_rebalance_targets',
+  'manage_credit_cards_or_bills',
+  'undo_last_agent_action'
+] as const
+
+export type McpV2ReadToolName = (typeof MCP_V2_READ_TOOLS)[number]
+export type McpV2WriteToolName = (typeof MCP_V2_WRITE_TOOLS)[number]
+
+export interface McpResourceDescriptor {
+  readonly uri: string
+  readonly name: string
+  readonly description: string
+  readonly mimeType: 'application/json'
+}
+
+export const MCP_RESOURCES: readonly McpResourceDescriptor[] = [
+  {
+    uri: 'gildstep://runtime/health-feed',
+    name: 'Runtime Health Feed',
+    description:
+      'Privacy-sanitized real-time runtime telemetry buffer (errors, degraded quotes, sync issues, self-heal actions)',
+    mimeType: 'application/json'
+  },
+  {
+    uri: 'gildstep://runtime/ui-state',
+    name: 'Desktop UI Runtime State',
+    description:
+      'Sanitized desktop renderer view/modal/symbol snapshot and live agent takeover status',
+    mimeType: 'application/json'
+  },
+  {
+    uri: 'gildstep://audit/ledger-contradictions',
+    name: '12-Rule Ledger Contradiction Audit',
+    description:
+      'Deterministic 12-rule historical ledger contradiction report with beginner explanations and repair suggestions (redacted in privacy_ratio_only)',
+    mimeType: 'application/json'
+  },
+  {
+    uri: 'gildstep://agent/undo-journal',
+    name: 'Agent Session Rollback Journal',
+    description:
+      'Bounded 15-entry snapshot rollback journal of recent agent ledger mutations (zero filesystem paths)',
+    mimeType: 'application/json'
+  }
 ] as const
 
 export const MCP_DESTRUCTIVE_TOOLS = [
@@ -1286,6 +1378,278 @@ const REQUEST_BROKER_CANCEL_ORDER_INPUT_SCHEMA = buildStrictObjectSchema(
   ['provider', 'accountId', 'orderId', 'symbol']
 )
 
+// ---------------------------------------------------------------------------
+// MCP v2 Input Schemas (18 Tools: 6 Read + 12 Write)
+// ---------------------------------------------------------------------------
+
+const LIST_LEDGER_EVENTS_INPUT_SCHEMA = buildStrictObjectSchema({
+  accountId: { type: 'string', minLength: 1, maxLength: 120 },
+  assetId: { type: 'string', minLength: 1, maxLength: 120 },
+  eventTypes: {
+    type: 'array',
+    items: { type: 'string', enum: [...LEDGER_EVENT_TYPES] },
+    maxItems: 25
+  },
+  fromDate: { type: 'string', description: 'Optional ISO start date (YYYY-MM-DD)' },
+  toDate: { type: 'string', description: 'Optional ISO end date (YYYY-MM-DD)' },
+  search: { type: 'string', maxLength: 120 },
+  includeReversed: { type: 'boolean' },
+  limit: { type: 'integer', minimum: 1, maximum: 200 },
+  offset: { type: 'integer', minimum: 0, maximum: 10000 }
+})
+
+const AUDIT_LEDGER_CONTRADICTIONS_INPUT_SCHEMA = buildStrictObjectSchema({
+  asOfDate: { type: 'string', description: 'Optional ISO evaluation date (YYYY-MM-DD)' },
+  rulesFilter: {
+    type: 'array',
+    items: { type: 'string', enum: [...CONTRADICTION_RULE_CODES] },
+    maxItems: 12,
+    description: 'Optional subset of the 12 contradiction rule codes to evaluate'
+  }
+})
+
+const GET_BEGINNER_PORTFOLIO_BRIEF_INPUT_SCHEMA = buildStrictObjectSchema({
+  ...MCP_SCOPE_GROUP_PROPERTIES,
+  asOfDate: { type: 'string', description: 'Optional ISO date (YYYY-MM-DD)' }
+})
+
+const GET_RUNTIME_HEALTH_FEED_INPUT_SCHEMA = buildStrictObjectSchema({
+  limit: { type: 'integer', minimum: 1, maximum: 200 },
+  severity: { type: 'string', enum: [...RUNTIME_HEALTH_SEVERITIES] },
+  kind: { type: 'string', enum: [...RUNTIME_HEALTH_EVENT_KINDS] },
+  since: { type: 'string', maxLength: 64 }
+})
+
+const RUN_SYSTEM_DOCTOR_INPUT_SCHEMA = buildStrictObjectSchema({
+  includeProxyProbe: { type: 'boolean' }
+})
+
+const NAVIGATE_DESKTOP_UI_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    action: {
+      type: 'string',
+      enum: [...AGENT_UI_COMMAND_ACTIONS],
+      description: 'Allowlisted desktop UI action'
+    },
+    view: {
+      type: 'string',
+      enum: [
+        'overview',
+        'holdings',
+        'journal',
+        'returns',
+        'plan',
+        'market',
+        'tools',
+        'rebalance',
+        'obligations',
+        'alerts',
+        'intel',
+        'short_term',
+        'settings'
+      ]
+    },
+    modal: {
+      type: 'string',
+      enum: [
+        'command_palette',
+        'quick_transaction',
+        'calibration',
+        'quick_checkin',
+        'credit_card',
+        'repayment',
+        'csv_import',
+        'backup',
+        'share_card',
+        'transfer_review',
+        'health_center',
+        'conflict_center',
+        'find_fund'
+      ]
+    },
+    symbol: { type: 'string', minLength: 1, maxLength: 32 },
+    market: { type: 'string', enum: [...MARKETS] },
+    eventIds: {
+      type: 'array',
+      items: { type: 'string', minLength: 1, maxLength: 120 },
+      maxItems: 50
+    },
+    reasonZh: { type: 'string', maxLength: 160 },
+    reasonEn: { type: 'string', maxLength: 160 }
+  },
+  ['action']
+)
+
+const SWITCH_QUOTE_SOURCE_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    preference: {
+      type: 'string',
+      enum: [...MARKET_DATA_SOURCE_PREFERENCES],
+      description: 'Target market data source preference ("auto", "tencent", "yahoo", "eastmoney")'
+    },
+    refreshQuotesNow: {
+      type: 'boolean',
+      description: 'Optional flag to immediately trigger a quote refresh after switching'
+    }
+  },
+  ['preference']
+)
+
+const EDIT_LEDGER_EVENT_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    eventId: { type: 'string', minLength: 1, maxLength: 120 },
+    eventDate: { type: 'string', description: 'Optional updated ISO date (YYYY-MM-DD)' },
+    quantityScaled: { type: ['integer', 'null'], minimum: 1 },
+    unitPriceScaled: { type: ['integer', 'null'], minimum: 1 },
+    amountMinor: { type: ['integer', 'null'], minimum: 1 },
+    feeMinor: { type: ['integer', 'null'], minimum: 0 },
+    taxMinor: { type: ['integer', 'null'], minimum: 0 },
+    note: { type: ['string', 'null'], maxLength: 500 }
+  },
+  ['eventId']
+)
+
+const REVERSE_LEDGER_EVENT_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    eventId: { type: 'string', minLength: 1, maxLength: 120 },
+    reason: { type: ['string', 'null'], maxLength: 300 }
+  },
+  ['eventId']
+)
+
+const BATCH_REPAIR_LEDGER_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    dryRun: {
+      type: 'boolean',
+      description: 'When true, validates and previews all repair operations without mutating SQLite'
+    },
+    operations: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 30,
+      items: {
+        type: 'object',
+        required: ['action', 'params'],
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'edit_ledger_event',
+              'reverse_ledger_event',
+              'link_transfer_pairs',
+              'apply_stock_split',
+              'confirm_pending_fund',
+              'set_manual_fx'
+            ]
+          },
+          params: {
+            type: 'object'
+          }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  ['operations']
+)
+
+const LINK_TRANSFER_PAIRS_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    pairs: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 30,
+      items: {
+        type: 'object',
+        required: ['outflowEventId', 'inflowEventId'],
+        properties: {
+          outflowEventId: { type: 'string', minLength: 1, maxLength: 120 },
+          inflowEventId: { type: 'string', minLength: 1, maxLength: 120 }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  ['pairs']
+)
+
+const APPLY_STOCK_SPLIT_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    assetId: { type: 'string', minLength: 1, maxLength: 120 },
+    eventDate: { type: 'string', description: 'ISO split effective date (YYYY-MM-DD)' },
+    ratioNumerator: { type: 'integer', minimum: 1, maximum: 1000 },
+    ratioDenominator: { type: 'integer', minimum: 1, maximum: 1000 },
+    note: { type: ['string', 'null'], maxLength: 300 }
+  },
+  ['assetId', 'eventDate', 'ratioNumerator', 'ratioDenominator']
+)
+
+const CONFIRM_PENDING_FUND_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    pendingEventId: { type: 'string', minLength: 1, maxLength: 120 },
+    confirmDate: { type: 'string', description: 'ISO confirmation date (YYYY-MM-DD)' },
+    officialNavScaled: { type: 'integer', minimum: 1 },
+    confirmedUnitsScaled: { type: 'integer', minimum: 1 },
+    feeMinor: { type: 'integer', minimum: 0 },
+    status: { type: 'string', enum: ['confirmed', 'cancelled'] },
+    note: { type: ['string', 'null'], maxLength: 300 }
+  },
+  ['pendingEventId', 'confirmDate', 'officialNavScaled', 'confirmedUnitsScaled', 'status']
+)
+
+const SET_MANUAL_PRICE_OR_FX_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    kind: { type: 'string', enum: ['price', 'fx'] },
+    assetId: { type: 'string', minLength: 1, maxLength: 120 },
+    symbol: { type: 'string', minLength: 1, maxLength: 32 },
+    market: { type: 'string', enum: [...MARKETS] },
+    priceScaled: { type: 'integer', minimum: 1 },
+    currency: { type: 'string', enum: [...CURRENCIES] },
+    asOfDate: { type: 'string' },
+    pair: { type: 'string', minLength: 5, maxLength: 12, description: 'FX pair such as USD/CNY' },
+    rateMicros: { type: ['integer', 'null'], minimum: 1 }
+  },
+  ['kind']
+)
+
+const MANAGE_REBALANCE_TARGETS_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    groupScopeKey: { type: 'string', minLength: 1, maxLength: 120 },
+    targetLevel: { type: 'string', enum: [...REBALANCE_TARGET_LEVELS] },
+    templateName: { type: ['string', 'null'], maxLength: 120 },
+    targetWeightsBps: {
+      type: 'object',
+      additionalProperties: { type: 'integer', minimum: 0, maximum: 10000 }
+    },
+    driftThresholdBps: { type: 'integer', minimum: 10, maximum: 5000 },
+    minTradeMinor: { type: 'integer', minimum: 0 }
+  },
+  ['groupScopeKey', 'targetLevel', 'targetWeightsBps', 'driftThresholdBps', 'minTradeMinor']
+)
+
+const MANAGE_CREDIT_CARDS_OR_BILLS_INPUT_SCHEMA = buildStrictObjectSchema(
+  {
+    action: {
+      type: 'string',
+      enum: ['upsert_card', 'upsert_statement', 'record_repayment', 'record_card_activity']
+    },
+    payload: {
+      type: 'object',
+      description: 'Action-specific credit card, statement, repayment, or card activity fields'
+    }
+  },
+  ['action', 'payload']
+)
+
+const UNDO_LAST_AGENT_ACTION_INPUT_SCHEMA = buildStrictObjectSchema({
+  entryId: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 120,
+    description: 'Optional specific rollback journal entryId (defaults to latest undoable snapshot)'
+  }
+})
+
 export interface McpToolMetadataEntry {
   readonly category: McpToolCategory
   readonly domain: McpDomainPermissionKey
@@ -1595,6 +1959,134 @@ export const MCP_TOOL_METADATA: Readonly<Record<McpToolName, McpToolMetadataEntr
     description:
       'Plan A human-gated live broker cancel order intent: runs preview and opens mandatory in-app 2-step confirmation modal; NEVER cancels directly and NEVER returns approval nonce',
     inputSchema: REQUEST_BROKER_CANCEL_ORDER_INPUT_SCHEMA
+  },
+  // MCP v2 Read / Audit / Coaching / Diagnostics (6 tools)
+  list_ledger_events: {
+    category: 'read',
+    domain: 'ledgerRead',
+    description:
+      'Read-only ledger activity listing with date/account/asset/type filters (amounts, quantities, prices, account names and notes stripped under privacy_ratio_only)',
+    inputSchema: LIST_LEDGER_EVENTS_INPUT_SCHEMA
+  },
+  audit_ledger_contradictions: {
+    category: 'read',
+    domain: 'ledgerRead',
+    description:
+      'Read-only 12-rule historical ledger contradiction auditor returning bilingual beginner explanations and structured repair suggestions (strictly redacted under privacy_ratio_only)',
+    inputSchema: AUDIT_LEDGER_CONTRADICTIONS_INPUT_SCHEMA
+  },
+  get_beginner_portfolio_brief: {
+    category: 'read',
+    domain: 'ledgerRead',
+    description:
+      'Read-only beginner-friendly portfolio coaching pack (health score, plain-language top risks, movers, quote freshness warnings, 7-day held earnings, bills due soon, and prioritized next actions)',
+    inputSchema: GET_BEGINNER_PORTFOLIO_BRIEF_INPUT_SCHEMA
+  },
+  get_runtime_health_feed: {
+    category: 'read',
+    domain: 'ledgerRead',
+    description:
+      'Read-only privacy-sanitized runtime telemetry ring buffer (IPC/renderer/quote/sync/broker health events, zero paths/secrets/amounts)',
+    inputSchema: GET_RUNTIME_HEALTH_FEED_INPUT_SCHEMA
+  },
+  get_ui_runtime_state: {
+    category: 'read',
+    domain: 'ledgerRead',
+    description:
+      'Read-only sanitized desktop UI runtime snapshot (activeView, activeModal, selectedSymbol, viewScope, displayCurrency) and live agent takeover state',
+    inputSchema: MCP_EMPTY_OBJECT_INPUT_SCHEMA
+  },
+  run_system_doctor: {
+    category: 'read',
+    domain: 'ledgerRead',
+    description:
+      'Read-only sanitized System Doctor diagnostics covering DB health, quote/FX freshness, proxy sanity, and local CLI capability (zero local paths or secrets)',
+    inputSchema: RUN_SYSTEM_DOCTOR_INPUT_SCHEMA
+  },
+  // MCP v2 UI Control, Self-Healing, Snapshot-Backed Ledger Repair & Rollback (12 tools)
+  navigate_desktop_ui: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control UI guidance tool: dispatch allowlisted desktop UI commands (navigate, open_modal, focus_symbol, highlight_events, refresh_data)',
+    inputSchema: NAVIGATE_DESKTOP_UI_INPUT_SCHEMA
+  },
+  switch_quote_source: {
+    category: 'write',
+    domain: 'marketSync',
+    description:
+      'Full-control self-healing tool: switch preferred market data source (auto/tencent/yahoo/eastmoney) and optionally refresh quotes',
+    inputSchema: SWITCH_QUOTE_SOURCE_INPUT_SCHEMA
+  },
+  edit_ledger_event: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: atomically edit an existing ledger event via reversal + replacement with automatic Undo Journal snapshot',
+    inputSchema: EDIT_LEDGER_EVENT_INPUT_SCHEMA
+  },
+  reverse_ledger_event: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: append an immutable REVERSAL ledger event with automatic Undo Journal snapshot',
+    inputSchema: REVERSE_LEDGER_EVENT_INPUT_SCHEMA
+  },
+  batch_repair_ledger: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed batch repair tool supporting dryRun preview and atomic pre-batch Undo Journal snapshot for up to 30 ledger repair operations',
+    inputSchema: BATCH_REPAIR_LEDGER_INPUT_SCHEMA
+  },
+  link_transfer_pairs: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: pair matched WITHDRAW + DEPOSIT legs into internal transfers with automatic Undo Journal snapshot',
+    inputSchema: LINK_TRANSFER_PAIRS_INPUT_SCHEMA
+  },
+  apply_stock_split: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: apply a corporate action stock split to an asset with automatic Undo Journal snapshot',
+    inputSchema: APPLY_STOCK_SPLIT_INPUT_SCHEMA
+  },
+  confirm_pending_fund: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: confirm or cancel a pending OTC/QDII fund subscription with official NAV and automatic Undo Journal snapshot',
+    inputSchema: CONFIRM_PENDING_FUND_INPUT_SCHEMA
+  },
+  set_manual_price_or_fx: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: set a manual quote price override or manual FX rate override with automatic Undo Journal snapshot',
+    inputSchema: SET_MANUAL_PRICE_OR_FX_INPUT_SCHEMA
+  },
+  manage_rebalance_targets: {
+    category: 'write',
+    domain: 'wealthPlanning',
+    description:
+      'Full-control snapshot-backed write tool: save target allocation weights (sum to 10000 bps) and drift thresholds with automatic Undo Journal snapshot',
+    inputSchema: MANAGE_REBALANCE_TARGETS_INPUT_SCHEMA
+  },
+  manage_credit_cards_or_bills: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control snapshot-backed write tool: upsert credit card/statement, record repayment, or record card charge/repayment activity with automatic Undo Journal snapshot',
+    inputSchema: MANAGE_CREDIT_CARDS_OR_BILLS_INPUT_SCHEMA
+  },
+  undo_last_agent_action: {
+    category: 'write',
+    domain: 'ledgerWrite',
+    description:
+      'Full-control rollback tool: verify pre-mutation snapshot via verifyCandidateDatabase, drain WriteGate, and atomically restore SQLite state from Agent Undo Journal',
+    inputSchema: UNDO_LAST_AGENT_ACTION_INPUT_SCHEMA
   }
 }
 

@@ -11,6 +11,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    setupFiles: ['./tests/renderer/i18nTestSetup.ts'],
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     globals: false,
     testTimeout: process.env.CI ? 90_000 : 20_000,

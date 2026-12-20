@@ -2,7 +2,7 @@
 // Space Dragon leader, hot theme & 5-phase emotion cycle engine for Gildstep v0.13.0.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import type {
   ConsecutiveBoardTier,
   DragonTigerEntry,

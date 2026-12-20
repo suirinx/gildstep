@@ -35,7 +35,7 @@ import {
   type LedgerWritePlan
 } from '../../../shared/engine/ledger'
 import { computeAssetPositions } from '../../../shared/engine/accounting'
-import { buildContentFingerprint, buildExternalTxKey } from '../../../shared/engine/csv'
+import { buildContentFingerprint, buildExternalTxKey } from '../../../shared/engine/csvFingerprint'
 import { checkBrokerImport } from '../brokerImportPolicy'
 import { DbEngineError, type SqliteEngine } from '../engine'
 import { runAtomicWrite, type RepositoryWriteGate } from './settingsAlertsRepo'
@@ -197,10 +197,12 @@ export function commitCsvImportHelper(
       const data = deps.loadAllLedgerData()
       const nowIso = deps.nowProvider().toISOString()
 
-      const accountsById = new Map(data.accounts.map((a) => [a.id, a]))
+      const workingAccounts = [...data.accounts]
+      const workingAssets = [...data.assets]
+      const accountsById = new Map(workingAccounts.map((a) => [a.id, a]))
       // Invariant: Strict per-account asset map — NEVER borrow another account's asset
       const assetsByAccountAndSymbol = new Map<string, AssetRecord>()
-      for (const a of data.assets) {
+      for (const a of workingAssets) {
         if (a.archived) continue
         const key = `${a.accountId}::${a.symbol.toUpperCase()}`
         if (!assetsByAccountAndSymbol.has(key)) {
@@ -389,7 +391,7 @@ export function commitCsvImportHelper(
               groupId: defaultGroup?.id ?? 'grp-investment'
             })
             accountsById.set(sourceAccount.id, sourceAccount)
-            data.accounts.push(sourceAccount)
+            workingAccounts.push(sourceAccount)
             createdAccountIds.push(sourceAccount.id)
           } else {
             throw new DbEngineError(
@@ -648,7 +650,7 @@ export function commitCsvImportHelper(
                 `${row.accountId}::${row.symbol.trim().toUpperCase()}`,
                 foundAsset
               )
-              data.assets.push(foundAsset)
+              workingAssets.push(foundAsset)
               createdAssetIds.push(foundAsset.id)
             } else {
               throw new DbEngineError(

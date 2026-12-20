@@ -23,5 +23,6 @@
     <issue id="GradleDependency" severity="ignore" />
     <issue id="AndroidGradlePluginVersion">
         <ignore regexp="gradle-wrapper\.properties$" />
+        <ignore regexp="libs\.versions\.toml$" />
     </issue>
 </lint>

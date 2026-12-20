@@ -792,6 +792,7 @@ export function recordTradeHelper(
     externalAccountRef?: string | null
     externalTxId?: string | null
     contentFingerprintOverride?: string | null
+    seqInDayOverride?: number
   }
 ): LedgerEventWithEntries {
   try {
@@ -988,7 +989,8 @@ export function recordTradeHelper(
       }
 
       // Invariant: Allocate seqInDay first, then evaluate holdings strictly BEFORE (eventDate, seqInDay)
-      const seqInDay = deps.nextSeqInDay(input.eventDate)
+      const seqInDay =
+        meta?.seqInDayOverride !== undefined ? meta.seqInDayOverride : deps.nextSeqInDay(input.eventDate)
       let currentPositionQtyScaled: number | undefined
       let currentPositionCostBasisMinor: number | undefined
       if (
@@ -1778,7 +1780,11 @@ export function reverseEventHelper(
     | 'onEventsReversed'
   >,
   eventId: string,
-  note?: string | null
+  note?: string | null,
+  options?: {
+    skipPostReversalValidation?: boolean
+    collectAffectedAssetIds?: Set<string>
+  }
 ): LedgerEventWithEntries {
   try {
     return runAtomicWrite(deps.engine, deps.writeGate, () => {
@@ -1931,8 +1937,14 @@ export function reverseEventHelper(
         }
       }
 
+      if (options?.collectAffectedAssetIds) {
+        for (const assetId of allAffectedAssetIds) {
+          options.collectAffectedAssetIds.add(assetId)
+        }
+      }
+
       // Hardening: Sync dependent SPLIT deltas and verify reversing does NOT leave negative settled position
-      if (allAffectedAssetIds.size > 0) {
+      if (!options?.skipPostReversalValidation && allAffectedAssetIds.size > 0) {
         deps.syncSplitDeltasForAssets(allAffectedAssetIds)
         const affectedAssetIds = Array.from(allAffectedAssetIds)
         const data = deps.loadAllLedgerData()
@@ -1975,7 +1987,9 @@ export function reverseEventHelper(
 
 /**
  * Atomic transaction edit via Reverse + Replace inside ONE single SQLite transaction (A08 / P0-06).
- * If the replacement fails validation or oversell guard, the reversal rolls back automatically.
+ * Validates oversell against the post-edit combined state so valid edits to historical BUY /
+ * OPENING_POSITION / SPLIT / TRANSFER_INTERNAL succeed even when downstream SELL events exist,
+ * while genuine oversells still throw OVERSELL_ERROR and roll back the entire transaction.
  */
 export function editTradeEventHelper(
   deps: PortfolioTxLedgerDeps,
@@ -1988,8 +2002,40 @@ export function editTradeEventHelper(
 } {
   try {
     return runAtomicWrite(deps.engine, deps.writeGate, () => {
-      const reversal = reverseEventHelper(deps, eventId, note ?? 'Edited transaction')
-      const replacement = recordTradeHelper(deps, replacementInput)
+      const original = getEventWithEntriesHelper(deps.engine, eventId)
+      const affectedAssetIds = new Set<string>()
+      const reversal = reverseEventHelper(deps, eventId, note ?? 'Edited transaction', {
+        skipPostReversalValidation: true,
+        collectAffectedAssetIds: affectedAssetIds
+      })
+      const sameDate = original !== null && original.event.eventDate === replacementInput.eventDate
+      const replacement = recordTradeHelper(
+        deps,
+        replacementInput,
+        sameDate ? { seqInDayOverride: original.event.seqInDay } : undefined
+      )
+      for (const p of replacement.positionEntries) {
+        affectedAssetIds.add(p.assetId)
+      }
+      if (affectedAssetIds.size > 0) {
+        deps.syncSplitDeltasForAssets(affectedAssetIds)
+        const afterData = deps.loadAllLedgerData()
+        const affectedAssets = afterData.assets.filter((a) => affectedAssetIds.has(a.id))
+        computeAssetPositions(
+          affectedAssets,
+          afterData.events,
+          afterData.positionEntries,
+          afterData.calibrationEntries,
+          afterData.quotes,
+          afterData.fxRateMap,
+          deps.getBaseCurrency(),
+          {
+            accounts: afterData.accounts,
+            cashEntries: afterData.cashEntries,
+            allowShortMargin: Boolean(replacementInput.allowShortMargin)
+          }
+        )
+      }
       return { reversal, replacement }
     })
   } catch (err) {

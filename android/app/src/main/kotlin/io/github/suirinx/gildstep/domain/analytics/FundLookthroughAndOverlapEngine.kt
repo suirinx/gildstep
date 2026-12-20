@@ -70,6 +70,7 @@ data class FundDisclosureProfile(
     val reportPeriod: String,
     val coverageBps: Int,
     val holdings: List<DisclosedStockPosition>,
+    val fundMarket: String? = null,
 )
 
 /**
@@ -255,7 +256,7 @@ object FundLookthroughAndOverlapEngine {
             .removeSuffix(".KQ")
 
         val normMarket = market.trim().uppercase()
-        val cnPrefixed = Regex("^(SH|SZ|BJ)\\.?(\\d{6})$").matchEntire(stripped)
+        val cnPrefixed = Regex("^(SH|SZ|BJ)[:.]?(\\d{6})$").matchEntire(stripped)
         if (cnPrefixed != null) return cnPrefixed.groupValues[2]
 
         val hkPrefixed = Regex("^HK(\\d{1,5})$").matchEntire(stripped)
@@ -267,7 +268,36 @@ object FundLookthroughAndOverlapEngine {
         if (normMarket in setOf("CN_OTC_FUND", "CN_A", "CN_ETF") && stripped.all { it.isDigit() } && stripped.length in 1..6) {
             return stripped.padStart(6, '0')
         }
-        return stripped.replace('-', '.')
+        val classShare = Regex("^([A-Z]{1,4})[\\s-]+([A-Z])$").matchEntire(stripped)
+        return if (classShare != null) "${classShare.groupValues[1]}.${classShare.groupValues[2]}" else stripped
+    }
+
+    private fun canonicalLookupMarket(market: String): String = when (val m = market.trim().uppercase()) {
+        "CN_OTC", "OTC_FUND", "MUTUAL_FUND" -> "CN_OTC_FUND"
+        else -> m
+    }
+
+    private fun isFundOrEtfExpandable(market: String, assetClass: String?): Boolean {
+        val normMarket = canonicalLookupMarket(market)
+        val normClass = assetClass?.trim()?.lowercase().orEmpty()
+        if (normClass in setOf("etf", "mutual_fund", "fund")) return true
+        if (normClass in setOf(
+                "equity_cn", "equity_hk", "equity_us", "equity_global", "stock",
+                "cash", "gold", "crypto", "real_estate", "liability", "bank_wealth", "fixed_income",
+            )
+        ) {
+            return false
+        }
+        if (normMarket in setOf("CN_OTC_FUND", "CN_ETF")) return true
+        if (normMarket == "CN_A") return false
+        return true
+    }
+
+    private fun namespacedLookthroughKey(symbol: String, market: String, isFund: Boolean): String {
+        val normMarket = canonicalLookupMarket(market).ifEmpty { "UNKNOWN" }
+        val normSym = normalizeSymbolKey(symbol, normMarket).ifEmpty { symbol.trim().uppercase() }
+        val kind = if (isFund) "FUND" else "SEC"
+        return "$normMarket|$kind|$normSym"
     }
 
     /**
@@ -383,13 +413,39 @@ object FundLookthroughAndOverlapEngine {
         }
 
         val effectiveMaxDepth = maxDepth.coerceIn(0, 6)
-        val normalizedDisclosures = linkedMapOf<String, FundDisclosureProfile>()
+        // P2-4: Namespace fund disclosures by market + fund type so CN_A stock 000001 (Ping An Bank)
+        // NEVER collides with or expands into CN_OTC_FUND 000001 (Huaxia Growth)!
+        val namespacedDisclosures = linkedMapOf<Pair<String, String>, FundDisclosureProfile>()
+        val bareFundDisclosures = linkedMapOf<String, FundDisclosureProfile>()
         for ((rawKey, profile) in fundDisclosuresBySymbol) {
-            normalizedDisclosures[normalizeSymbolKey(rawKey)] = profile
-            val symKey = normalizeSymbolKey(profile.fundSymbol)
-            if (symKey.isNotEmpty()) {
-                normalizedDisclosures.putIfAbsent(symKey, profile)
+            val trimmedKey = rawKey.trim().uppercase()
+            val explicitKeyMarket = trimmedKey.substringBefore(':', "").takeIf {
+                trimmedKey.contains(':') && it in setOf("CN_OTC_FUND", "CN_ETF", "US", "HK", "JP", "KR", "CN_OTC", "OTC_FUND")
+            }?.let(::canonicalLookupMarket)
+            val profileMarket = profile.fundMarket?.takeIf { it.isNotBlank() }?.let(::canonicalLookupMarket)
+            val resolvedMarket = explicitKeyMarket ?: profileMarket
+            val rawSymPart = if (explicitKeyMarket != null) trimmedKey.substringAfter(':') else trimmedKey
+            val normKeySym = normalizeSymbolKey(rawSymPart, resolvedMarket.orEmpty())
+            val normProfileSym = normalizeSymbolKey(profile.fundSymbol, resolvedMarket.orEmpty())
+            if (resolvedMarket != null) {
+                if (normKeySym.isNotEmpty()) namespacedDisclosures[resolvedMarket to normKeySym] = profile
+                if (normProfileSym.isNotEmpty()) namespacedDisclosures.putIfAbsent(resolvedMarket to normProfileSym, profile)
+            } else {
+                if (normKeySym.isNotEmpty()) bareFundDisclosures[normKeySym] = profile
+                if (normProfileSym.isNotEmpty()) bareFundDisclosures.putIfAbsent(normProfileSym, profile)
             }
+        }
+
+        fun lookupFundDisclosure(symbol: String, market: String, assetClass: String?): FundDisclosureProfile? {
+            if (!isFundOrEtfExpandable(market, assetClass)) return null
+            val normMarket = canonicalLookupMarket(market)
+            val normSym = normalizeSymbolKey(symbol, normMarket)
+            if (normSym.isEmpty()) return null
+            namespacedDisclosures[normMarket to normSym]?.let { return it }
+            val bare = bareFundDisclosures[normSym] ?: return null
+            val bareMarket = bare.fundMarket?.takeIf { it.isNotBlank() }?.let(::canonicalLookupMarket)
+            if (bareMarket != null && normMarket.isNotEmpty() && bareMarket != normMarket) return null
+            return bare
         }
 
         // Round 6 Addendum #2: Build unified passive index exposure groups across all direct holdings
@@ -402,7 +458,8 @@ object FundLookthroughAndOverlapEngine {
         )
         val indexGroups = linkedMapOf<String, IndexAcc>()
         for (h in positiveHoldings) {
-            val disc = normalizedDisclosures[normalizeSymbolKey(h.symbol, h.market)]
+            if (!isFundOrEtfExpandable(h.market, h.assetClass)) continue
+            val disc = lookupFundDisclosure(h.symbol, h.market, h.assetClass)
             val preSpec = IndexEquivalenceResolver.resolve(h.symbol, h.name)
             val targetRatio = if (preSpec != null && disc != null) {
                 IndexEquivalenceResolver.extractDisclosedTargetEtfRatioBps(preSpec.indexKey, disc.holdings)
@@ -435,6 +492,7 @@ object FundLookthroughAndOverlapEngine {
             symbol: String,
             name: String,
             market: String,
+            assetClass: String?,
             valueMinor: Long,
             isDirect: Boolean,
             sourceFundName: String?,
@@ -443,10 +501,14 @@ object FundLookthroughAndOverlapEngine {
             liveChangeBps: Int?,
         ) {
             if (valueMinor <= 0L) return
-            val key = normalizeSymbolKey(symbol, market).ifEmpty { symbol.uppercase() }
-            val acc = buckets.getOrPut(key) {
+            val normSym = normalizeSymbolKey(symbol, market).ifEmpty { symbol.uppercase() }
+            val isFundLeaf = isDirect && isFundOrEtfExpandable(market, assetClass) &&
+                (canonicalLookupMarket(market) in setOf("CN_OTC_FUND", "CN_ETF") ||
+                    assetClass?.trim()?.lowercase() in setOf("etf", "mutual_fund", "fund"))
+            val bucketKey = namespacedLookthroughKey(symbol, market, isFund = isFundLeaf)
+            val acc = buckets.getOrPut(bucketKey) {
                 Accumulator(
-                    symbol = key,
+                    symbol = normSym,
                     name = name,
                     market = market,
                     sector = sector,
@@ -471,6 +533,7 @@ object FundLookthroughAndOverlapEngine {
             symbol: String,
             name: String,
             market: String,
+            assetClass: String?,
             valueMinor: Long,
             depth: Int,
             visited: Set<String>,
@@ -480,18 +543,18 @@ object FundLookthroughAndOverlapEngine {
             liveChangeBps: Int?,
         ) {
             if (valueMinor <= 0L) return
-            val key = normalizeSymbolKey(symbol, market)
-            val disclosure = normalizedDisclosures[key]
+            val disclosure = lookupFundDisclosure(symbol, market, assetClass)
+            val visitKey = namespacedLookthroughKey(symbol, market, isFund = disclosure != null)
             val validChildren = disclosure?.holdings
                 ?.filter { it.weightBps > 0 && it.changeTag != HoldingChangeTag.EXITED }
                 .orEmpty()
 
-            if (depth < effectiveMaxDepth && disclosure != null && validChildren.isNotEmpty() && key !in visited) {
+            if (depth < effectiveMaxDepth && disclosure != null && validChildren.isNotEmpty() && visitKey !in visited) {
                 val sumWeights = validChildren.sumOf { it.weightBps.toLong() }
                 // Clamp denominator to >= 10_000 so leveraged/noisy reports NEVER exceed parent valueMinor
                 val denom = maxOf(MoneyMath.BPS_SCALE, sumWeights)
                 var allocated = 0L
-                val nextVisited = visited + key
+                val nextVisited = visited + visitKey
                 val attributionFundName = rootFundName ?: name.ifBlank { disclosure.fundName }
 
                 for (child in validChildren) {
@@ -503,6 +566,7 @@ object FundLookthroughAndOverlapEngine {
                         symbol = child.symbol,
                         name = child.name,
                         market = child.market,
+                        assetClass = null,
                         valueMinor = safeChildVal,
                         depth = depth + 1,
                         visited = nextVisited,
@@ -524,6 +588,7 @@ object FundLookthroughAndOverlapEngine {
                                 symbol = "INDEX_TAIL_${passiveSpec.indexKey}",
                                 name = "${passiveSpec.labelZh}其余成分股（完整指数穿透 · 非仅 Top 10）",
                                 market = passiveSpec.region,
+                                assetClass = null,
                                 valueMinor = indexTailVal,
                                 isDirect = false,
                                 sourceFundName = attributionFundName,
@@ -544,6 +609,7 @@ object FundLookthroughAndOverlapEngine {
                     symbol = symbol,
                     name = name,
                     market = market,
+                    assetClass = assetClass,
                     valueMinor = valueMinor,
                     isDirect = depth == 0,
                     sourceFundName = rootFundName,
@@ -559,6 +625,7 @@ object FundLookthroughAndOverlapEngine {
                 symbol = h.symbol,
                 name = h.name,
                 market = h.market,
+                assetClass = h.assetClass,
                 valueMinor = h.marketValueBaseMinor,
                 depth = 0,
                 visited = emptySet(),

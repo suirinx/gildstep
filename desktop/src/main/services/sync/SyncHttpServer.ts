@@ -35,6 +35,8 @@ export const SYNC_HTTP_SESSION_TTL_MS = 10 * 60 * 1000 // 10 minutes
 export const SYNC_HTTP_RATE_LIMIT_PER_MIN = 120
 export const SYNC_HTTP_DEFAULT_PAIRING_TTL_MS = 5 * 60 * 1000 // 5 minutes
 export const SYNC_HTTP_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000 // 5 minutes
+export const SYNC_HTTP_MAX_SEEN_HANDSHAKE_NONCES = 10_000
+export const SYNC_HTTP_PRUNE_INTERVAL_MS = 60 * 1000 // 1 minute
 
 export interface ActiveSyncSession {
   sessionId: string
@@ -203,6 +205,8 @@ export interface SyncHttpServerDeps {
   isDbReadOnly?: () => boolean
   nowProvider?: () => Date
   rateLimitPerMinute?: number
+  pruneIntervalMs?: number
+  maxSeenHandshakeNonces?: number
   getEpochBundleByEpoch?: (epoch: number) => EpochRotationBundle | null
 }
 
@@ -220,17 +224,84 @@ export class SyncHttpServer {
   private readonly deps: SyncHttpServerDeps
   private readonly nowProvider: () => Date
   private readonly rateLimitPerMin: number
+  private readonly pruneIntervalMs: number
+  private readonly maxSeenHandshakeNonces: number
   private readonly sessions = new Map<string, ActiveSyncSession>()
   private readonly pairingSessions = new Map<string, PendingPairingSession>()
-  private readonly seenHandshakeNonces = new Set<string>()
+  private readonly seenHandshakeNonces = new Map<string, number>()
   private readonly epochBundles = new Map<number, EpochRotationBundle>()
   private server: http.Server | null = null
   private boundAddress: { host: string; port: number } | null = null
+  private pruneTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(deps: SyncHttpServerDeps) {
     this.deps = deps
     this.nowProvider = deps.nowProvider ?? (() => new Date())
     this.rateLimitPerMin = deps.rateLimitPerMinute ?? SYNC_HTTP_RATE_LIMIT_PER_MIN
+    this.pruneIntervalMs = Math.max(100, deps.pruneIntervalMs ?? SYNC_HTTP_PRUNE_INTERVAL_MS)
+    this.maxSeenHandshakeNonces = Math.max(
+      1,
+      deps.maxSeenHandshakeNonces ?? SYNC_HTTP_MAX_SEEN_HANDSHAKE_NONCES
+    )
+  }
+
+  /**
+   * Prunes expired handshake nonces (older than clock-skew replay window, plus max-cap eviction),
+   * expired authenticated sessions (zeroing session keys), and expired pairing sessions.
+   */
+  public pruneExpiredState(): {
+    prunedNonces: number
+    prunedSessions: number
+    prunedPairingSessions: number
+  } {
+    const nowMs = this.nowProvider().getTime()
+    let prunedNonces = 0
+    let prunedSessions = 0
+    let prunedPairingSessions = 0
+
+    for (const [nonce, expiresAtMs] of this.seenHandshakeNonces.entries()) {
+      if (nowMs > expiresAtMs) {
+        this.seenHandshakeNonces.delete(nonce)
+        prunedNonces += 1
+      }
+    }
+    while (this.seenHandshakeNonces.size > this.maxSeenHandshakeNonces) {
+      const oldest = this.seenHandshakeNonces.keys().next().value
+      if (oldest === undefined) break
+      this.seenHandshakeNonces.delete(oldest)
+      prunedNonces += 1
+    }
+
+    for (const [sid, session] of this.sessions.entries()) {
+      if (nowMs > session.expiresAtMs) {
+        session.sessionKey.fill(0)
+        this.sessions.delete(sid)
+        prunedSessions += 1
+      }
+    }
+
+    for (const [pid, ps] of this.pairingSessions.entries()) {
+      if (nowMs > ps.expiresAtMs) {
+        ps.ephemeralPrivateKeyRaw.fill(0)
+        ps.peerState?.sessionKey.fill(0)
+        this.pairingSessions.delete(pid)
+        prunedPairingSessions += 1
+      }
+    }
+
+    return { prunedNonces, prunedSessions, prunedPairingSessions }
+  }
+
+  public getStateCounts(): {
+    activeSessions: number
+    pendingPairingSessions: number
+    seenHandshakeNonces: number
+  } {
+    return {
+      activeSessions: this.sessions.size,
+      pendingPairingSessions: this.pairingSessions.size,
+      seenHandshakeNonces: this.seenHandshakeNonces.size
+    }
   }
 
   public registerEpochBundle(bundle: EpochRotationBundle): void {
@@ -264,6 +335,7 @@ export class SyncHttpServer {
     candidateAddresses: string[]
     ttlMs?: number
   }): DevicePairingQrPayload {
+    this.pruneExpiredState()
     const ttlMs = input.ttlMs ?? SYNC_HTTP_DEFAULT_PAIRING_TTL_MS
     const pairingSessionId = crypto.randomUUID()
     const eph = generateEphemeralX25519()
@@ -365,6 +437,10 @@ export class SyncHttpServer {
     const addr = srv.address() as AddressInfo
     this.server = srv
     this.boundAddress = { host: addr.address, port: addr.port }
+    this.pruneTimer = setInterval(() => {
+      this.pruneExpiredState()
+    }, this.pruneIntervalMs)
+    this.pruneTimer.unref?.()
     return this.boundAddress
   }
 
@@ -373,6 +449,10 @@ export class SyncHttpServer {
   }
 
   public async stop(): Promise<void> {
+    if (this.pruneTimer !== null) {
+      clearInterval(this.pruneTimer)
+      this.pruneTimer = null
+    }
     this.invalidateAllSessions()
     const srv = this.server
     this.server = null
@@ -574,6 +654,7 @@ export class SyncHttpServer {
   }
 
   private handleHandshake(body: Record<string, unknown>): Record<string, unknown> {
+    this.pruneExpiredState()
     const mode = String(body.mode ?? '')
     const nowMs = this.nowProvider().getTime()
     const identity = this.deps.getLocalIdentity()
@@ -768,7 +849,10 @@ export class SyncHttpServer {
       if (!ok) {
         throw new HttpRequestError(401, 'INVALID_SIGNATURE', 'Session handshake signature invalid')
       }
-      this.seenHandshakeNonces.add(clientNonceB64)
+      this.seenHandshakeNonces.set(clientNonceB64, parsedTs + SYNC_HTTP_MAX_CLOCK_SKEW_MS)
+      if (this.seenHandshakeNonces.size > this.maxSeenHandshakeNonces) {
+        this.pruneExpiredState()
+      }
 
       const serverEph = generateEphemeralX25519()
       const serverNonceB64 = crypto.randomBytes(16).toString('base64')
@@ -1002,16 +1086,34 @@ export class SyncHttpServer {
     body: Record<string, unknown>,
     session: ActiveSyncSession
   ): Record<string, unknown> {
-    const appliedVector = (body.appliedVector ?? {}) as Record<string, number>
+    const rawAppliedVector = (body.appliedVector ?? {}) as Record<string, unknown>
+    const localVector = this.deps.operationStore.getVersionVector()
+    const clampedVector: Record<string, number> = {}
+
+    for (const [key, rawSeq] of Object.entries(rawAppliedVector)) {
+      const sep = key.lastIndexOf(':')
+      if (sep <= 0 || typeof rawSeq !== 'number' || !Number.isSafeInteger(rawSeq) || rawSeq <= 0) {
+        continue
+      }
+      const epoch = Number.parseInt(key.slice(sep + 1), 10)
+      if (!Number.isSafeInteger(epoch) || epoch < 1) continue
+      // Clamp remote ACK strictly against locally known contiguous sequence for each actor:epoch
+      const localMax = localVector[key]
+      if (typeof localMax !== 'number' || !Number.isSafeInteger(localMax) || localMax <= 0) {
+        continue
+      }
+      clampedVector[key] = Math.min(rawSeq, localMax)
+    }
+
     const checkpoint = typeof body.acknowledgedCheckpointId === 'string'
       ? this.deps.operationStore.getCheckpointRecord(body.acknowledgedCheckpointId) : null
     const acknowledgedCheckpointId = checkpoint && Object.entries(checkpoint.versionVector).every(
-      ([actor, seq]) => Number.isSafeInteger(appliedVector[actor]) && appliedVector[actor] >= seq
+      ([actor, seq]) => Number.isSafeInteger(clampedVector[actor]) && clampedVector[actor] >= seq
     ) ? checkpoint.checkpointId : null
 
-    for (const [key, seq] of Object.entries(appliedVector)) {
+    for (const [key, seq] of Object.entries(clampedVector)) {
       const sep = key.lastIndexOf(':')
-      if (sep <= 0 || !Number.isSafeInteger(seq) || seq < 0) continue
+      if (sep <= 0) continue
       const actorId = key.slice(0, sep)
       const epoch = Number.parseInt(key.slice(sep + 1), 10)
       if (!Number.isSafeInteger(epoch) || epoch < 1) continue
@@ -1036,7 +1138,12 @@ export class SyncHttpServer {
         .createHash('sha256')
         .update(JSON.stringify([ledgerId, this.deps.transportId, `peer:${session.deviceId}`]))
         .digest('hex')
-    this.deps.operationStore.recordDeliveryVector(peerScope, appliedVector, serverAcknowledgedAtUtc)
+    this.deps.operationStore.recordDeliveryVector(
+      peerScope,
+      clampedVector,
+      serverAcknowledgedAtUtc,
+      ledgerId
+    )
 
     return {
       ok: true,

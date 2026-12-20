@@ -13,14 +13,19 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
+import io.github.suirinx.gildstep.model.TrustedDeviceRecord
 import io.github.suirinx.gildstep.model.VaultStateMode
+import io.github.suirinx.gildstep.security.KeystoreResult
 import io.github.suirinx.gildstep.sync.DirectPeerEligibility
 import io.github.suirinx.gildstep.sync.DirectPeerTargetValidator
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.GoogleDriveTransport
 import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
+import io.github.suirinx.gildstep.sync.transports.SyncTransport
 import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
+import io.github.suirinx.gildstep.sync.transports.WebDavTransport
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
 import io.github.suirinx.gildstep.widget.WidgetSafeStatus
@@ -29,6 +34,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -54,8 +60,6 @@ class SyncWorker(
     appContext: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
-
-    private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun doWork(): Result {
         val container = GildstepAppContainer.getInstance(applicationContext)
@@ -85,6 +89,10 @@ class SyncWorker(
             }
 
             is VaultBootState.HealthyExisting -> {
+                // P1-10: Ensure cold-start background boot loads dependencies & probes Keystore
+                // health WITHOUT spontaneously locking any active foreground session!
+                container.ensureBackgroundSyncReady(boot)
+                var totalAppliedOps = 0
                 val ledgerId = runCatching { container.ledgerRepo.getLedgerId() }.getOrNull()
                 if (!ledgerId.isNullOrBlank() && !container.lockManager.state.value.syncAndOAuthLocked) {
                     val coordinator = container.createSyncCoordinator(ledgerId)
@@ -99,47 +107,26 @@ class SyncWorker(
                             .onFailure { incomplete = true }
                             .getOrDefault(emptyList())
                         for (cfg in configs) {
-                            val cfgObj = runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
-                            val safTree = cfgObj?.get("treeUri")?.jsonPrimitive?.content
                             val transport = runCatching {
-                                when (cfg.transportId) {
-                                    "tailscale" -> (DirectPeerTargetValidator.evaluate(cfg, trustedDevices) as? DirectPeerEligibility.Eligible)
-                                        ?.target
-                                        ?.let {
-                                            TailscaleTransport(
-                                                rawBaseUrl = it.endpointUrl,
-                                                peerServerEd25519PublicKeyB64 = it.peerEd25519PubB64,
-                                                expectedServerDeviceId = it.serverDeviceId,
-                                            )
-                                        }
-                                    "lan" -> (DirectPeerTargetValidator.evaluate(cfg, trustedDevices) as? DirectPeerEligibility.Eligible)
-                                        ?.target
-                                        ?.let {
-                                            DirectHttpTransport(
-                                                id = "lan",
-                                                policy = NetworkPolicyId.LOCAL_LAN_POLICY,
-                                                rawBaseUrl = it.endpointUrl,
-                                                peerServerEd25519PublicKeyB64 = it.peerEd25519PubB64,
-                                                expectedServerDeviceId = it.serverDeviceId,
-                                            )
-                                        }
-                                    "google_drive" -> if (container.googleDriveOAuth.isClientIdConfigured && container.googleDriveOAuth.loadTokens() != null) {
-                                        GoogleDriveTransport(ledgerId, container.googleDriveOAuth)
-                                    } else {
-                                        null
-                                    }
-                                    "folder_saf" -> safTree?.let { SafFolderTransport(applicationContext, it.toUri(), ledgerId) }
-                                    else -> null
-                                }
+                                buildTransportForConfig(
+                                    context = applicationContext,
+                                    container = container,
+                                    ledgerId = ledgerId,
+                                    cfg = cfg,
+                                    trustedDevices = trustedDevices,
+                                )
                             }.getOrNull()
                             if (transport == null) {
                                 incomplete = true
                                 continue
                             }
                             val summary = coordinator.syncWithTransport(transport, identity, keyManager)
+                            totalAppliedOps += summary.appliedOps
                             if (!summary.succeeded) {
                                 incomplete = true
-                                if (summary.errorCode in setOf("NETWORK_ERROR", "RATE_LIMITED", "SERVER_ERROR")) retryable = true
+                                if (summary.errorCode in setOf("NETWORK_ERROR", "RATE_LIMITED", "SERVER_ERROR", "LOCKED")) {
+                                    retryable = true
+                                }
                             }
                         }
                     } else {
@@ -147,6 +134,10 @@ class SyncWorker(
                     }
                 } else {
                     incomplete = true
+                }
+
+                if (totalAppliedOps > 0) {
+                    container.ledgerRepo.notifyChanged()
                 }
 
                 val pendingOutbox = runCatching { container.syncStateRepo.countPendingOutbox() }.getOrDefault(0)
@@ -178,6 +169,75 @@ class SyncWorker(
             retryable && runAttemptCount < 3 -> Result.retry()
             incomplete -> Result.failure()
             else -> Result.success()
+        }
+    }
+
+    companion object {
+        private val configJson = Json { ignoreUnknownKeys = true }
+
+        internal suspend fun buildTransportForConfig(
+            context: Context,
+            container: GildstepAppContainer,
+            ledgerId: String,
+            cfg: SyncTransportConfigRecord,
+            trustedDevices: List<TrustedDeviceRecord>,
+        ): SyncTransport? {
+            val cfgObj = runCatching { configJson.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
+            val safTree = cfgObj?.get("treeUri")?.jsonPrimitive?.content
+            return when (cfg.transportId) {
+                "tailscale" -> (DirectPeerTargetValidator.evaluate(cfg, trustedDevices) as? DirectPeerEligibility.Eligible)
+                    ?.target
+                    ?.let {
+                        TailscaleTransport(
+                            rawBaseUrl = it.endpointUrl,
+                            peerServerEd25519PublicKeyB64 = it.peerEd25519PubB64,
+                            expectedServerDeviceId = it.serverDeviceId,
+                        )
+                    }
+                "lan" -> (DirectPeerTargetValidator.evaluate(cfg, trustedDevices) as? DirectPeerEligibility.Eligible)
+                    ?.target
+                    ?.let {
+                        DirectHttpTransport(
+                            id = "lan",
+                            policy = NetworkPolicyId.LOCAL_LAN_POLICY,
+                            rawBaseUrl = it.endpointUrl,
+                            peerServerEd25519PublicKeyB64 = it.peerEd25519PubB64,
+                            expectedServerDeviceId = it.serverDeviceId,
+                        )
+                    }
+                "google_drive" -> if (container.googleDriveOAuth.isClientIdConfigured && container.googleDriveOAuth.loadTokens() != null) {
+                    GoogleDriveTransport(ledgerId, container.googleDriveOAuth)
+                } else {
+                    null
+                }
+                "webdav" -> {
+                    val baseUrl = (cfgObj?.get("baseUrl") ?: cfgObj?.get("url"))?.jsonPrimitive?.content?.trim()
+                    val username = cfgObj?.get("username")?.jsonPrimitive?.content?.trim()
+                    val wrappedPwd = cfgObj?.get("wrappedPasswordB64")?.jsonPrimitive?.content?.trim()
+                    val password = when {
+                        !wrappedPwd.isNullOrBlank() -> (container.keyWrapper.unwrapSecretString(wrappedPwd) as? KeystoreResult.Ok)?.value
+                        else -> cfgObj?.get("password")?.jsonPrimitive?.content
+                    }
+                    val bindingKey = cfgObj?.get("credentialBindingKey")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    val allowPlaintextLanHttp = cfgObj?.get("allowPlaintextLanHttp")?.jsonPrimitive?.booleanOrNull == true
+                    val allowLoopbackForTest = cfgObj?.get("allowLoopbackForTest")?.jsonPrimitive?.booleanOrNull == true
+                    if (!baseUrl.isNullOrBlank() && !username.isNullOrBlank() && password != null) {
+                        WebDavTransport(
+                            rawBaseUrl = baseUrl,
+                            username = username,
+                            password = password,
+                            ledgerId = ledgerId,
+                            expectedCredentialBindingKey = bindingKey,
+                            allowPlaintextLanHttp = allowPlaintextLanHttp,
+                            allowLoopbackForTest = allowLoopbackForTest,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                "folder_saf" -> safTree?.let { SafFolderTransport(context, it.toUri(), ledgerId) }
+                else -> null
+            }
         }
     }
 }

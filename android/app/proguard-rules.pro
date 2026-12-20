@@ -90,14 +90,18 @@
 -keep class org.bouncycastle.math.ec.rfc8032.Ed25519 { *; }
 -dontwarn org.bouncycastle.**
 
-# ZXing QR scanner
--keep class com.google.zxing.** { *; }
--dontwarn com.google.zxing.**
-
-# ML Kit bundled zero-GMS offline Chinese text recognition (explicit R8 keep rules!)
--keep class com.google.mlkit.vision.text.** { *; }
--keep class com.google.mlkit.vision.common.** { *; }
--keep class com.google.mlkit.common.** { *; }
+# ML Kit bundled zero-GMS offline Chinese+English text recognition (targeted R8 keep rules;
+# AAR consumer rules preserve ComponentRegistrar, @UsedBy*, zbuf proto fields, and JNI natives)
+-keep class com.google.mlkit.vision.text.TextRecognition { *; }
+-keep class com.google.mlkit.vision.text.chinese.** { *; }
+-keep class com.google.mlkit.vision.text.bundled.** { *; }
+-keep class com.google.mlkit.vision.text.pipeline.** { *; }
+-keep class com.google.mlkit.vision.common.InputImage { *; }
+-keep class com.google.mlkit.common.internal.MlKitInitProvider { *; }
+-keep class com.google.android.gms.dynamite.descriptors.com.google.mlkit.dynamite.text.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 

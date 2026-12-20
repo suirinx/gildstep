@@ -8,7 +8,7 @@ import type {
   SymbolCatalystSentimentHint
 } from '@shared/types/domain'
 import type { GetCrossAssetContextResult } from '@shared/types/ipc'
-import { formatDate, formatNumber, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, type AppLocale } from '@shared/i18n/runtime'
 import { Badge, type BadgeTone } from '../common/Badge'
 
 export interface CrossAssetContextCardProps {

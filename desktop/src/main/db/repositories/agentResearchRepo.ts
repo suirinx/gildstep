@@ -55,7 +55,7 @@ import {
 } from '../../../shared/engine/decisionSignals'
 import { getTodayIsoInTimezone } from '../../../shared/engine/obligations'
 import type { AgentPromptScopeBinding } from '../../../shared/engine/agentContext'
-import { getAppLocale, tShared } from '../../../shared/i18n'
+import { getAppLocale, tShared } from '../../../shared/i18n/core'
 import { META_KEYS } from '../schema'
 import { DbEngineError, type SqliteEngine } from '../engine'
 import { runAtomicWrite, type RepositoryOptions, type RepositoryWriteGate } from './settingsAlertsRepo'

@@ -3,7 +3,7 @@
 // while percentages, weights, ratios, and schedule dates remain fully readable.
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { tShared, formatMoney as formatLocalizedMoney } from '../i18n'
+import { tShared, formatMoney as formatLocalizedMoney } from '../i18n/core'
 import { getAppLocale } from '../i18n/locale'
 import type { AppLocale } from '../i18n/types'
 import type {

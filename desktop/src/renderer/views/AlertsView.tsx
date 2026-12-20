@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLedgerText } from '@renderer/i18n'
 import { ipcErrorText } from '../i18n/ipcErrorText'
-import { formatDate, formatMoney, formatNumber, formatPercent, formatPrice } from '@shared/i18n'
+import { formatDate, formatMoney, formatNumber, formatPercent, formatPrice } from '@shared/i18n/runtime'
 import { localizedAlert } from '@renderer/i18n/localizedAlert'
 import {
   Bell,

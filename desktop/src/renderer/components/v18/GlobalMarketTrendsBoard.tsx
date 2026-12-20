@@ -28,7 +28,7 @@ import type {
   TwrPoint,
   TwrSeriesResult
 } from '@shared/types/domain'
-import { formatDate, formatNumber, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useSystemText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'

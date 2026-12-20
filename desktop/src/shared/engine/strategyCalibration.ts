@@ -2,7 +2,7 @@
 // engine for Gildstep v1.2.0.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import { isBearishAction } from './decisionSignals'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import { PRICE_SCALE } from './money'

@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.update
 
+import android.os.Build
 import io.github.suirinx.gildstep.BuildConfig
 import java.io.File
 import java.io.InputStream
@@ -24,12 +25,23 @@ internal object ReleaseUpdates {
             .callTimeout(5, TimeUnit.MINUTES).build()
     }
 
+    private val SUPPORTED_SPLIT_ABIS = setOf("arm64-v8a", "armeabi-v7a")
+    private val digestFormat = Regex("sha256:[a-fA-F0-9]{64}")
+
+    private fun defaultSupportedAbis(): List<String> =
+        runCatching { Build.SUPPORTED_ABIS?.toList() }.getOrNull().orEmpty()
+
     private fun versionParts(version: String): List<Int> {
         require(versionFormat.matches(version))
         return version.split('.').map { it.toInt() }
     }
 
-    fun parse(raw: String, current: String, lab: Boolean): ReleaseInfo {
+    fun parse(
+        raw: String,
+        current: String,
+        lab: Boolean,
+        supportedAbis: List<String> = defaultSupportedAbis(),
+    ): ReleaseInfo {
         require(raw.toByteArray().size <= MAX_JSON)
         val doc = Json.parseToJsonElement(raw).jsonObject
         require(doc["draft"] == JsonPrimitive(false) && doc["prerelease"] == JsonPrimitive(false))
@@ -40,15 +52,22 @@ internal object ReleaseUpdates {
         val old = versionParts(current)
         val newer = next.zip(old).firstOrNull { it.first != it.second }?.let { it.first > it.second } ?: false
         val prefix = if (lab) "GildstepLab" else "Gildstep"
-        val name = "$prefix-Android-$version.apk"
-        val expected = "https://github.com/suirinx/gildstep/releases/download/$tag/$name"
-        val file = doc["assets"]?.jsonArray?.map { it.jsonObject }
-            ?.singleOrNull { it["name"]?.jsonPrimitive?.content == name }
-        val asset = file?.let {
-            val hash = it["digest"]?.jsonPrimitive?.content ?: return@let null
-            val size = it["size"]?.jsonPrimitive?.longOrNull ?: return@let null
-            if (!hash.matches(Regex("sha256:[a-fA-F0-9]{64}")) || size !in 1..MAX_APK ||
-                it["browser_download_url"]?.jsonPrimitive?.content != expected) return@let null
+        val assets = doc["assets"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+        val candidateAbis = supportedAbis.map { it.trim() }.filter { it in SUPPORTED_SPLIT_ABIS }.distinct()
+        val candidateNames = candidateAbis.map { abi -> "$prefix-Android-$version-$abi.apk" } +
+            "$prefix-Android-$version.apk"
+        val selected = candidateNames.firstNotNullOfOrNull { candidateName ->
+            val matches = assets.filter { it["name"]?.jsonPrimitive?.content == candidateName }
+            if (matches.isEmpty()) null else candidateName to matches.singleOrNull()
+        }
+        val asset = selected?.let { (name, file) ->
+            val obj = file ?: return@let null
+            val expected = "https://github.com/suirinx/gildstep/releases/download/$tag/$name"
+            val hash = obj["digest"]?.jsonPrimitive?.content ?: return@let null
+            val size = obj["size"]?.jsonPrimitive?.longOrNull ?: return@let null
+            if (!digestFormat.matches(hash) || size !in 1..MAX_APK ||
+                obj["browser_download_url"]?.jsonPrimitive?.content != expected
+            ) return@let null
             UpdateAsset(expected, size, hash.substringAfter(':').lowercase())
         }
         val notes = doc["body"]?.jsonPrimitive?.contentOrNull.orEmpty()

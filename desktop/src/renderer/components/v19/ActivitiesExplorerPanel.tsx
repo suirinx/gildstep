@@ -27,7 +27,7 @@ import {
   toScaledPrice,
   toScaledQty
 } from '@shared/engine/money'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import { formatMoney, useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useVirtualRows } from '../../hooks/useVirtualRows'
@@ -185,6 +185,8 @@ export function ActivitiesExplorerPanel({
   const accounts = useAppStore((s) => s.accounts)
   const ledgerActivities = useAppStore((s) => s.ledgerActivities)
   const loadingActivities = useAppStore((s) => s.loadingActivities)
+  const highlightedEventIds = useAppStore((s) => s.highlightedEventIds)
+  const clearHighlightedEventIds = useAppStore((s) => s.clearHighlightedEventIds)
   const ledgerGeneration = useAppStore((s) => s.ledgerGeneration)
   const snapshotRevision = useAppStore((s) => s.snapshotRevision)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
@@ -278,6 +280,7 @@ export function ActivitiesExplorerPanel({
   const items = ledgerActivities?.items ?? []
   const totalCount = ledgerActivities?.totalCount ?? 0
   const allTags = ledgerActivities?.allTags ?? []
+  const highlightedIdSet = useMemo(() => new Set(highlightedEventIds), [highlightedEventIds])
 
   const tableScrollRef = useRef<HTMLDivElement | null>(null)
   const virtualRows = useVirtualRows({
@@ -1020,6 +1023,33 @@ export function ActivitiesExplorerPanel({
         </form>
       ) : null}
 
+      {/* Agent-Highlighted Ledger Events Banner */}
+      {highlightedEventIds.length > 0 ? (
+        <div
+          role="status"
+          data-testid="activities-highlighted-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border px-3.5 py-2 text-[12px]"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--accent-border)',
+            color: 'var(--ink-primary)'
+          }}
+        >
+          <span className="font-medium">
+            {t('agent:monitor.highlightedBanner', { count: highlightedEventIds.length })}
+          </span>
+          <button
+            type="button"
+            data-testid="activities-clear-highlight-btn"
+            onClick={() => clearHighlightedEventIds()}
+            className="fv-btn fv-btn-ghost !h-6 !px-2 !text-[11px]"
+          >
+            <X size={11.5} strokeWidth={1.9} />
+            <span>{t('agent:monitor.clearHighlightBtn')}</span>
+          </button>
+        </div>
+      ) : null}
+
       {/* Unified Activities Table */}
       <section className="fv-panel overflow-hidden">
         <div
@@ -1145,6 +1175,7 @@ export function ActivitiesExplorerPanel({
                 ) : null}
                 {visibleItems.map((item) => {
                   const selected = selectedIds.has(item.eventId)
+                  const highlighted = highlightedIdSet.has(item.eventId)
                   const amountToneColor =
                     item.isReversed
                       ? 'var(--ink-muted)'
@@ -1158,10 +1189,13 @@ export function ActivitiesExplorerPanel({
                     <tr
                       key={item.eventId}
                       data-testid={`activity-row-${item.eventId}`}
+                      data-highlighted={highlighted ? 'true' : undefined}
                       className="fv-table-row"
                       style={{
                         opacity: item.isReversed ? 0.68 : 1,
-                        backgroundColor: selected ? 'var(--accent-soft)' : undefined
+                        backgroundColor:
+                          selected || highlighted ? 'var(--accent-soft)' : undefined,
+                        boxShadow: highlighted ? 'inset 3px 0 0 var(--accent)' : undefined
                       }}
                     >
                       <td className="px-3 py-2.5">

@@ -24,7 +24,7 @@ import type {
 } from '@shared/types/domain'
 import { PRICE_SCALE } from '@shared/engine/money'
 import { buildTodayFocusSummary } from '@shared/engine/todayFocus'
-import { formatDate, formatNumber, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useSystemText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'

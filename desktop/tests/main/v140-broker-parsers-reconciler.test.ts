@@ -969,10 +969,10 @@ describe('Gildstep v1.4.0 — P2-05 Architectural Modularization Helpers', () =>
   })
 
   it('17. mcpToolMetadata: exposes consistent 35-tool registry, category lookups, and strict schemas', () => {
-    expect(MCP_READ_ONLY_TOOLS).toHaveLength(32)
-    expect(MCP_WRITE_TOOLS).toHaveLength(10)
+    expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
+    expect(MCP_WRITE_TOOLS).toHaveLength(22)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
 
     expect(getMcpToolCategory('get_portfolio_ratios')).toBe('read')
     expect(getMcpToolCategory('get_symbol_catalysts')).toBe('read')
@@ -988,7 +988,7 @@ describe('Gildstep v1.4.0 — P2-05 Architectural Modularization Helpers', () =>
     expect(isMcpSupportedTool('evil_sql_tool')).toBe(false)
 
     const allDefs = listMcpToolDefinitions()
-    expect(allDefs).toHaveLength(46)
+    expect(allDefs).toHaveLength(64)
     for (const def of allDefs) {
       expect(MCP_TOOL_METADATA[def.name].category).toBe(def.category)
       expect(def.inputSchema.type).toBe('object')

@@ -9,7 +9,9 @@ import java.io.IOException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,6 +34,8 @@ class WebDavTransport(
     allowLoopbackForTest: Boolean = false,
     validationOptions: PolicyValidationOptions? = null,
     private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.WEBDAV_POLICY),
+    private val maxRetryAttempts: Int = 3,
+    private val retryBaseDelayMs: Long = 200L,
 ) : SyncTransport {
 
     override val deliveryScope: String get() = credentialBindingKey
@@ -215,39 +219,92 @@ class WebDavTransport(
         deleted
     }
 
-    private suspend fun ensureCollection(url: String) = withContext(Dispatchers.IO) {
+    private suspend fun ensureCollection(url: String, depth: Int = 0): Unit = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trimEnd('/')
         val req = Request.Builder()
-            .url(url)
+            .url(cleanUrl)
             .method("MKCOL", ByteArray(0).toRequestBody(null))
             .header("Authorization", authHeader)
             .build()
-        executeDav(req).use { resp ->
-            if (resp.code !in setOf(200, 201, 204, 405, 409)) {
-                throw mapDavStatus(resp.code, "MKCOL $url failed")
+        val initialCode = executeDav(req).use { it.code }
+        if (initialCode in setOf(200, 201, 204, 405)) {
+            return@withContext
+        }
+        if (initialCode == 409 && depth < MAX_MKCOL_DEPTH) {
+            // RFC 4918: HTTP 409 on MKCOL means one or more intermediate parent collections do not exist!
+            val parentUrl = resolveParentCollectionUrl(cleanUrl)
+            if (parentUrl != null && parentUrl != cleanUrl) {
+                ensureCollection(parentUrl, depth + 1)
+                val retryCode = executeDav(req).use { it.code }
+                if (retryCode in setOf(200, 201, 204, 405)) {
+                    return@withContext
+                }
+                throw mapDavStatus(retryCode, "MKCOL $cleanUrl failed after creating parent collections")
             }
         }
+        throw mapDavStatus(initialCode, "MKCOL $cleanUrl failed")
     }
 
-    private fun executeDav(req: Request): okhttp3.Response {
-        val resp = try {
-            client.newCall(req).execute()
-        } catch (e: IOException) {
-            throw SyncTransportException(SyncTransportErrorCode.NETWORK_ERROR, "WebDAV network error: ${e.message}", retryable = true, cause = e)
+    private fun resolveParentCollectionUrl(url: String): String? {
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        val nonEmptySegments = parsed.pathSegments.filter { it.isNotEmpty() }
+        if (nonEmptySegments.size <= 1) return null
+        val builder = parsed.newBuilder().encodedPath("/")
+        for (seg in nonEmptySegments.dropLast(1)) {
+            builder.addPathSegment(seg)
         }
-        if (resp.code in 300..399) {
-            val code = resp.code
-            resp.close()
-            throw SyncTransportException(
-                SyncTransportErrorCode.REDIRECT_BLOCKED,
-                "WebDAV 3xx redirect strictly blocked (HTTP $code)",
-                httpStatus = code,
-                retryable = false,
-            )
+        return builder.build().toString().trimEnd('/')
+    }
+
+    private suspend fun executeDav(req: Request): okhttp3.Response {
+        val maxAttempts = maxRetryAttempts.coerceAtLeast(1)
+        var attempt = 0
+        while (true) {
+            attempt += 1
+            val resp = try {
+                client.newCall(req).execute()
+            } catch (e: IOException) {
+                throw SyncTransportException(
+                    SyncTransportErrorCode.NETWORK_ERROR,
+                    "WebDAV network error: ${e.message}",
+                    retryable = true,
+                    cause = e,
+                )
+            }
+            if (resp.code in 300..399) {
+                val code = resp.code
+                resp.close()
+                throw SyncTransportException(
+                    SyncTransportErrorCode.REDIRECT_BLOCKED,
+                    "WebDAV 3xx redirect strictly blocked (HTTP $code)",
+                    httpStatus = code,
+                    retryable = false,
+                )
+            }
+            if ((resp.code == 423 || resp.code == 503) && attempt < maxAttempts) {
+                val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                val waitMs = if (retryAfterSec != null && retryAfterSec > 0L) {
+                    (retryAfterSec * 1_000L).coerceAtMost(MAX_RETRY_BACKOFF_MS)
+                } else {
+                    (retryBaseDelayMs * (1L shl (attempt - 1).coerceAtMost(5))).coerceAtMost(MAX_RETRY_BACKOFF_MS)
+                }
+                resp.close()
+                if (waitMs > 0L) delay(waitMs)
+                continue
+            }
+            return resp
         }
-        return resp
     }
 
     private fun mapDavStatus(status: Int, msg: String): SyncTransportException {
+        if (status == 423) {
+            return SyncTransportException(
+                code = SyncTransportErrorCode.LOCKED,
+                message = "$msg (HTTP 423 Locked)",
+                httpStatus = 423,
+                retryable = true,
+            )
+        }
         val code = when {
             status == 401 || status == 403 -> SyncTransportErrorCode.AUTH_REQUIRED
             status == 404 -> SyncTransportErrorCode.NOT_FOUND
@@ -257,7 +314,17 @@ class WebDavTransport(
             status >= 500 -> SyncTransportErrorCode.SERVER_ERROR
             else -> SyncTransportErrorCode.NETWORK_ERROR
         }
-        return SyncTransportException(code, "$msg (HTTP $status)", httpStatus = status)
+        return SyncTransportException(
+            code = code,
+            message = "$msg (HTTP $status)",
+            httpStatus = status,
+            retryable = status == 503 || status == 429 || status >= 500,
+        )
+    }
+
+    companion object {
+        private const val MAX_MKCOL_DEPTH = 12
+        private const val MAX_RETRY_BACKOFF_MS = 5_000L
     }
 
     private data class PropfindEntry(val href: String, val etag: String?, val sizeBytes: Long?)

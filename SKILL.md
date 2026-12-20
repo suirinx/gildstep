@@ -1,13 +1,13 @@
 ---
 name: gildstep-analyst
-description: Use Gildstep's guarded local MCP server (24 read-only tools + 11 opt-in full-control tools) or a copied prompt to review personal portfolio risk, manage ledgers/watchlists/paper execution when authorized, compare strategy lenses, and prepare importable Decision Dashboard JSON.
+description: Use Gildstep's guarded local MCP v2 server (64 tools: 38 read-only + 22 opt-in full-control with snapshot Undo Journal + 2 destructive + 2 Plan A human-confirmed broker tools, 4 gildstep:// resources, Loopback SSE live telemetry) or a copied prompt to audit ledger contradictions, coach beginners, manage ledgers/watchlists/rebalance/bills when authorized, compare strategy lenses, and prepare importable Decision Dashboard JSON.
 ---
 
 # 星阶 · Gildstep Analyst Skill
 
-Use this skill to review a portfolio, watchlist, risk exposure or the `AnalysisContextPack` in a prompt copied from **星阶 · Gildstep**. Gildstep needs no model API key for this workflow. The selected agent may use a remote model.
+Use this skill to review a portfolio, audit historical ledger contradictions, coach beginners in plain language, inspect live runtime health, or work from an `AnalysisContextPack` copied from **星阶 · Gildstep**. Gildstep needs no model API key for this workflow. The selected agent may use a remote model.
 
-> **Scope & Disclaimer**: Gildstep is a local-first personal recordkeeping, analytics, and decision-support workbench (`个人总资产 / 个人净资产 / 个人真实可投现金`). Outputs are analytical research aids, **not** investment advice or trade execution instructions.
+> **Scope & Disclaimer**: Gildstep is a local-first personal recordkeeping, analytics, and decision-support workbench (`个人总资产 / 个人净资产 / 个人真实可投现金`). Outputs are analytical research aids, **not** investment advice or autonomous trade execution instructions.
 
 ---
 
@@ -15,21 +15,33 @@ Use this skill to review a portfolio, watchlist, risk exposure or the `AnalysisC
 
 There are two supported data paths. Always respect the user's chosen privacy mode.
 
-### Path A: Guarded Local MCP Server (Live Session, 35 Tools)
-In **Settings & Backup**, enable Local MCP and the local HTTP endpoint, choose an access mode (`privacy_ratio_only` default, `full_amounts`, or explicit opt-in `full_control`), save the settings, and verify the listener is running. Rotate the bearer token and configure it privately in the client. Both HTTP and stdio require this loopback listener on `127.0.0.1`. It is off by default. Never ask the user to paste their token into chat.
+### Path A: Guarded Local MCP v2 Server (Live Session, 64 Tools + 4 Resources + Loopback SSE)
+In **Settings & Backup**, enable Local MCP and the local HTTP endpoint, choose an access mode (`privacy_ratio_only` default, `full_amounts`, or explicit opt-in `full_control`), configure domain permissions, save the settings, and verify the listener is running. Rotate the bearer token and configure it privately in the client. Both HTTP and stdio require this loopback listener on `127.0.0.1`. It is off by default. Never ask the user to paste their token into chat.
 
 1. **Loopback HTTP JSON-RPC**:
    - Endpoint: `http://127.0.0.1:19450/mcp` (default port `19450`, configurable)
+   - Capabilities: `tools`, `resources` (`resources/list`, `resources/read`, `subscribe: true`)
    - Auth header: `Authorization: Bearer <rotated-token>`
    - Rate limit: `60 req/min`
-   - Screen lock and system suspend rotate the token and abort requests even without a PIN or automatic sleep lock. Profile and access-mode changes also revoke access. After revocation, rotate again and update the client.
+   - Screen lock, OS suspend, emergency kill switch, profile switch, and access-mode changes immediately rotate/invalidate the token, abort in-flight requests, cancel pending modals, and close active SSE streams. After revocation, rotate again and update the client.
 
-2. **Bundled Stdio Bridge (`mcp-stdio-bridge.js`)**:
-   **Copy Command** provides a command template with the bridge path, port and a `<rotated-token>` placeholder. **Copy Token** copies the newly issued secret separately. Use the active port and token locally. Prefer `GILDSTEP_MCP_PORT` and `GILDSTEP_MCP_TOKEN`. Each falls back to `FOLIO_MCP_PORT` or `FOLIO_MCP_TOKEN` respectively when unset.
+2. **Loopback SSE Live Event Stream**:
+   - Endpoint: `GET http://127.0.0.1:19450/mcp/events`
+   - Requires the exact same `Authorization: Bearer <rotated-token>` header and loopback `Host` / `Origin` checks.
+   - Pushes privacy-sanitized JSON events:
+     - `runtime_health` — runtime errors, quote degradation/fallback, sync errors, broker pending checks, and self-healing actions
+     - `ledger_mutated` — immediate notification whenever any MCP or Copilot mutation or rollback updates the SQLite ledger
+     - `ui_state_changed` — sanitized active view, modal, selected symbol, and scope changes
+     - `takeover_state` — active agent task status, autonomy mode, pause/resume state, and latest Undo Journal handle
+   - Immediately torn down on lock, OS suspend, profile switch, kill switch, or server stop.
+
+3. **Bundled Stdio Bridge (`mcp-stdio-bridge.js`)**:
+   **Copy Command** provides a command template with the bridge path, port and a `<rotated-token>` placeholder. **Copy Token** copies the newly issued secret separately. Prefer `GILDSTEP_MCP_PORT` and `GILDSTEP_MCP_TOKEN` (each falls back to `FOLIO_MCP_PORT` / `FOLIO_MCP_TOKEN` when unset). Request timeout defaults to **95,000 ms** (configurable via `GILDSTEP_MCP_TIMEOUT_MS`) so 60-second Desktop approval modals never time out over stdio.
    ```powershell
    # Windows PowerShell
    $env:GILDSTEP_MCP_PORT="19450"
    $env:GILDSTEP_MCP_TOKEN="<rotated-token>"
+   # Optional: $env:GILDSTEP_MCP_TIMEOUT_MS="95000"
    node "<gildstep-install-dir>/resources/app.asar.unpacked/out/main/mcp-stdio-bridge.js"
    ```
    ```bash
@@ -42,67 +54,144 @@ Choose the analysis target and privacy mode first. **Copy prompt** copies the co
 
 ---
 
-## 2. Guarded Local MCP Tools (All 35: 24 Read-Only + 9 Write + 2 Destructive)
+## 2. 4-Tier Autonomy, Undo Rollback Journal & Ironclad Redlines
 
-Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphrases, or WebDAV/OCR/broker credentials.
+Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphrases, master keys, or WebDAV/OCR/broker credentials.
 
-### Access Modes & 3 Ironclad Bottom Lines
-- **Cautious Read-Only Modes (`privacy_ratio_only` [default] & `full_amounts`)**: Only the **24 read-only tools** are permitted. Calling any of the 11 write or destructive tools immediately fails with `FORBIDDEN` and logs `outcome: "blocked"` to `security/mcp-action-audit.jsonl`. Switching to or from `full_control` automatically rotates the Bearer token.
-- **Opt-In Full-Control Mode (`full_control`)**: Explicitly unlocked in **Settings & Backup** with a confirmation dialog. Enables the **9 standard write tools** (with 5-minute throttled verified SQLite pre-write backups) and **2 high-risk destructive tools** (which block until the user clicks **Approve** in the Desktop **High-Risk Agent Action Approval Modal**, taking a mandatory pre-write backup first).
-- **3 Ironclad Bottom Lines (Always Enforced, Even in `full_control`)**:
-  1. **Zero Credential / PIN / Passphrase Access**: Never returns, accepts, or mutates PINs, backup passphrases, DPAPI/WebDAV/OCR/broker secrets, or security files.
-  2. **Instant Vault-Lock Revocation**: Locking the app, OS sleep/suspend, profile switch, or mode change immediately aborts every in-flight call, rotates the Bearer token, and cancels all pending destructive approvals (`status: "cancelled"`).
-  3. **Zero Real Live Broker Dispatch**: `manage_paper_execution` operates strictly on the isolated paper-trading sandbox and unconditionally rejects `executionMode: "live_bridge"` with `LIVE_DISPATCH_FORBIDDEN`.
+### 4-Tier Autonomy Model
+- **Tier 0 — Read, Audit & Coaching (38 Read-Only Tools + 4 MCP Resources)**: Available whenever MCP is enabled (`privacy_ratio_only`, `full_amounts`, or `full_control`). Strictly redacts monetary amounts, raw quantities, and account/card names in `privacy_ratio_only`.
+- **Tier 1 — UI Control & Self-Healing (`navigate_desktop_ui`, `switch_quote_source`, plus read-only `run_system_doctor`)**: Guides the Desktop UI through allowlisted navigation/focus/highlight actions and recovers degraded quote providers.
+- **Tier 2 — Full-Delegation Ledger Repair & Operations (22 Write Tools in `full_control` with Instant Undo)**:
+  - Requires explicit `full_control` opt-in plus the matching domain permission (`ledgerWrite`, `marketSync`, `wealthPlanning`).
+  - Before any ledger mutation, Gildstep automatically captures a verified SQLite snapshot (`VACUUM INTO`) in the bounded **15-entry Agent Session Undo Journal** and emits `event:ledgerMutated` so the Desktop UI refreshes immediately.
+  - Prefer `batch_repair_ledger` with `dryRun: true` first to preview multi-step fixes; revert any recent agent mutation cleanly via `undo_last_agent_action` (which verifies database integrity, drains active writes, atomically restores the pre-mutation snapshot, and broadcasts live refresh).
+- **Tier 3 — Human-Modal Gated Critical Actions (4 Tools — NEVER Bypassable)**:
+  - `destructive_delete_entity` and `destructive_restore_or_reset` ALWAYS pause until the human clicks **Approve** in the Desktop approval modal (60s timeout) with a mandatory pre-write backup.
+  - `request_broker_live_order` and `request_broker_cancel_order` ALWAYS require Plan A one-time nonce verification + Beta live-trading opt-in + human confirmation in the Desktop broker modal; MCP can never bypass human confirmation or dispatch orders directly.
 
-### A. Read-Only Tools (1–24, Available in All Enabled Modes)
+### 3 Ironclad Bottom Lines (Always Enforced)
+1. **Zero Credential / PIN / Passphrase / Path Access**: Never returns, accepts, or mutates PINs, backup passphrases, master keys, DPAPI/WebDAV/OCR/broker secrets, raw SQL, or local filesystem paths.
+2. **Instant Vault-Lock Revocation**: Locking the app, OS sleep/suspend, profile switch, mode change, or toggling the emergency kill switch immediately aborts every in-flight call, closes all Loopback SSE streams, rotates/invalidates tokens, and cancels all pending approvals.
+3. **Zero Unconfirmed Live Execution**: `manage_paper_execution` runs strictly in the paper sandbox (`executionMode: "live_bridge"` is rejected with `LIVE_DISPATCH_FORBIDDEN`); live broker intents always route through Plan A human confirmation.
+
+---
+
+## 3. MCP v2 Resources (`resources/list` & `resources/read`)
+
+| URI | Name | Description |
+| --- | --- | --- |
+| `gildstep://runtime/health-feed` | Runtime Health Feed | Privacy-sanitized ring buffer (cap 200) of runtime errors, quote degradations, sync issues, broker pending checks, and self-heal actions |
+| `gildstep://runtime/ui-state` | Desktop UI Runtime State | Sanitized renderer view/modal/symbol/scope snapshot plus live agent takeover status and autonomy mode |
+| `gildstep://audit/ledger-contradictions` | 12-Rule Ledger Contradiction Audit | Deterministic 12-rule historical contradiction report with beginner explanations and repair suggestions (strictly redacted in `privacy_ratio_only`) |
+| `gildstep://agent/undo-journal` | Agent Session Rollback Journal | Bounded 15-entry snapshot rollback journal of recent agent ledger mutations (zero filesystem paths, privacy-safe summaries) |
+
+---
+
+## 4. Guarded Local MCP v2 Tools (All 64: 38 Read + 22 Write + 2 Destructive + 2 Broker Plan A)
+
+### A. Read-Only Tools (1–38, Available in All Enabled Modes)
 
 | # | Tool Name | Purpose | Common Arguments |
 | --- | --- | --- | --- |
-| 1 | `get_portfolio_ratios` | Returns, drawdown, combined equity and fund weight, combined fixed income and cash weight, and asset class count | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
-| 2 | `get_allocation_breakdown` | `byAssetClass` and `byCurrency` weights. Use `get_risk_exposure` for markets. | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
+| 1 | `get_portfolio_ratios` | Returns, drawdown, combined equity/fund weight, combined fixed-income/cash weight, and asset class count | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
+| 2 | `get_allocation_breakdown` | `byAssetClass` and `byCurrency` weights (use `get_risk_exposure` for market breakdown) | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
 | 3 | `get_risk_and_performance` | Drawdown, volatility, Sharpe/Sortino/Calmar ratios, and monthly win/loss counts | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
-| 4 | `get_cashflow_status` | Shortfall, overdue, active card and recurring obligation counts. Full access adds FX coverage and reserve and investable amounts when available. | `{}` |
-| 5 | `get_anonymized_journals` | Journal and review counts plus strategy and emotion tag frequencies. Only `privacy_ratio_only` maps tags outside fixed allowlists to `other`. Full access preserves custom tag names. Neither returns journal notes. | `{}` |
-| 6 | `get_watchlist_status` | Severity counts and items with change, status and next action labels, target distance, drawdown and active signal action and score | `{}` |
-| 7 | `get_risk_exposure` | 6-Flag portfolio risk dashboard (`single_concentration`, `category_concentration`, `drawdown`, `stop_loss_or_target`, `defensive_ai_signal`, `price_fx_quality`) plus full non-zero market & currency exposure | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
-| 8 | `get_analysis_context_pack` | Returns `mode`, `promptHash` and `pack` (enriched with zero-price technical indicators, anti-lookahead research memory, and global market regime when cached). One focus symbol restricts details to that ticker across accounts and markets. | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string`, `strategyLens?: string`, `focusSymbols?: string[]` |
-| 9 | `list_research_reports` | Report summaries and signal details. Each `signalCount` counts all stored signals for that report, including inactive ones. | `limit?: number` |
-| 10 | `get_instrument_dossier` | Single-instrument research dossier aggregating position/watchlist summary, latest-vs-previous report diff, 5-lens consensus/disagreement, and matched headlines (`privacy_ratio_only` redacts monetary fields & free-text notes). | `symbol: string`, `market?: string`, `assetId?: string` |
-| 11 | `get_ohlcv_indicators` | Cached daily OHLCV bars and deterministic technical indicators (MA5/10/20/60, bias & anti-chase flag, RSI14, MACD, Bollinger, ATR14, volume ratio, 60d/180d levels, `buyZoneSignal`). In `privacy_ratio_only`, raw prices are omitted and only dimensionless ratios/flags are returned. | `symbol: string`, `market: string`, `adjMode?: "qfq" \| "none" \| "hfq"`, `limitBars?: number` |
-| 12 | `get_signal_evaluation_stats` | Auditable 3d/7d/30d/60d trading-day signal evaluation hit rates, benchmark excess return, MFE/MAE excursion stats, and `sampleSufficient` (`N >= 10`) indicators. | `strategyLens?: string`, `symbol?: string` |
-| 13 | `get_research_memory` | Historical auditable research memory entries per symbol/lens including 30d outcome verdict/return (`privacy_ratio_only` omits free-text thesis/invalidation fields). | `symbol?: string`, `market?: string`, `strategyLens?: string`, `limit?: number` |
-| 14 | `get_market_regime_snapshot` | Multi-market macro regime (`risk_on` / `balanced` / `cautious` / `risk_off`) & index breadth across CN, HK, US, JP, KR, and Gold benchmarks (`privacy_ratio_only` sets raw `latestClose: null`). | `{}` |
-| 15 | `get_data_diagnostics` | Privacy-safe Data Capability overview (quote/FX freshness, market coverage, local Agent CLI availability, MCP tool count) with zero local paths, balances, or bearer tokens. | `{}` |
-| 16 | `simulate_pretrade_impact` | Read-only pre-trade impact simulation checking 30-day obligation reserve redline, weight/drift shifts, look-through ETF overlap, stress-test drawdown delta, and MA5 anti-chase tranches (`privacy_ratio_only` strips all monetary amounts and prices). | `symbol: string`, `market: string`, `action: "buy" \| "sell"`, `plannedAmountMinor?: number`, `tranches?: number` |
-| 17 | `get_quant_signals_snapshot` | Zero-LLM deterministic multi-factor screening scores/ranks and ETF dual-momentum rotation regime & target weights (zero raw prices). | `strategyId?: "quality_value" \| "low_vol_dividend" \| "momentum_anti_chase"`, `topN?: number` |
-| 18 | `get_trading_behavior_summary` | Personal real-trade post-buy/post-sell 5d/20d/60d performance, Emotion × Strategy matrix, chase-buy & sold-early discipline ratios (`privacy_ratio_only` strips fee minor units and maps tags through fixed allowlists). | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
-| 19 | `get_chip_distribution` | Deterministic CYQ chip distribution metrics (`winnerRatioPct`, `concentration90Pct`, `concentration70Pct`, `chipState`); in `privacy_ratio_only`, raw prices and price bins are omitted. | `symbol: string`, `market: string`, `adjMode?: "qfq" \| "none" \| "hfq"` |
-| 20 | `get_short_term_sentiment` | Public short-term market emotion cycle (`ice_point`..`divergence_retreat`), limit-up / broken-board / limit-down counts, seal rate, consecutive board ladder & leading themes (strictly read-only public market telemetry). | `{}` |
-| 21 | `get_fundamentals_snapshot` | Public valuation fundamentals (`peTtm`, `pbRatio`, `dividendYieldPct`, `roePct`, `valuationBand`) with multi-source fallback, 15-minute TTL caching and offline fallback (`privacy_ratio_only` strips market cap & omits name). | `symbol: string`, `market: string`, `forceRefresh?: boolean` |
-| 22 | `get_symbol_catalysts` | Zero-API-key public symbol announcements, SEC EDGAR / EastMoney filings, and catalyst news (`status`: `ok` / `empty_confirmed` / `source_failed` / `offline_cache`, 15-minute TTL cache, zero personal PII). | `symbol: string`, `market: string`, `limit?: number`, `forceRefresh?: boolean` |
-| 23 | `get_annual_attribution` | Annual portfolio return attribution (Market Price / FX Currency / Dividends & Interest / Fees & Tax / TWR vs XIRR timing gap), multi-currency FX breakdown, informational FIFO short/long-term realized P&L by market, US 30-day wash sale flags, and rebalance execution progress (`privacy_ratio_only` strips all monetary amounts, quantities, and account/asset names while preserving ratios, bps, counts, and alignment score). | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string`, `period?: number \| "trailing_12m" \| "all_time"`, `usDividendWithholdingRateBps?: number`, `rebalanceLookbackDays?: number` |
-| 24 | `get_cross_asset_context` | Cross-asset macro context across 6 factors (`us10y`, `dxy`, `vix`, `gold`, `oil`, `equity_breadth`), macro regime classification (`risk_on` / `neutral` / `tightening` / `risk_off` / `stagflation_watch` / `unavailable`), bilingual market/sector transmission summary, and optional fail-open 7x24 public market newsflash (zero personal PII, available in all enabled modes). | `market?: string`, `sector?: string`, `assetClass?: string`, `forceRefresh?: boolean`, `includeNewsflash?: boolean`, `newsflashScope?: "all" \| "cn" \| "global"`, `newsflashLimit?: number` |
+| 4 | `get_cashflow_status` | Shortfall, overdue, active card and recurring obligation counts (full mode adds FX coverage and reserve/investable amounts) | `{}` |
+| 5 | `get_anonymized_journals` | Journal/review counts plus strategy & emotion tag frequencies (no free-text notes returned) | `{}` |
+| 6 | `get_watchlist_status` | Severity counts and watchlist items with change, status, next action, target distance, drawdown, and active signal | `{}` |
+| 7 | `get_risk_exposure` | 6-Flag portfolio risk dashboard plus non-zero market & currency exposure | `scope?: "investment" \| "net_worth"`, `groupScopeKey?: string` |
+| 8 | `get_analysis_context_pack` | Returns `mode`, `promptHash`, and `pack` (technical indicators, anti-lookahead research memory, global regime) | `scope?`, `groupScopeKey?`, `strategyLens?`, `focusSymbols?` |
+| 9 | `list_research_reports` | Report summaries and stored signal counts/details | `limit?: number` |
+| 10 | `get_instrument_dossier` | Single-instrument dossier aggregating position/watchlist summary, latest-vs-previous diff, 5-lens consensus, and headlines | `symbol: string`, `market?: string` |
+| 11 | `get_ohlcv_indicators` | Cached daily OHLCV bars and deterministic indicators (MA, RSI14, MACD, Bollinger, ATR14, `buyZoneSignal`; raw prices omitted in `privacy_ratio_only`) | `symbol: string`, `market: string`, `adjMode?` |
+| 12 | `get_signal_evaluation_stats` | Auditable 3d/7d/30d/60d signal hit rates, excess return, MFE/MAE, and `sampleSufficient` | `strategyLens?: string` |
+| 13 | `get_research_memory` | Historical auditable research memory entries with 30d outcome verdicts | `symbol?`, `market?`, `strategyLens?`, `limit?` |
+| 14 | `get_market_regime_snapshot` | Multi-market macro regime & index breadth across CN, HK, US, JP, KR, and Gold | `{}` |
+| 15 | `get_data_diagnostics` | Privacy-safe Data Capability overview (quote/FX freshness, market coverage, MCP tool count) with zero paths or balances | `{}` |
+| 16 | `simulate_pretrade_impact` | Read-only pre-trade simulation checking obligation reserve redline, weight drift, ETF overlap, stress delta, and anti-chase tranches | `symbol`, `market`, `action: "buy" \| "sell"`, `plannedAmountMinor?`, `tranches?` |
+| 17 | `get_quant_signals_snapshot` | Zero-LLM multi-factor screening scores/ranks and ETF dual-momentum rotation weights | `strategyId?`, `topN?` |
+| 18 | `get_trading_behavior_summary` | Real-trade post-buy/sell 5d/20d/60d performance, Emotion × Strategy matrix, chase-buy & sold-early discipline ratios | `scope?`, `groupScopeKey?` |
+| 19 | `get_chip_distribution` | Deterministic CYQ chip distribution metrics (`winnerRatioPct`, `concentration90Pct/70Pct`, `chipState`) | `symbol`, `market`, `adjMode?` |
+| 20 | `get_short_term_sentiment` | Public short-term market emotion cycle, limit-up/broken/limit-down counts, seal rate, and consecutive board ladder | `{}` |
+| 21 | `get_fundamentals_snapshot` | Public valuation fundamentals (`peTtm`, `pbRatio`, `dividendYieldPct`, `roePct`, `valuationBand`) with offline fallback | `symbol`, `market`, `forceRefresh?` |
+| 22 | `get_symbol_catalysts` | Zero-API-key public symbol announcements, filings, and catalyst news | `symbol`, `market`, `limit?`, `forceRefresh?` |
+| 23 | `get_annual_attribution` | Annual return attribution (Price / FX / Income / Fees / TWR vs XIRR), FIFO realized P&L, wash-sale flags, rebalance alignment | `scope?`, `groupScopeKey?`, `period?` |
+| 24 | `get_cross_asset_context` | Cross-asset 6-factor macro regime (`us10y`, `dxy`, `vix`, `gold`, `oil`, `equity_breadth`) + optional 7x24 public newsflash | `market?`, `sector?`, `includeNewsflash?` |
+| 25 | `parse_nl_bookkeeping_drafts` | Deterministic natural-language bookkeeping & alert draft parser (zero writes) | `rawText: string`, `referenceDate?` |
+| 26 | `get_portfolio_xray` | Portfolio X-Ray: ETF look-through overlap, currency/market concentration, dividend calendar, and cash-flow health | `scope?`, `groupScopeKey?` |
+| 27 | `get_broker_live_status` | Read-only status of configured read-only/Beta broker connections (zero secrets) | `{}` |
+| 28 | `get_broker_live_positions_and_analytics` | Read-only broker live positions & exposure analytics (redacted in `privacy_ratio_only`) | `providers?`, `includeLocalLedgerDiff?`, `forceRefresh?` |
+| 29 | `get_broker_live_orders` | Read-only working/open orders across connected brokers | `provider?` |
+| 30 | `get_broker_live_quotes_or_options` | Read-only broker quotes or option chain snapshot | `provider`, `mode: "quotes" \| "option_chain"`, `symbol?`, `symbols?` |
+| 31 | `preview_broker_order_whatif` | Read-only broker what-if margin/commission preview (zero order placement) | `provider`, `accountId`, `action`, `symbol`, `quantity`, `orderType`, `limitPrice?` |
+| 32 | `trigger_broker_sync_preview` | Read-only broker reconciliation preview comparing remote holdings vs local ledger (zero writes) | `providers?`, `forceRefresh?` |
+| 33 | `list_ledger_events` | Paginated query of historical ledger events with optional date/type/account/asset/search filters (strictly redacted in `privacy_ratio_only`) | `fromDate?`, `toDate?`, `eventTypes?`, `accountId?`, `assetId?`, `search?`, `includeReversed?`, `limit?`, `offset?` |
+| 34 | `audit_ledger_contradictions` | Runs the **12-Rule Historical Order Contradiction Engine** and returns bilingual beginner explanations, severity, evidence, and dry-run-capable repair suggestions | `asOfDate?`, `rulesFilter?` |
+| 35 | `get_beginner_portfolio_brief` | Plain-language beginner coaching pack: health score, top risks (concentration, ETF overlap, cash buffer, missing prices/FX, contradictions), top movers/freshness warnings, 7-day Top-50 held earnings, upcoming credit card bills, and prioritized next actions | `scope?`, `groupScopeKey?`, `asOfDate?` |
+| 36 | `get_runtime_health_feed` | Queries the privacy-sanitized runtime telemetry ring buffer (filtered by severity/kind) | `limit?`, `severity?`, `kind?`, `since?` |
+| 37 | `get_ui_runtime_state` | Reads sanitized Desktop renderer UI snapshot (`activeView`, `activeModal`, `selectedSymbol`, `viewScope`, `displayCurrency`) and live takeover state | `{}` |
+| 38 | `run_system_doctor` | Read-only comprehensive self-diagnostics across DB integrity, quote/FX freshness, proxy sanity, and local CLI capability (zero local paths or secrets) | `includeProxyProbe?` |
 
-### B. Standard Write Tools (25–33, Require `full_control` + Automatic Pre-Write Backup)
+### B. Standard Write, UI Control & Snapshot-Backed Repair Tools (39–60, Require `full_control`)
+
+All ledger-mutating tools below automatically capture a pre-write SQLite snapshot in the **Agent Undo Journal** and push `event:ledgerMutated` to refresh the Desktop UI immediately.
 
 | # | Tool Name | Purpose | Common Arguments |
 | --- | --- | --- | --- |
-| 25 | `record_trade_event` | Record `BUY` / `SELL` / `DIVIDEND` / `INTEREST` ledger event (rejects future dates and any secret/credential fields) | `eventType`, `eventDate`, `accountId`, `assetId`, `quantityScaled`, `unitPriceScaled`, `grossAmountMinor`, `currency` |
-| 26 | `manage_watchlist` | Add, update, or remove watchlist items | `action: "add" \| "update" \| "remove"`, `symbol`, `market`, `id?`, `targetBuyPriceScaled?` |
-| 27 | `manage_asset_or_account` | Non-destructive create or update of an account or asset | `entity: "account" \| "asset"`, `name`, `market?`, `symbol?`, `accountId?` |
-| 28 | `trigger_market_sync` | Sync daily OHLCV bars, refresh holdings/watchlist quotes, or refresh A-share short-term sentiment | `target: "ohlcv" \| "quotes" \| "watchlist_quotes" \| "short_term_sentiment"`, `symbol?`, `market?` |
-| 29 | `manage_paper_execution` | Manage isolated paper-trading rules and orders (`executionMode: "live_bridge"` unconditionally rejected with `LIVE_DISPATCH_FORBIDDEN`) | `action: "upsert_rule" \| "delete_rule" \| "place_order" \| "confirm_order" \| "cancel_order"`, `executionMode?: "paper"` |
-| 30 | `update_signal_or_reassess` | Transition decision signal lifecycle status or trigger 3d/7d/30d/60d outcome evaluation | `action: "update_status" \| "evaluate_outcomes"`, `signalId?`, `status?`, `asOfDate?` |
-| 31 | `save_research_session_note` | Append a structured Q&A turn or research note to Schema v10 persistent research sessions | `symbol`, `market`, `sessionId?`, `question?`, `answerText?`, `note?` |
-| 32 | `create_verified_backup` | Create a verified `VACUUM INTO` SQLite hot backup snapshot on demand | `label?`, `category?: "manual" \| "auto" \| "pre_restore"` |
-| 33 | `update_app_preferences` | Update allowlisted non-secret display/behavior preferences (`displayCurrency`, `theme`, `colorConvention`, `obligationReserveWindowDays`, privacy/idle settings; never touches PINs or credentials) | `displayCurrency?`, `theme?`, `colorConvention?`, `obligationReserveWindowDays?` |
+| 39 | `record_trade_event` | Record `BUY` / `SELL` / `DIVIDEND` / `INTEREST` ledger event | `eventType`, `eventDate`, `accountId`, `assetId`, `quantityScaled`, `unitPriceScaled`, `grossAmountMinor`, `currency` |
+| 40 | `manage_watchlist` | Add, update, or remove watchlist items | `action: "add" \| "update" \| "remove"`, `symbol`, `market`, `id?`, `targetBuyPriceScaled?` |
+| 41 | `manage_asset_or_account` | Non-destructive create or update of an account or asset | `entityKind: "account" \| "asset"`, `name`, `market?`, `symbol?`, `accountId?` |
+| 42 | `trigger_market_sync` | Sync daily OHLCV bars, refresh holdings/watchlist quotes, or refresh A-share sentiment | `target: "ohlcv" \| "quotes" \| "watchlist_quotes" \| "short_term_sentiment"`, `symbol?`, `market?` |
+| 43 | `manage_paper_execution` | Manage isolated paper-trading rules/orders (`live_bridge` unconditionally rejected) | `action`, `executionMode?: "paper"` |
+| 44 | `update_signal_or_reassess` | Transition decision signal lifecycle status or run 3d/7d/30d/60d outcome evaluation | `action: "update_status" \| "evaluate_outcomes"`, `signalId?`, `status?`, `asOfDate?` |
+| 45 | `save_research_session_note` | Append a structured Q&A turn or research note to persistent research sessions | `symbol`, `market`, `sessionId?`, `question?`, `answerText?`, `note?` |
+| 46 | `create_verified_backup` | Create a verified `VACUUM INTO` SQLite hot backup snapshot on demand | `label?`, `category?: "manual" \| "auto" \| "pre_restore"` |
+| 47 | `update_app_preferences` | Update allowlisted non-secret display/behavior preferences | `displayCurrency?`, `theme?`, `colorConvention?`, `obligationReserveWindowDays?` |
+| 48 | `manage_wealth_goals_or_sip` | Create, update, or delete wealth goals and recurring SIP plans | `entityKind: "goal" \| "sip"`, `action: "upsert" \| "delete"`, `id?`, `name?`, `targetAmountMinor?` |
+| 49 | `navigate_desktop_ui` | Execute allowlisted Desktop UI commands (`navigate`, `open_modal`, `focus_symbol`, `highlight_events`, `refresh_data`) | `action`, `view?`, `modal?`, `symbol?`, `market?`, `eventIds?`, `reasonZh?`, `reasonEn?` |
+| 50 | `switch_quote_source` | Switch market data source preference (`auto` / `tencent` / `yahoo` / `eastmoney`) for quote self-healing | `preference`, `refreshQuotesNow?` |
+| 51 | `edit_ledger_event` | Snapshot-backed reversal + replacement edit of a historical ledger event | `eventId`, `eventDate?`, `quantityScaled?`, `unitPriceScaled?`, `amountMinor?`, `feeMinor?`, `taxMinor?`, `note?` |
+| 52 | `reverse_ledger_event` | Snapshot-backed immutable reversal of a historical ledger event | `eventId`, `reason?` |
+| 53 | `batch_repair_ledger` | Multi-operation safe ledger repair batch supporting `dryRun: true` preview before snapshot-backed commit | `dryRun?: boolean`, `operations: SafeRepairOperationInput[]` |
+| 54 | `link_transfer_pairs` | Pair matching cross-account outflow/inflow events into linked internal transfers | `pairs: Array<{ outflowEventId, inflowEventId }>` |
+| 55 | `apply_stock_split` | Apply a historical stock split adjustment ratio to an asset | `assetId`, `eventDate`, `ratioNumerator`, `ratioDenominator`, `note?` |
+| 56 | `confirm_pending_fund` | Confirm or cancel a pending OTC/QDII fund subscription with official NAV/units | `pendingEventId`, `confirmDate`, `officialNavScaled`, `confirmedUnitsScaled`, `status: "confirmed" \| "cancelled"`, `feeMinor?`, `note?` |
+| 57 | `set_manual_price_or_fx` | Set manual price override for an asset or manual FX rate for a currency pair | `kind: "price" \| "fx"`, `assetId?`, `priceScaled?`, `pair?`, `rateMicros?` |
+| 58 | `manage_rebalance_targets` | Save or update portfolio rebalance target allocation templates | `groupScopeKey`, `targetLevel`, `targetWeightsBps`, `driftThresholdBps`, `minTradeMinor`, `templateName?` |
+| 59 | `manage_credit_cards_or_bills` | Create/update credit cards, record statements, repayments, or card activity | `action: "upsert_card" \| "upsert_statement" \| "record_repayment" \| "record_card_activity"`, `payload` |
+| 60 | `undo_last_agent_action` | Atomically roll back the latest (or specified `entryId`) agent mutation from the verified SQLite Undo Journal and refresh UI | `entryId?: string` |
 
-### C. High-Risk Destructive Tools (34–35, Require `full_control` + Explicit Desktop Popup Secondary Confirmation)
+### C. High-Risk Destructive Tools (61–62, Require `full_control` + Explicit Desktop Modal Approval)
 
 | # | Tool Name | Purpose | Common Arguments |
 | --- | --- | --- | --- |
-| 34 | `destructive_delete_entity` | Archive account/asset, delete research report/session, or reset paper account — pauses until user approves in the Desktop popup modal (60s timeout) | `entityKind: "account" \| "asset" \| "research_report" \| "research_session" \| "paper_account_reset"`, `id?`, `reason` |
-| 35 | `destructive_restore_or_reset` | Critical action: reset demo profile or restore verified SQLite backup — pauses until user approves in the Desktop popup modal with mandatory pre-write backup | `action: "reset_demo_profile" \| "restore_verified_backup"`, `backupPath?`, `reason` |
+| 61 | `destructive_delete_entity` | Archive account/asset, delete research report/session, or reset paper account — blocks until human approves in Desktop modal (60s timeout) | `entityKind`, `id?`, `reason` |
+| 62 | `destructive_restore_or_reset` | Critical action: reset demo profile or restore verified SQLite backup — blocks until human approves in Desktop modal with mandatory pre-write backup | `action: "reset_demo_profile" \| "restore_verified_backup"`, `backupPath?`, `reason` |
+
+### D. Plan A Human-Confirmed Broker Live Trade Tools (63–64, Require Beta Opt-In + Human Modal Confirmation)
+
+| # | Tool Name | Purpose | Common Arguments |
+| --- | --- | --- | --- |
+| 63 | `request_broker_live_order` | Submit a Plan A live broker order intent to the Desktop human-confirmation modal (one-time nonce; NEVER auto-executes) | `provider`, `accountId`, `action`, `symbol`, `quantity`, `orderType`, `limitPrice?`, `tif?` |
+| 64 | `request_broker_cancel_order` | Submit a Plan A cancel-order intent to the Desktop human-confirmation modal (one-time nonce; NEVER auto-executes) | `provider`, `accountId`, `orderId`, `symbol` |
+
+---
+
+## 5. 12-Rule Historical Order Contradiction Engine
+
+`audit_ledger_contradictions` (and `gildstep://audit/ledger-contradictions`) checks 12 deterministic rules:
+1. `amount_formula_mismatch` — `|qty × unitPrice ± fee/tax - grossAmount|` mismatch (catches 100x scale / wrong unit errors)
+2. `price_vs_ohlcv_outlier` — trade `unitPrice` far outside historical OHLCV `[low, high]` or adjacent trade cluster
+3. `split_unadjusted_ledger_jump` — unadjusted pre/post-split price & share discontinuity
+4. `broad_and_near_duplicates` — exact and ±1 day near-duplicate ledger entries across trade/cash/income events
+5. `chronological_oversell_or_same_day_order` — intermediate oversell or same-day SELL sequenced before BUY
+6. `intermediate_negative_cash` — intermediate-date negative non-credit cash spikes or missing trade cash leg
+7. `orphan_or_dangling_records` — zero-leg events, dangling/double `REVERSAL`, stuck `FUND_SUBSCRIBE_PENDING` (> 7 trading days), or duplicate active assets for the same `(account, canonical instrument)`
+8. `missing_or_stale_tx_fx` — foreign-currency events with default `1.0` FX and zero `baseAmountMinor`, or extreme FX deviation
+9. `abnormal_fee_or_tax_ratio` — fee + tax > 10% of gross trade amount, or zero unit price on non-gift BUY/SELL
+10. `credit_card_statement_drift` — statement totals drifting from card events, unallocated repayments, or overdue unpaid statements
+11. `snapshot_vs_replay_drift` — non-dirty `portfolio_snapshots` net worth materially diverging from historical replay
+12. `reconciliation_lock_breach` — events created/updated after a reconciliation seal targeting `eventDate <= lockedThroughDate`
 
 ### Privacy & Data-Integrity Rules
 - **Respect `privacy_ratio_only`**: When monetary amounts are stripped, analyze strictly using weights, ratios, percentages, and risk flags — set `entryPriceScaled`, `targetPriceScaled`, and `stopLossPriceScaled` to `null`, and never guess or fabricate currency amounts.
@@ -111,7 +200,7 @@ Never request SQL queries, filesystem paths, `.db` files, PINs, backup passphras
 
 ---
 
-## 3. Built-in Strategy Lenses
+## 6. Built-in Strategy Lenses
 
 Anchor your analysis to the requested `strategyLens` (default `rebalance_value` if unspecified):
 
@@ -123,7 +212,7 @@ Anchor your analysis to the requested `strategyLens` (default `rebalance_value` 
 
 ---
 
-## 4. Structured Decision Dashboard Output Contract
+## 7. Structured Decision Dashboard Output Contract
 
 When producing an importable research report for Gildstep's Decision Workbench (`importManualResult` / `parseAndValidateResearchArtifact`), output a **single valid JSON object** (no trailing comments, no extra keys outside `RESEARCH_ARTIFACT_JSON_SCHEMA`).
 
@@ -139,7 +228,7 @@ When producing an importable research report for Gildstep's Decision Workbench (
 - **Fixed-Scale Price Levels (`PRICE_SCALE = 1_000_000`)**:
   - `entryPriceScaled`, `targetPriceScaled`, and `stopLossPriceScaled` are positive integers multiplied by `1,000,000` (e.g. `102.50` → `102500000`), or `null` when unavailable or when `privacy_ratio_only` is active.
 - **Lifecycle & Outcome Evaluation**:
-   - New signals start `active`. An opposite active signal can be invalidated only for the same strategy lens and instrument. When both asset IDs exist, they must match. Otherwise both markets must be present and equal and the normalized symbols must match. A ticker alone is insufficient. Evaluation horizons are `3d`, `7d` and `30d`.
+  - New signals start `active`. An opposite active signal can be invalidated only for the same strategy lens and instrument. When both asset IDs exist, they must match. Otherwise both markets must be present and equal and the normalized symbols must match. A ticker alone is insufficient. Evaluation horizons are `3d`, `7d` and `30d`.
 
 ### Importable JSON Template (Validates Against `RESEARCH_ARTIFACT_JSON_SCHEMA`)
 
@@ -191,6 +280,6 @@ When producing an importable research report for Gildstep's Decision Workbench (
 
 ### Final Response Checklist
 Before responding to the user:
-1. Verify all numeric claims come directly from MCP tool outputs or the pasted `AnalysisContextPack`.
+1. Verify all numeric claims come directly from MCP tool outputs, MCP resources, or the pasted `AnalysisContextPack`.
 2. Ensure `schemaVersion` is numeric `1`, `summary` is present, `rawAction` uses the exact 8-state enum (`strong_buy | buy | accumulate | hold | watch | trim | reduce | sell`), and price fields use `PRICE_SCALE = 1e6` integers or `null`.
 3. For import, return one JSON object without Markdown fences or commentary. Include the summary, guardrails and invalidation conditions within the supported JSON fields.

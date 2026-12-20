@@ -17,6 +17,7 @@ import {
 import type { IpcErrorCode } from '../../shared/types/ipc'
 import { encryptedBackupHeaderSchema } from '../../shared/schemas/ipc'
 import { FX_SCALE, mulDivHalfEven, validateRepaymentConservation } from '../../shared/engine/money'
+import { compareChronologicalWithPriority } from '../../shared/engine/accounting'
 import {
   APP_ID,
   META_KEYS,
@@ -1506,37 +1507,72 @@ export function verifyCandidateDatabase(
       const hasSplitRatioCol = (
         db.prepare('PRAGMA table_info("position_entries")').all() as Array<{ name: string }>
       ).some((c) => c.name === 'split_ratio_micros')
+      const ledgerEventCols = new Set(
+        (db.prepare('PRAGMA table_info("ledger_events")').all() as Array<{ name: string }>).map(
+          (c) => c.name
+        )
+      )
+      const hasReversesEventCol = ledgerEventCols.has('reverses_event_id')
+      const hasRelatedEventCol = ledgerEventCols.has('related_event_id')
+      const reversedTargetExpr =
+        hasReversesEventCol && hasRelatedEventCol
+          ? 'COALESCE(reverses_event_id, related_event_id)'
+          : hasReversesEventCol
+            ? 'reverses_event_id'
+            : hasRelatedEventCol
+              ? 'related_event_id'
+              : null
       const reversedIds = new Set(
-        (
-          db
-            .prepare(
-              "SELECT related_event_id FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id IS NOT NULL"
-            )
-            .all() as Array<{ related_event_id: string }>
-        ).map((r) => r.related_event_id)
+        reversedTargetExpr
+          ? (
+              db
+                .prepare(
+                  `SELECT ${reversedTargetExpr} AS target_event_id FROM ledger_events WHERE event_type = 'REVERSAL' AND ${reversedTargetExpr} IS NOT NULL`
+                )
+                .all() as Array<{ target_event_id: string }>
+            ).map((r) => r.target_event_id)
+          : []
       )
       const posReplayRows = db
         .prepare(
           hasSplitRatioCol
-            ? `SELECT pe.asset_id, pe.account_id, pe.event_id, pe.quantity_delta_scaled, pe.split_ratio_micros, le.event_type
+            ? `SELECT pe.id AS pe_id, pe.asset_id, pe.account_id, pe.event_id, pe.quantity_delta_scaled, pe.split_ratio_micros, le.event_date, le.seq_in_day, le.event_type
                FROM position_entries pe
                JOIN ledger_events le ON le.id = pe.event_id
                WHERE pe.pending_status = 'settled'
                ORDER BY le.event_date ASC, le.seq_in_day ASC, le.id ASC, pe.id ASC`
-            : `SELECT pe.asset_id, pe.account_id, pe.event_id, pe.quantity_delta_scaled, NULL AS split_ratio_micros, le.event_type
+            : `SELECT pe.id AS pe_id, pe.asset_id, pe.account_id, pe.event_id, pe.quantity_delta_scaled, NULL AS split_ratio_micros, le.event_date, le.seq_in_day, le.event_type
                FROM position_entries pe
                JOIN ledger_events le ON le.id = pe.event_id
                WHERE pe.pending_status = 'settled'
                ORDER BY le.event_date ASC, le.seq_in_day ASC, le.id ASC, pe.id ASC`
         )
         .all() as Array<{
+        pe_id: string
         asset_id: string
         account_id: string
         event_id: string
         quantity_delta_scaled: number
         split_ratio_micros: number | null
+        event_date: string
+        seq_in_day: number
         event_type: string
       }>
+      posReplayRows.sort((a, b) => {
+        const cmp = compareChronologicalWithPriority(
+          a.event_date,
+          a.seq_in_day,
+          a.event_type,
+          a.event_id,
+          b.event_date,
+          b.seq_in_day,
+          b.event_type,
+          b.event_id
+        )
+        if (cmp !== 0) return cmp
+        if (a.pe_id === b.pe_id) return 0
+        return a.pe_id < b.pe_id ? -1 : 1
+      })
       const qtyByBucket = new Map<string, bigint>()
       const oversoldBuckets = new Set<string>()
       const fxScaleBig = BigInt(FX_SCALE)
@@ -1844,30 +1880,38 @@ function isPowerOfTwo(n: number): boolean {
   return n > 0 && (n & (n - 1)) === 0
 }
 
-export function parseEncryptedBackupHeader(raw: Buffer): ParsedEncryptedFrame {
-  const minLength = GSBACKUP_MAGIC.length + 4 + 2 + GSBACKUP_TAG_BYTES
-  if (raw.length < minLength) {
-    throw new DbEngineError('CORRUPTED_BACKUP', 'Encrypted backup file is truncated or too small')
-  }
+const GSBACKUP_STREAM_CHUNK_BYTES = 64 * 1024
 
-  if (!raw.subarray(0, GSBACKUP_MAGIC.length).equals(GSBACKUP_MAGIC)) {
-    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid .gsbackup magic header')
+function readExactFromFd(fd: number, target: Buffer, position: number): number {
+  let offset = 0
+  while (offset < target.length) {
+    const n = fs.readSync(fd, target, offset, target.length - offset, position + offset)
+    if (n <= 0) break
+    offset += n
   }
+  return offset
+}
 
-  const headerLen = raw.readUInt32BE(GSBACKUP_MAGIC.length)
-  const headerStart = GSBACKUP_MAGIC.length + 4
-  const ciphertextOffset = headerStart + headerLen
-  if (
-    headerLen <= 0 ||
-    headerLen > GSBACKUP_MAX_HEADER_BYTES ||
-    ciphertextOffset + GSBACKUP_TAG_BYTES >= raw.length
-  ) {
-    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid or truncated .gsbackup header length')
+function writeAllToFd(fd: number, data: Buffer): void {
+  let offset = 0
+  while (offset < data.length) {
+    const written = fs.writeSync(fd, data, offset, data.length - offset)
+    if (written <= 0) {
+      throw new DbEngineError('IO_ERROR', 'Short write while writing encrypted backup stream')
+    }
+    offset += written
   }
+}
 
+function validateParsedEncryptedHeader(
+  aadBytes: Buffer,
+  headerJsonBuf: Buffer,
+  totalLength: number,
+  ciphertextOffset: number
+): ParsedEncryptedFrame {
   let parsedJson: unknown
   try {
-    parsedJson = JSON.parse(raw.subarray(headerStart, ciphertextOffset).toString('utf8'))
+    parsedJson = JSON.parse(headerJsonBuf.toString('utf8'))
   } catch (err) {
     throw new DbEngineError('CORRUPTED_BACKUP', 'Corrupted JSON in .gsbackup header', err)
   }
@@ -1899,7 +1943,7 @@ export function parseEncryptedBackupHeader(raw: Buffer): ParsedEncryptedFrame {
     throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid salt or IV byte length in .gsbackup header')
   }
 
-  const authTagOffset = raw.length - GSBACKUP_TAG_BYTES
+  const authTagOffset = totalLength - GSBACKUP_TAG_BYTES
   const ciphertextLength = authTagOffset - ciphertextOffset
   if (ciphertextLength <= 0) {
     throw new DbEngineError('CORRUPTED_BACKUP', 'Encrypted backup payload is empty or truncated')
@@ -1907,10 +1951,142 @@ export function parseEncryptedBackupHeader(raw: Buffer): ParsedEncryptedFrame {
 
   return {
     header,
-    aadBytes: raw.subarray(0, ciphertextOffset),
+    aadBytes,
     ciphertextOffset,
     ciphertextLength,
     authTagOffset
+  }
+}
+
+export function parseEncryptedBackupHeader(raw: Buffer): ParsedEncryptedFrame {
+  const minLength = GSBACKUP_MAGIC.length + 4 + 2 + GSBACKUP_TAG_BYTES
+  if (raw.length < minLength) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Encrypted backup file is truncated or too small')
+  }
+
+  if (!raw.subarray(0, GSBACKUP_MAGIC.length).equals(GSBACKUP_MAGIC)) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid .gsbackup magic header')
+  }
+
+  const headerLen = raw.readUInt32BE(GSBACKUP_MAGIC.length)
+  const headerStart = GSBACKUP_MAGIC.length + 4
+  const ciphertextOffset = headerStart + headerLen
+  if (
+    headerLen <= 0 ||
+    headerLen > GSBACKUP_MAX_HEADER_BYTES ||
+    ciphertextOffset + GSBACKUP_TAG_BYTES >= raw.length
+  ) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid or truncated .gsbackup header length')
+  }
+
+  return validateParsedEncryptedHeader(
+    raw.subarray(0, ciphertextOffset),
+    raw.subarray(headerStart, ciphertextOffset),
+    raw.length,
+    ciphertextOffset
+  )
+}
+
+function parseEncryptedBackupHeaderFromFd(fd: number, totalLength: number): ParsedEncryptedFrame {
+  const minLength = GSBACKUP_MAGIC.length + 4 + 2 + GSBACKUP_TAG_BYTES
+  if (totalLength < minLength) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Encrypted backup file is truncated or too small')
+  }
+
+  const prefixLen = GSBACKUP_MAGIC.length + 4
+  const prefixBuf = Buffer.allocUnsafe(prefixLen)
+  if (readExactFromFd(fd, prefixBuf, 0) !== prefixLen) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Encrypted backup file is truncated or too small')
+  }
+  if (!prefixBuf.subarray(0, GSBACKUP_MAGIC.length).equals(GSBACKUP_MAGIC)) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid .gsbackup magic header')
+  }
+
+  const headerLen = prefixBuf.readUInt32BE(GSBACKUP_MAGIC.length)
+  const ciphertextOffset = prefixLen + headerLen
+  if (
+    headerLen <= 0 ||
+    headerLen > GSBACKUP_MAX_HEADER_BYTES ||
+    ciphertextOffset + GSBACKUP_TAG_BYTES >= totalLength
+  ) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid or truncated .gsbackup header length')
+  }
+
+  const headerJsonBuf = Buffer.allocUnsafe(headerLen)
+  if (readExactFromFd(fd, headerJsonBuf, prefixLen) !== headerLen) {
+    throw new DbEngineError('CORRUPTED_BACKUP', 'Invalid or truncated .gsbackup header length')
+  }
+
+  const aadBytes = Buffer.concat([prefixBuf, headerJsonBuf])
+  return validateParsedEncryptedHeader(aadBytes, headerJsonBuf, totalLength, ciphertextOffset)
+}
+
+function parseEncryptedBackupHeaderFromFile(filePath: string): {
+  frame: ParsedEncryptedFrame
+  sizeBytes: number
+} {
+  const fd = fs.openSync(filePath, 'r')
+  try {
+    const stat = fs.fstatSync(fd)
+    return {
+      frame: parseEncryptedBackupHeaderFromFd(fd, stat.size),
+      sizeBytes: stat.size
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function streamCopyAndHashFile(
+  srcPath: string,
+  dstPath: string,
+  maxFileBytes: number
+): { sizeBytes: number; sha256: string } {
+  const srcFd = fs.openSync(srcPath, 'r')
+  let dstFd: number | null = null
+  try {
+    dstFd = fs.openSync(dstPath, 'w')
+    const hash = crypto.createHash('sha256')
+    const chunkBuf = Buffer.allocUnsafe(GSBACKUP_STREAM_CHUNK_BYTES)
+    let totalBytes = 0
+    while (true) {
+      const n = fs.readSync(srcFd, chunkBuf, 0, chunkBuf.length, null)
+      if (n <= 0) break
+      totalBytes += n
+      if (totalBytes > maxFileBytes) {
+        throw new DbEngineError(
+          'CORRUPTED_BACKUP',
+          `Encrypted backup (${totalBytes} bytes) exceeds max allowed size (${maxFileBytes} bytes)`
+        )
+      }
+      const slice = n === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, n)
+      hash.update(slice)
+      writeAllToFd(dstFd, slice)
+    }
+    fs.fsyncSync(dstFd)
+    return { sizeBytes: totalBytes, sha256: hash.digest('hex') }
+  } finally {
+    fs.closeSync(srcFd)
+    if (dstFd !== null) fs.closeSync(dstFd)
+  }
+}
+
+function streamHashFile(filePath: string): { sizeBytes: number; sha256: string } {
+  const fd = fs.openSync(filePath, 'r')
+  try {
+    const hash = crypto.createHash('sha256')
+    const chunkBuf = Buffer.allocUnsafe(GSBACKUP_STREAM_CHUNK_BYTES)
+    let totalBytes = 0
+    while (true) {
+      const n = fs.readSync(fd, chunkBuf, 0, chunkBuf.length, null)
+      if (n <= 0) break
+      totalBytes += n
+      const slice = n === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, n)
+      hash.update(slice)
+    }
+    return { sizeBytes: totalBytes, sha256: hash.digest('hex') }
+  } finally {
+    fs.closeSync(fd)
   }
 }
 
@@ -1926,8 +2102,8 @@ export interface PublishEncryptedBackupOptions {
 /**
  * Atomically publishes a staged `.gsbackup` ciphertext file to `destPath` (Hardening:):
  * 1. Verifies source `.gsbackup` framing, AAD header, GCM tag length, optional profile, and computes SHA-256 digest.
- * 2. Writes ciphertext to a unique temp file in `path.dirname(destPath)` (same volume!) and calls `fsyncSync`.
- * 3. Reads back the `fsync`ed temp file and verifies FULL SHA-256 digest equality + header integrity
+ * 2. Streams ciphertext in 64 KiB chunks to a unique temp file in `path.dirname(destPath)` (same volume!) and calls `fsyncSync`.
+ * 3. Streams back the `fsync`ed temp file and verifies FULL SHA-256 digest equality + header integrity
  *    (catching even same-length silent bit-flip corruption BEFORE replacing any pre-existing archive!).
  * 4. Runs optional `beforeRenameCheck` (e.g. session/epoch/ledgerGeneration re-check).
  * 5. Atomically replaces `destPath` via `fs.renameSync`.
@@ -1956,15 +2132,13 @@ export async function publishEncryptedBackupAtomically(
     )
   }
 
-  const raw = fs.readFileSync(tempCipherPath)
-  const frame = parseEncryptedBackupHeader(raw)
+  const { frame } = parseEncryptedBackupHeaderFromFile(tempCipherPath)
   if (opts.expectedProfile && frame.header.profile !== opts.expectedProfile) {
     throw new DbEngineError(
       'PROFILE_MISMATCH',
       `Encrypted backup profile "${frame.header.profile}" does not match expected profile "${opts.expectedProfile}"`
     )
   }
-  const expectedSha256 = crypto.createHash('sha256').update(raw).digest('hex')
 
   const resolvedDest = path.resolve(destPath)
   const destDir = path.dirname(resolvedDest)
@@ -1976,21 +2150,19 @@ export async function publishEncryptedBackupAtomically(
   )
 
   try {
-    fs.writeFileSync(targetTmpPath, raw)
-    fsyncFile(targetTmpPath)
+    const copied = streamCopyAndHashFile(tempCipherPath, targetTmpPath, maxFileBytes)
 
     opts.injectTempFileCorruptionBeforeVerify?.(targetTmpPath)
 
     // R2 P1 #2: Verify FULL SHA-256 read-back match on fsynced temp file BEFORE replacing destPath
-    const writtenRaw = fs.readFileSync(targetTmpPath)
-    const actualSha256 = crypto.createHash('sha256').update(writtenRaw).digest('hex')
-    if (writtenRaw.length !== raw.length || actualSha256 !== expectedSha256) {
+    const readBack = streamHashFile(targetTmpPath)
+    if (readBack.sizeBytes !== copied.sizeBytes || readBack.sha256 !== copied.sha256) {
       throw new DbEngineError(
         'CORRUPTED_BACKUP',
         'Published encrypted backup temp file failed full SHA-256 read-back verification'
       )
     }
-    parseEncryptedBackupHeader(writtenRaw)
+    parseEncryptedBackupHeaderFromFile(targetTmpPath)
 
     // Final authorization / sessionEpoch / ledgerGeneration check before atomic publish
     await opts.beforeRenameCheck?.()
@@ -2000,9 +2172,9 @@ export async function publishEncryptedBackupAtomically(
 
     return {
       filePath: resolvedDest,
-      sizeBytes: raw.length,
+      sizeBytes: copied.sizeBytes,
       header: frame.header,
-      sha256: expectedSha256
+      sha256: copied.sha256
     }
   } finally {
     removeFileQuietly(targetTmpPath)
@@ -2065,7 +2237,6 @@ export async function exportEncryptedBackup(
       )
     }
 
-    const plainBytes = fs.readFileSync(stagingDbPath)
     const salt = crypto.randomBytes(GSBACKUP_SALT_BYTES)
     const iv = crypto.randomBytes(GSBACKUP_IV_BYTES)
     const effectiveProfile = options.profile ?? verification.profile ?? 'real'
@@ -2104,21 +2275,62 @@ export async function exportEncryptedBackup(
       keyLen: GSBACKUP_KEY_LEN
     })
 
-    const cipher = crypto.createCipheriv('aes-256-gcm', derivedKey, iv)
-    cipher.setAAD(aadBytes)
-    const ciphertext = Buffer.concat([cipher.update(plainBytes), cipher.final()])
-    const authTag = cipher.getAuthTag()
-
-    const framed = Buffer.concat([aadBytes, ciphertext, authTag])
-    if (framed.length > maxFileBytes) {
+    const plainStat = fs.statSync(stagingDbPath)
+    const projectedSize = aadBytes.length + plainStat.size + GSBACKUP_TAG_BYTES
+    if (projectedSize > maxFileBytes) {
       throw new DbEngineError(
         'CORRUPTED_BACKUP',
         `Encrypted backup exceeds maximum size limit (${maxFileBytes} bytes)`
       )
     }
 
-    fs.writeFileSync(stagedCipherPath, framed)
-    fsyncFile(stagedCipherPath)
+    const cipher = crypto.createCipheriv('aes-256-gcm', derivedKey, iv)
+    cipher.setAAD(aadBytes)
+
+    // Stream plaintext SQLite -> AES-256-GCM ciphertext in 64 KiB chunks to keep peak RAM O(1).
+    const srcFd = fs.openSync(stagingDbPath, 'r')
+    let dstFd: number | null = null
+    try {
+      dstFd = fs.openSync(stagedCipherPath, 'w')
+      writeAllToFd(dstFd, aadBytes)
+      let writtenTotal = aadBytes.length
+
+      const chunkBuf = Buffer.allocUnsafe(GSBACKUP_STREAM_CHUNK_BYTES)
+      while (true) {
+        const n = fs.readSync(srcFd, chunkBuf, 0, chunkBuf.length, null)
+        if (n <= 0) break
+        const encChunk = cipher.update(n === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, n))
+        if (encChunk.length > 0) {
+          writtenTotal += encChunk.length
+          if (writtenTotal + GSBACKUP_TAG_BYTES > maxFileBytes) {
+            throw new DbEngineError(
+              'CORRUPTED_BACKUP',
+              `Encrypted backup exceeds maximum size limit (${maxFileBytes} bytes)`
+            )
+          }
+          writeAllToFd(dstFd, encChunk)
+        }
+      }
+
+      const finalChunk = cipher.final()
+      if (finalChunk.length > 0) {
+        writtenTotal += finalChunk.length
+        writeAllToFd(dstFd, finalChunk)
+      }
+      const authTag = cipher.getAuthTag()
+      writtenTotal += authTag.length
+      if (writtenTotal > maxFileBytes) {
+        throw new DbEngineError(
+          'CORRUPTED_BACKUP',
+          `Encrypted backup exceeds maximum size limit (${maxFileBytes} bytes)`
+        )
+      }
+      writeAllToFd(dstFd, authTag)
+      fs.fsyncSync(dstFd)
+    } finally {
+      fs.closeSync(srcFd)
+      if (dstFd !== null) fs.closeSync(dstFd)
+    }
 
     const published = await publishEncryptedBackupAtomically(stagedCipherPath, resolvedOut, {
       expectedProfile: effectiveProfile,
@@ -2162,22 +2374,32 @@ export function decryptEncryptedBackupToFile(
     throw new DbEngineError('INVALID_PASSPHRASE', 'Passphrase is required to decrypt .gsbackup file')
   }
 
-  const raw = fs.readFileSync(sourcePath)
-  assertBackupSize(raw.length, maxFileBytes)
-  const frame = parseEncryptedBackupHeader(raw)
-  const salt = Buffer.from(frame.header.saltBase64, 'base64')
-  const iv = Buffer.from(frame.header.ivBase64, 'base64')
-  const ciphertext = raw.subarray(
-    frame.ciphertextOffset,
-    frame.ciphertextOffset + frame.ciphertextLength
-  )
-  const authTag = raw.subarray(frame.authTagOffset)
+  const resolvedDest = path.resolve(destDbPath)
+  const destDir = path.dirname(resolvedDest)
+  fs.mkdirSync(destDir, { recursive: true })
 
-  const portableHeader = frame.header as PortableEncryptedBackupHeader
-  const isPortable = isPortableGsbackupHeader(portableHeader)
+  const tmpDecPath = path.join(destDir, `.gsdec-${process.pid}-${crypto.randomUUID()}.tmp`)
+  const tmpGunzipPath = path.join(destDir, `.gsgz-${process.pid}-${crypto.randomUUID()}.tmp`)
 
+  let srcFd: number | null = null
+  let tmpFd: number | null = null
   let derivedKey: Buffer | null = null
   try {
+    srcFd = fs.openSync(sourcePath, 'r')
+    const fstat = fs.fstatSync(srcFd)
+    assertBackupSize(fstat.size, maxFileBytes)
+    const frame = parseEncryptedBackupHeaderFromFd(srcFd, fstat.size)
+
+    const salt = Buffer.from(frame.header.saltBase64, 'base64')
+    const iv = Buffer.from(frame.header.ivBase64, 'base64')
+    const authTag = Buffer.allocUnsafe(GSBACKUP_TAG_BYTES)
+    if (readExactFromFd(srcFd, authTag, frame.authTagOffset) !== GSBACKUP_TAG_BYTES) {
+      throw new DbEngineError('CORRUPTED_BACKUP', 'Encrypted backup auth tag is truncated')
+    }
+
+    const portableHeader = frame.header as PortableEncryptedBackupHeader
+    const isPortable = isPortableGsbackupHeader(portableHeader)
+
     try {
       derivedKey = isPortable
         ? derivePortableGsbackupFileKey(passphrase, salt, {
@@ -2204,13 +2426,68 @@ export function decryptEncryptedBackupToFile(
     decipher.setAAD(frame.aadBytes)
     decipher.setAuthTag(authTag)
 
-    let plain: Buffer
+    // Stream AES-256-GCM decryption into an unexposed temp file; ONLY publish after `decipher.final()` verifies GCM tag!
+    const isGzipped = portableHeader.compression === 'gzip'
+    const streamTargetPath = isGzipped ? tmpGunzipPath : tmpDecPath
+    const headBytes = Buffer.alloc(SQLITE_HEADER_MAGIC.length)
+    let headFilled = 0
+    let plainTotalBytes = 0
+
     try {
-      const rawPlain = Buffer.concat([decipher.update(ciphertext), decipher.final()])
-      plain =
-        portableHeader.compression === 'gzip'
-          ? zlib.gunzipSync(rawPlain, { maxOutputLength: maxFileBytes })
-          : rawPlain
+      tmpFd = fs.openSync(streamTargetPath, 'w')
+      const chunkBuf = Buffer.allocUnsafe(GSBACKUP_STREAM_CHUNK_BYTES)
+      let remaining = frame.ciphertextLength
+      let position = frame.ciphertextOffset
+
+      while (remaining > 0) {
+        const toRead = Math.min(chunkBuf.length, remaining)
+        const n = fs.readSync(srcFd, chunkBuf, 0, toRead, position)
+        if (n <= 0) {
+          throw new Error('Unexpected EOF while reading encrypted backup ciphertext')
+        }
+        remaining -= n
+        position += n
+        const decChunk = decipher.update(n === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, n))
+        if (decChunk.length > 0) {
+          plainTotalBytes += decChunk.length
+          if (plainTotalBytes > maxFileBytes) {
+            throw new Error('Decrypted backup payload exceeds maximum allowed size')
+          }
+          if (!isGzipped && headFilled < headBytes.length) {
+            const copyLen = Math.min(headBytes.length - headFilled, decChunk.length)
+            decChunk.copy(headBytes, headFilled, 0, copyLen)
+            headFilled += copyLen
+          }
+          writeAllToFd(tmpFd, decChunk)
+        }
+      }
+
+      const finalChunk = decipher.final()
+      if (finalChunk.length > 0) {
+        plainTotalBytes += finalChunk.length
+        if (plainTotalBytes > maxFileBytes) {
+          throw new Error('Decrypted backup payload exceeds maximum allowed size')
+        }
+        if (!isGzipped && headFilled < headBytes.length) {
+          const copyLen = Math.min(headBytes.length - headFilled, finalChunk.length)
+          finalChunk.copy(headBytes, headFilled, 0, copyLen)
+          headFilled += copyLen
+        }
+        writeAllToFd(tmpFd, finalChunk)
+      }
+      fs.fsyncSync(tmpFd)
+      fs.closeSync(tmpFd)
+      tmpFd = null
+
+      if (isGzipped) {
+        const verifiedGz = fs.readFileSync(tmpGunzipPath)
+        const inflated = zlib.gunzipSync(verifiedGz, { maxOutputLength: maxFileBytes })
+        plainTotalBytes = inflated.length
+        inflated.copy(headBytes, 0, 0, Math.min(headBytes.length, inflated.length))
+        headFilled = Math.min(headBytes.length, inflated.length)
+        fs.writeFileSync(tmpDecPath, inflated)
+        fsyncFile(tmpDecPath)
+      }
     } catch (err) {
       throw new DbEngineError(
         'INVALID_PASSPHRASE',
@@ -2227,21 +2504,27 @@ export function decryptEncryptedBackupToFile(
       )
     }
 
-    if (plain.length < 100 || !plain.subarray(0, 16).equals(SQLITE_HEADER_MAGIC)) {
+    if (
+      plainTotalBytes < 100 ||
+      headFilled < SQLITE_HEADER_MAGIC.length ||
+      !headBytes.equals(SQLITE_HEADER_MAGIC)
+    ) {
       throw new DbEngineError(
         'CORRUPTED_BACKUP',
         'Decrypted payload is not a valid SQLite 3 database'
       )
     }
 
-    fs.mkdirSync(path.dirname(destDbPath), { recursive: true })
-    fs.writeFileSync(destDbPath, plain)
-    fsyncFile(destDbPath)
+    atomicRenameSameVolume(tmpDecPath, resolvedDest)
     return { header: frame.header }
   } finally {
+    if (srcFd !== null) fs.closeSync(srcFd)
+    if (tmpFd !== null) fs.closeSync(tmpFd)
     if (derivedKey) {
       derivedKey.fill(0)
     }
+    removeFileQuietly(tmpDecPath)
+    removeFileQuietly(tmpGunzipPath)
   }
 }
 
@@ -2821,6 +3104,22 @@ export interface RestoreBackupOptions {
   /** Optional authorization / epoch re-check right before atomic candidate publish (Invariant:). */
   beforeSwapCommitCheck?: () => void | Promise<void>
   migrateAfterRestore?: (engine: SqliteEngine) => void | Promise<void>
+  /**
+   * Optional hook invoked AFTER reopen/verify/migration succeed and BEFORE releasing `writeGate`
+   * back to `'open'`, allowing callers to adopt the restored engine and rebuild repositories while
+   * `writeGate` stays strictly `'draining'`.
+   */
+  onBeforeReleaseWriteGate?: (ctx: {
+    engine: SqliteEngine
+    health: DbHealthStatus
+    preservedOldBackupPath: string | null
+    restoredFromEncrypted: boolean
+  }) => void | Promise<void>
+  /**
+   * When true, `restoreFromBackupAtomically` leaves `writeGate` in `'draining'` on success so the
+   * caller can finish adopting the restored engine and explicitly call `writeGate.releaseToOpen()`.
+   */
+  keepWriteGateDraining?: boolean
   /** Test-only fault injection hook for per-file same-volume move during swap. */
   swapFileMover?: (src: string, dest: string, fileRole: RestoreFileRole | 'candidate') => void
   /** Test-only fault injection hook right after candidate publish before reopen verification completes. */
@@ -3068,6 +3367,8 @@ export async function restoreFromBackupAtomically(
     afterDrainCheck,
     beforeSwapCommitCheck,
     migrateAfterRestore,
+    onBeforeReleaseWriteGate,
+    keepWriteGateDraining = false,
     swapFileMover,
     injectFailureAfterCandidatePublish,
     injectFailureOnCommitJournal,
@@ -3250,9 +3551,31 @@ export async function restoreFromBackupAtomically(
       }
     }
 
-    // Phase 7: Release write gate
-    writeGate.releaseToOpen()
-    await onPhase?.('release_write_gate')
+    if (onBeforeReleaseWriteGate) {
+      try {
+        await onBeforeReleaseWriteGate({
+          engine: swapped.engine,
+          health: swapped.health,
+          preservedOldBackupPath,
+          restoredFromEncrypted
+        })
+      } catch (hookErr) {
+        try {
+          if (swapped.engine.isOpen()) {
+            swapped.engine.close()
+          }
+        } catch {
+          // ignore close failure
+        }
+        throw hookErr
+      }
+    }
+
+    // Phase 7: Release write gate (unless caller explicitly requested keepWriteGateDraining)
+    if (!keepWriteGateDraining) {
+      writeGate.releaseToOpen()
+      await onPhase?.('release_write_gate')
+    }
 
     return {
       engine: swapped.engine,

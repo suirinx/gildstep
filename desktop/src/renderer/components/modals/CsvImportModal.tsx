@@ -48,7 +48,7 @@ import {
   fromFxMicros,
   toFxMicros
 } from '@shared/engine/money'
-import { formatDate, formatMoney, formatNumber, formatQuantity } from '@shared/i18n'
+import { formatDate, formatMoney, formatNumber, formatQuantity } from '@shared/i18n/runtime'
 import { useLedgerText, useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

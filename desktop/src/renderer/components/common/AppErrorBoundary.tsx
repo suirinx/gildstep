@@ -1,6 +1,7 @@
 import { rendererI18n } from '../../i18n/instance'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { AlertTriangle, Minus, RefreshCw, RotateCcw, X } from 'lucide-react'
+import { useAppStore } from '../../stores/useAppStore'
 
 const SAFE_ERROR_NAMES = new Set([
   'Error',
@@ -47,8 +48,18 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
     }
   }
 
-  public componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // Intentionally omit raw error/stack printing to protect user portfolio privacy.
+  public componentDidCatch(error: Error, _info: ErrorInfo): void {
+    // Report ONLY allowlisted error class tag + activeView (zero raw stack/amounts/paths).
+    try {
+      const activeView = useAppStore.getState().activeView
+      void window.folioApi?.reportRendererError?.({
+        code: classifySafeUiErrorTag(error),
+        kind: 'renderer_ui_error',
+        activeView
+      })
+    } catch {
+      // Never throw inside error boundary
+    }
   }
 
   private readonly handleResetView = (): void => {

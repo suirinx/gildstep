@@ -9,7 +9,7 @@ import type {
   IbkrFlexReadableScopes,
   LedgerEventType
 } from '../types/domain'
-import { parseDelimitedTable } from './csv'
+import { parseDelimitedTable } from './csvFingerprint'
 import {
   calcGrossMinor
 } from './money'

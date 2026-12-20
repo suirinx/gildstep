@@ -348,6 +348,8 @@ fun CreditCardEditorDialog(
     var currency by rememberSaveable(initialAccount?.id) { mutableStateOf(initialAccount?.defaultCurrency ?: defaultCurrency) }
     var fields by remember(initialAccount?.id, initialAccount?.notes) { mutableStateOf(initialFields) }
 
+    if (LocalAppLocked.current) return
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,

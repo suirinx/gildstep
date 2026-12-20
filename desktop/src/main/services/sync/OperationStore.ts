@@ -851,7 +851,8 @@ export class OperationStore implements IOperationStore {
   public recordDeliveryVector(
     scope: string,
     appliedVector: Record<string, number>,
-    syncedAtUtc?: string
+    syncedAtUtc?: string,
+    ledgerId?: string
   ): void {
     const nowIso = syncedAtUtc ?? this.nowProvider().toISOString()
     this.engine.transaction(() => {
@@ -863,6 +864,44 @@ export class OperationStore implements IOperationStore {
       for (const [actorKey, seq] of Object.entries(appliedVector)) {
         if (!Number.isSafeInteger(seq) || seq < 0) continue
         vector[actorKey] = Math.max(vector[actorKey] ?? 0, seq)
+
+        const sep = actorKey.lastIndexOf(':')
+        if (sep > 0 && seq > 0) {
+          const actorId = actorKey.slice(0, sep)
+          const actorEpoch = Number.parseInt(actorKey.slice(sep + 1), 10)
+          if (Number.isSafeInteger(actorEpoch) && actorEpoch >= 1) {
+            if (ledgerId) {
+              this.engine.run(
+                `UPDATE sync_outbox
+                 SET state = 'acked', last_error_code = NULL, updated_at = ?
+                 WHERE state != 'acked'
+                   AND operation_id IN (
+                     SELECT operation_id FROM ledger_operations
+                     WHERE ledger_id = ? AND actor_id = ? AND actor_epoch = ? AND actor_seq <= ?
+                   )`,
+                nowIso,
+                ledgerId,
+                actorId,
+                actorEpoch,
+                seq
+              )
+            } else {
+              this.engine.run(
+                `UPDATE sync_outbox
+                 SET state = 'acked', last_error_code = NULL, updated_at = ?
+                 WHERE state != 'acked'
+                   AND operation_id IN (
+                     SELECT operation_id FROM ledger_operations
+                     WHERE actor_id = ? AND actor_epoch = ? AND actor_seq <= ?
+                   )`,
+                nowIso,
+                actorId,
+                actorEpoch,
+                seq
+              )
+            }
+          }
+        }
       }
       this.engine.run(
         'INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',

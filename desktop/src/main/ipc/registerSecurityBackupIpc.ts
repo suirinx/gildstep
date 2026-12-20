@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { APP_VERSION } from '../appVersion'
-import type { AppLocale } from '../../shared/i18n'
+import type { AppLocale } from '../../shared/i18n/core'
 import {
   ALL_GROUP_SCOPE_KEY,
   type AppSettings,
@@ -111,10 +111,11 @@ export interface RegisterSecurityBackupIpcDeps {
   scheduler?: Pick<BackgroundScheduler, 'pause' | 'resume' | 'updateQuoteInterval'>
   mcpService?: McpService
   requireMcpService: () => McpService
-  requireEmergencyKitService: () => EmergencyKitService
+  getEmergencyKitService: () => Promise<EmergencyKitService>
   syncRuntime: DesktopSyncRuntime
-  backupDrillService: BackupDrillService
-  appUpdaterService: AppUpdaterService
+  getBackupDrillService: () => Promise<BackupDrillService>
+  readLastBackupDrill: () => ReturnType<BackupDrillService['getLastDrill']>
+  getAppUpdaterService: () => Promise<AppUpdaterService>
   openExternalUrl?: (url: string) => Promise<void>
   onSafeLog?: (event: string, code?: string) => void
 }
@@ -148,10 +149,11 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     scheduler,
     mcpService,
     requireMcpService,
-    requireEmergencyKitService,
+    getEmergencyKitService,
     syncRuntime,
-    backupDrillService,
-    appUpdaterService,
+    getBackupDrillService,
+    readLastBackupDrill,
+    getAppUpdaterService,
     openExternalUrl,
     onSafeLog
   } = deps
@@ -356,7 +358,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
             currentEngine: startEngine,
             currentDbHealth: initialHealth.state,
             afterDrainCheck: verifyRestoreAuthorized,
-            beforeSwapCommitCheck: verifyRestoreAuthorized
+            beforeSwapCommitCheck: verifyRestoreAuthorized,
+            keepWriteGateDraining: true
           })
 
           revokeAllCsvSessions()
@@ -365,15 +368,16 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
 
           const repos = rebuildRepositories()
           if (repos) {
-            const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
-            repos.obligations.ensureMonthlyInstances(todayIso)
-            // Hardening: Hold writeGate in 'draining' across async proxy sync before opening restored DB
-            await guard.beginDrain()
             await syncRuntimeFromSettings(repos.portfolio.getSettings())
           }
 
           guard.bumpLedgerGeneration()
           guard.releaseWriteGate()
+
+          if (repos) {
+            const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
+            repos.obligations.ensureMonthlyInstances(todayIso)
+          }
 
           const bootstrap = buildBootstrapState()
           broadcaster.sendDbHealthChanged(bootstrap.dbHealth)
@@ -776,7 +780,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       checkContextStillValid()
 
       const structure = requireRepos().portfolio.buildEmergencyKitData(parsed)
-      const exported = await requireEmergencyKitService().exportEncryptedKit(
+      const emergencyKit = await getEmergencyKitService()
+      const exported = await emergencyKit.exportEncryptedKit(
         structure,
         parsed.passphrase,
         saveRes.filePath
@@ -813,7 +818,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       }
 
       ctx.assertStillAuthorized()
-      const verified = await requireEmergencyKitService().verifyEncryptedKit(
+      const emergencyKit = await getEmergencyKitService()
+      const verified = await emergencyKit.verifyEncryptedKit(
         targetFilePath,
         parsed.passphrase
       )
@@ -937,7 +943,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     { allowWhenDbUnhealthy: true },
     async (payload) => {
       const parsed = runBackupSandboxDrillSchema.parse(payload)
-      const res = await backupDrillService.runDrill(parsed)
+      const drillSvc = await getBackupDrillService()
+      const res = await drillSvc.runDrill(parsed)
       onSafeLog?.('backup_sandbox_drill', res.passed ? 'passed' : 'failed')
       return res
     }
@@ -946,7 +953,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
   register(
     IPC_CHANNELS.BACKUP_GET_LAST_DRILL,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    () => backupDrillService.getLastDrill()
+    () => readLastBackupDrill()
   )
 
   register(
@@ -966,7 +973,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       if (picked.canceled || picked.filePaths.length === 0) {
         return { selected: false, selectionToken: null, fileName: null }
       }
-      const registered = backupDrillService.registerSelectionToken(picked.filePaths[0], startProfile)
+      const drillSvc = await getBackupDrillService()
+      const registered = drillSvc.registerSelectionToken(picked.filePaths[0], startProfile)
       return {
         selected: true,
         selectionToken: registered.selectionToken,
@@ -981,7 +989,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     async (payload) => {
       const parsed = checkGithubUpdateSchema.parse(payload)
       assertProxyHealthyForOutbound(dialogText('update'))
-      const res = await appUpdaterService.checkForUpdate(parsed)
+      const updater = await getAppUpdaterService()
+      const res = await updater.checkForUpdate(parsed)
       onSafeLog?.('github_update_check', res.status)
       return res
     }
@@ -990,15 +999,16 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
   register(
     IPC_CHANNELS.APP_UPDATE_GET_STATE,
     { allowWhileLocked: false, allowWhenDbUnhealthy: true, sensitive: false },
-    () => appUpdaterService.getState()
+    async () => (await getAppUpdaterService()).getState()
   )
 
   register(
     IPC_CHANNELS.APP_UPDATE_SET_SETTINGS,
     { allowWhileLocked: false, allowWhenDbUnhealthy: true, sensitive: false },
-    (payload) => {
+    async (payload) => {
       const parsed = updateAppUpdateSettingsSchema.parse(payload ?? {})
-      const next = appUpdaterService.setSettings(parsed)
+      const updater = await getAppUpdaterService()
+      const next = updater.setSettings(parsed)
       onSafeLog?.(
         'app_update_settings_updated',
         next.settings.autoDownloadUpdates ? 'auto_dl_on' : 'auto_dl_off'
@@ -1013,7 +1023,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     async (payload) => {
       const parsed = downloadAppUpdateSchema.parse(payload)
       assertProxyHealthyForOutbound(dialogText('update'))
-      const next = await appUpdaterService.downloadUpdate(parsed)
+      const updater = await getAppUpdaterService()
+      const next = await updater.downloadUpdate(parsed)
       onSafeLog?.('app_update_download', next.download.status)
       return next
     }
@@ -1024,7 +1035,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     { allowWhileLocked: false, allowWhenDbUnhealthy: false, sensitive: false },
     async (payload) => {
       const parsed = installAppUpdateSchema.parse(payload)
-      const res = await appUpdaterService.installUpdate({ ...parsed, silent: false, createBackupBeforeUpgrade: true })
+      const updater = await getAppUpdaterService()
+      const res = await updater.installUpdate({ ...parsed, silent: false, createBackupBeforeUpgrade: true })
       onSafeLog?.(
         'app_update_install',
         res.launched ? 'launched' : res.folderOpened ? 'portable_opened' : 'not_launched'

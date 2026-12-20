@@ -53,7 +53,7 @@ import {
 import { currencyMinorFactor } from '@shared/engine/money'
 import { parseOrderDecimal } from '@shared/engine/brokerOrderInput'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'
-import { formatDate, formatNumber, formatPercent } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent } from '@shared/i18n/runtime'
 import { formatMoney, useLedgerText, useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

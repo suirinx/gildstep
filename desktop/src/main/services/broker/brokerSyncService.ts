@@ -78,7 +78,7 @@ import {
   type ExistingBrokerAliasTarget
 } from '../../../shared/engine/brokerSyncReconciler'
 import { resolveFxRateMicros } from '../../../shared/engine/accounting'
-import { buildContentFingerprint } from '../../../shared/engine/csv'
+import { buildContentFingerprint } from '../../../shared/engine/csvFingerprint'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import { FX_SCALE } from '../../../shared/engine/money'
 import { DbEngineError, type SqliteEngine } from '../../db/engine'
@@ -1241,6 +1241,10 @@ export class BrokerSyncService {
   private firstradeWatcher: ActiveFirstradeWatcherState | null = null
   private lastFirstradeWatcherError: string | null = null
   private schwabCredentialGeneration = 1
+  private schwabRefreshInFlight: {
+    generation: number
+    promise: Promise<{ accessToken: string; expiresAt: string }>
+  } | null = null
 
   constructor(options: BrokerSyncServiceOptions) {
     fs.mkdirSync(options.securityDir, { recursive: true })
@@ -1309,6 +1313,7 @@ export class BrokerSyncService {
   public dispose(): void {
     this.abortAllInFlight()
     this.invalidatePreviews()
+    this.schwabRefreshInFlight = null
     this.schwabCallbackListeners.clear()
   }
 
@@ -1584,6 +1589,7 @@ export class BrokerSyncService {
         input.schwabAccountHash !== undefined)
     ) {
       this.schwabCredentialGeneration += 1
+      this.schwabRefreshInFlight = null
     }
 
     if (provider === 'firstrade' && input.firstradeDropFolderPath !== undefined) {
@@ -2605,75 +2611,95 @@ export class BrokerSyncService {
         'Charles Schwab credentials were cleared or modified before token refresh could start'
       )
     }
-    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf-8').toString('base64')
-    const formBody = new URLSearchParams({
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken
-    }).toString()
 
-    const tokenRes = await this.performAllowedFetch(SCHWAB_OAUTH_TOKEN_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basicAuth}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json'
-      },
-      body: formBody,
-      maxBytes: MAX_BROKER_OAUTH_RESPONSE_BYTES,
-      allowRedirects: false
-    })
-
-    if (!tokenRes.ok) {
-      throw new BrokerSyncError(
-        'BROKER_API_ERROR',
-        `Charles Schwab OAuth token refresh failed with HTTP ${tokenRes.status}`
-      )
+    // Single-flight deduplication: concurrent callers on the same credential generation share
+    // one OAuth refresh request instead of racing and invalidating rotated refresh tokens.
+    if (this.schwabRefreshInFlight && this.schwabRefreshInFlight.generation === startGen) {
+      return this.schwabRefreshInFlight.promise
     }
 
-    let parsed: Record<string, unknown> | null = null
+    const executeRefresh = async (): Promise<{ accessToken: string; expiresAt: string }> => {
+      const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf-8').toString('base64')
+      const formBody = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken
+      }).toString()
+
+      const tokenRes = await this.performAllowedFetch(SCHWAB_OAUTH_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json'
+        },
+        body: formBody,
+        maxBytes: MAX_BROKER_OAUTH_RESPONSE_BYTES,
+        allowRedirects: false
+      })
+
+      if (!tokenRes.ok) {
+        throw new BrokerSyncError(
+          'BROKER_API_ERROR',
+          `Charles Schwab OAuth token refresh failed with HTTP ${tokenRes.status}`
+        )
+      }
+
+      let parsed: Record<string, unknown> | null = null
+      try {
+        parsed = asRecord(JSON.parse(tokenRes.text))
+      } catch {
+        parsed = null
+      }
+
+      const newAccessToken =
+        typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : ''
+      if (newAccessToken.length === 0) {
+        throw new BrokerSyncError(
+          'BROKER_API_ERROR',
+          'Charles Schwab OAuth token refresh response missing access_token'
+        )
+      }
+
+      const newRefreshToken =
+        typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : ''
+      const rawExpiresIn =
+        typeof parsed?.expires_in === 'number' && Number.isFinite(parsed.expires_in) && parsed.expires_in > 0
+          ? parsed.expires_in
+          : 1800
+      const expiresAt = new Date(this.nowProvider().getTime() + rawExpiresIn * 1000).toISOString()
+
+      // Reject persisting delayed tokens if Schwab credentials were cleared or replaced mid-refresh
+      if (this.schwabCredentialGeneration !== startGen) {
+        throw new BrokerSyncError(
+          'BROKER_NOT_CONFIGURED',
+          'Charles Schwab credentials were cleared or modified while token refresh was in flight; discarded stale tokens'
+        )
+      }
+
+      // Persist rotated tokens encrypted via DPAPI safeStorage (fail closed if unavailable)
+      const fullCfg = this.loadConfig()
+      const schwabCfg = { ...fullCfg.providers.schwab }
+      schwabCfg.schwabAccessTokenEncBase64 = this.encryptSecretOrFailClosed(newAccessToken)
+      if (newRefreshToken.length > 0) {
+        schwabCfg.schwabRefreshTokenEncBase64 = this.encryptSecretOrFailClosed(newRefreshToken)
+      }
+      schwabCfg.schwabTokenExpiresAt = expiresAt
+      fullCfg.providers.schwab = schwabCfg
+      this.saveConfig(fullCfg)
+
+      return { accessToken: newAccessToken, expiresAt }
+    }
+
+    const promise = executeRefresh()
+    const entry = { generation: startGen, promise }
+    this.schwabRefreshInFlight = entry
     try {
-      parsed = asRecord(JSON.parse(tokenRes.text))
-    } catch {
-      parsed = null
+      return await promise
+    } finally {
+      if (this.schwabRefreshInFlight === entry) {
+        this.schwabRefreshInFlight = null
+      }
     }
-
-    const newAccessToken =
-      typeof parsed?.access_token === 'string' ? parsed.access_token.trim() : ''
-    if (newAccessToken.length === 0) {
-      throw new BrokerSyncError(
-        'BROKER_API_ERROR',
-        'Charles Schwab OAuth token refresh response missing access_token'
-      )
-    }
-
-    const newRefreshToken =
-      typeof parsed?.refresh_token === 'string' ? parsed.refresh_token.trim() : ''
-    const rawExpiresIn =
-      typeof parsed?.expires_in === 'number' && Number.isFinite(parsed.expires_in) && parsed.expires_in > 0
-        ? parsed.expires_in
-        : 1800
-    const expiresAt = new Date(this.nowProvider().getTime() + rawExpiresIn * 1000).toISOString()
-
-    // Reject persisting delayed tokens if Schwab credentials were cleared or replaced mid-refresh
-    if (this.schwabCredentialGeneration !== startGen) {
-      throw new BrokerSyncError(
-        'BROKER_NOT_CONFIGURED',
-        'Charles Schwab credentials were cleared or modified while token refresh was in flight; discarded stale tokens'
-      )
-    }
-
-    // Persist rotated tokens encrypted via DPAPI safeStorage (fail closed if unavailable)
-    const fullCfg = this.loadConfig()
-    const schwabCfg = { ...fullCfg.providers.schwab }
-    schwabCfg.schwabAccessTokenEncBase64 = this.encryptSecretOrFailClosed(newAccessToken)
-    if (newRefreshToken.length > 0) {
-      schwabCfg.schwabRefreshTokenEncBase64 = this.encryptSecretOrFailClosed(newRefreshToken)
-    }
-    schwabCfg.schwabTokenExpiresAt = expiresAt
-    fullCfg.providers.schwab = schwabCfg
-    this.saveConfig(fullCfg)
-
-    return { accessToken: newAccessToken, expiresAt }
   }
 
   /**

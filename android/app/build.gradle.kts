@@ -39,8 +39,8 @@ android {
         applicationId = "io.github.suirinx.gildstep"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10100
-        versionName = "1.1.0"
+        versionCode = 10200
+        versionName = "1.2.0"
         if (labBuild) applicationIdSuffix = ".lab"
         buildConfigField("boolean", "LAB_BUILD", labBuild.toString())
         manifestPlaceholders["deepLinkScheme"] = if (labBuild) "gildstep-lab" else "gildstep"
@@ -67,13 +67,19 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            ndk {
-                abiFilters += setOf("arm64-v8a", "armeabi-v7a")
-            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -148,6 +154,14 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        // Keep debug APKs emulator-friendly (x86_64), while excluding x86/x86_64 native libs
+        // from release universal APK so ARM fallback stays compact (~25 MB instead of ~48 MB).
+        variant.packaging.jniLibs.excludes.addAll("lib/x86/**", "lib/x86_64/**")
     }
 }
 

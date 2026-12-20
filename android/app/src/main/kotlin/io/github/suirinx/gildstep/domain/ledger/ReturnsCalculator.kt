@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.domain.ledger
 
+import androidx.compose.runtime.Immutable
 import io.github.suirinx.gildstep.model.TrackingMode
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -7,12 +8,14 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+@Immutable
 data class DailyValuationPoint(
     val date: String,
     val closingNetWorthMinor: Long,
     val bodExternalCashflowMinor: Long = 0L,
 )
 
+@Immutable
 data class DailyAssetContribution(
     val assetId: String,
     val symbol: String,
@@ -21,6 +24,7 @@ data class DailyAssetContribution(
     val weightBps: Int? = null,
 )
 
+@Immutable
 data class ReturnCalendarDay(
     val date: String,
     val pnlMinor: Long,
@@ -29,6 +33,7 @@ data class ReturnCalendarDay(
     val assetContributions: List<DailyAssetContribution> = emptyList(),
 )
 
+@Immutable
 data class ReturnCalendarMonth(
     val yearMonth: String,
     val monthPnlMinor: Long,

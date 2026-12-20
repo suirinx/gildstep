@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
-import { formatDate, normalizeLocale } from '@shared/i18n'
+import { formatDate, normalizeLocale } from '@shared/i18n/runtime'
 import { getFourBucketMeta } from '@shared/engine/attributionWaterfall'
 import {
   Activity,

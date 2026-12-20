@@ -32,7 +32,7 @@ import {
   computeInstrumentReportDiff,
   computeMultiLensConsensus
 } from '../../../shared/engine/researchDiff'
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import type { SqliteEngine } from '../engine'
 import type { PortfolioRepository } from './portfolioRepo'
 

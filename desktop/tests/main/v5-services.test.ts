@@ -1102,7 +1102,7 @@ describe('v0.5 McpService — Default Off, Lock/Revoke Mid-Flight Blocking, Priv
     const listParsed = JSON.parse(listRpc.body) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(listParsed.result?.tools?.length).toBe(46)
+    expect(listParsed.result?.tools?.length).toBe(64)
     for (const toolDef of listParsed.result?.tools ?? []) {
       expect(toolDef.inputSchema?.type).toBe('object')
     }

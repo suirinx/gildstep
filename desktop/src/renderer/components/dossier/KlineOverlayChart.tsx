@@ -29,7 +29,7 @@ import {
   formatPrice,
   formatQuantity,
   type AppLocale
-} from '@shared/i18n'
+} from '@shared/i18n/runtime'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue, maskAmountText } from '../common/MaskedValue'

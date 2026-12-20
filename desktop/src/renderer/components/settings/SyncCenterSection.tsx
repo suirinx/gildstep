@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
@@ -14,7 +14,7 @@ import {
   Smartphone,
   Wifi
 } from 'lucide-react'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
@@ -128,11 +128,14 @@ export function SyncCenterSection({
   const [syncingQuick, setSyncingQuick] = useState<SyncDestinationTransportId | null>(null)
   const [refreshingLiveStatus, setRefreshingLiveStatus] = useState(false)
   const [liveSyncStatus, setLiveSyncStatus] = useState<GildstepSyncStatusSnapshot | null>(null)
+  const refreshInFlightRef = useRef(false)
 
   const refreshLiveStatus = useMemo(
     () => async () => {
+      if (refreshInFlightRef.current) return
       const syncApi = getGildstepSyncApi()
       if (!syncApi) return
+      refreshInFlightRef.current = true
       setRefreshingLiveStatus(true)
       try {
         const res = await syncApi.getStatus()
@@ -142,6 +145,7 @@ export function SyncCenterSection({
       } catch {
         // Fallback cleanly to legacy mirror/LAN status in headless tests
       } finally {
+        refreshInFlightRef.current = false
         setRefreshingLiveStatus(false)
       }
     },
@@ -154,11 +158,33 @@ export function SyncCenterSection({
     const onSyncChanged = () => {
       void refreshLiveStatus()
     }
-    window.addEventListener('gildstep:sync-config-changed', onSyncChanged)
-    return () => {
-      window.removeEventListener('gildstep:sync-config-changed', onSyncChanged)
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void refreshLiveStatus()
+      }
     }
-  }, [refreshLiveStatus, syncMirrorStatus?.settings?.targetIdentity, lanSyncStatus?.running])
+    const pollTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void refreshLiveStatus()
+    }, 5000)
+    window.addEventListener('gildstep:sync-config-changed', onSyncChanged)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    return () => {
+      window.clearInterval(pollTimer)
+      window.removeEventListener('gildstep:sync-config-changed', onSyncChanged)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    }
+  }, [
+    refreshLiveStatus,
+    syncMirrorStatus?.settings?.targetIdentity,
+    syncMirrorStatus?.settings?.webdavPasswordCredentialState,
+    syncMirrorStatus?.settings?.hasSavedWebdavPassword,
+    lanSyncStatus?.running
+  ])
 
   const openConflictCount = useMemo(() => {
     if (typeof openConflictCountOverride === 'number') return openConflictCountOverride

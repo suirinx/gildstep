@@ -11,7 +11,7 @@ import type {
   PriceUnit,
   ResolvedInstrumentMatch
 } from '../types/domain'
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import { resolveCanonicalDisplayName } from './usStockNamePolicy'
 

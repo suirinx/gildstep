@@ -961,7 +961,7 @@ describe('v0.11.0 Research Memory Persistence, Authoritative Baseline, 30d Sync,
 
 describe('v0.11.0 Guarded Read-Only MCP Server (15 Tools, Privacy Canary 8362517 & Lock Revocation)', () => {
   it('registers all 15 read-only tools, enforces privacy canary 8362517 & lock/mid-flight revocation, and degrades gracefully without optional services', async () => {
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
     const newTools = [
       'get_instrument_dossier',
       'get_ohlcv_indicators',
@@ -1454,7 +1454,7 @@ describe('v0.11.0 Guarded Read-Only MCP Server (15 Tools, Privacy Canary 8362517
     const parsedRpc = JSON.parse(rpcBody) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(parsedRpc.result?.tools).toHaveLength(46)
+    expect(parsedRpc.result?.tools).toHaveLength(64)
     for (const toolDef of parsedRpc.result?.tools ?? []) {
       expect(toolDef.inputSchema?.type).toBe('object')
     }

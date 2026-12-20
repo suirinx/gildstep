@@ -14,7 +14,7 @@ import {
   Terminal,
   XCircle
 } from 'lucide-react'
-import { formatDate, normalizeLocale } from '@shared/i18n'
+import { formatDate, normalizeLocale } from '@shared/i18n/runtime'
 import { fromFxMicros } from '@shared/engine/money'
 import type { DataCapabilityStatus, SystemDoctorCheckItem } from '@shared/types/domain'
 import { Badge } from '../common/Badge'

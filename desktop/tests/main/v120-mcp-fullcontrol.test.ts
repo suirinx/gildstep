@@ -388,10 +388,10 @@ afterEach(async () => {
 
 describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom Lines, Approval Gate & Audit Trail)', () => {
   it('1. exposes exactly 32 tools (21 read + 9 write + 2 destructive) with valid JSON schemas over HTTP tools/list', async () => {
-    expect(MCP_READ_ONLY_TOOLS).toHaveLength(32)
-    expect(MCP_WRITE_TOOLS).toHaveLength(10)
+    expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
+    expect(MCP_WRITE_TOOLS).toHaveLength(22)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
 
     for (const t of MCP_READ_ONLY_TOOLS) expect(getMcpToolCategory(t)).toBe('read')
     for (const t of MCP_WRITE_TOOLS) expect(getMcpToolCategory(t)).toBe('write')
@@ -412,7 +412,7 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
     const parsed = JSON.parse(listRes.body) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(parsed.result?.tools).toHaveLength(46)
+    expect(parsed.result?.tools).toHaveLength(64)
     for (const toolDef of parsed.result?.tools ?? []) {
       expect(toolDef.inputSchema?.type).toBe('object')
     }
@@ -488,7 +488,7 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
     await mcp.updateSettings({ enabled: true, accessMode: 'full_amounts' })
 
     const writeAndDestructive = [...MCP_WRITE_TOOLS, ...MCP_DESTRUCTIVE_TOOLS]
-    expect(writeAndDestructive).toHaveLength(12)
+    expect(writeAndDestructive).toHaveLength(24)
 
     for (const tool of writeAndDestructive) {
       const res = await mcp.handleToolCall(
@@ -505,7 +505,7 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
 
     expect(createPreWriteBackup).not.toHaveBeenCalled()
     const audit = mcp.listActionAudit({ limit: 50 })
-    expect(audit).toHaveLength(12)
+    expect(audit).toHaveLength(24)
     expect(audit.every((a) => a.outcome === 'blocked' && a.accessMode === 'full_amounts')).toBe(true)
   })
 
@@ -1255,7 +1255,13 @@ describe('v1.2.0 Full-Control MCP Server (32 Tools, Mode Gate, 3 Ironclad Bottom
         orderType: 'LMT',
         limitPrice: 185
       },
-      trigger_broker_sync_preview: {}
+      trigger_broker_sync_preview: {},
+      list_ledger_events: {},
+      audit_ledger_contradictions: {},
+      get_beginner_portfolio_brief: {},
+      get_runtime_health_feed: {},
+      get_ui_runtime_state: {},
+      run_system_doctor: {}
     }
 
     // Use a separate harness without throwing stub on getOhlcvWithIndicators so all 21 tools return ok: true

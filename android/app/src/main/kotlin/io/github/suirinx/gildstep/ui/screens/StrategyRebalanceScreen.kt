@@ -78,6 +78,7 @@ import io.github.suirinx.gildstep.domain.analytics.SavedRebalanceStrategy
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.market.SymbolSearchResult
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -122,6 +123,7 @@ fun StrategyRebalanceScreen(
     val prefs by container.preferencesRepo.preferences.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -680,7 +682,7 @@ fun StrategyRebalanceScreen(
     }
 
     // Add Target Dialog (Holding Search or Asset Class Picker)
-    if (showAddTargetDialog) {
+    if (showAddTargetDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showAddTargetDialog = false },
             containerColor = colors.card,
@@ -791,7 +793,7 @@ fun StrategyRebalanceScreen(
     }
 
     // Save Strategy Dialog
-    if (showSaveStrategyDialog) {
+    if (showSaveStrategyDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showSaveStrategyDialog = false },
             containerColor = colors.card,

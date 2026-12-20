@@ -1,6 +1,7 @@
 // Six Physically Isolated NetworkPolicy Silos (docs/sync-protocol-v1.md §6).
 // Enforces hard scheme/host/IP/redirect/proxy/bind-address redlines and bans 0.0.0.0 wildcard binds.
 
+import crypto from 'node:crypto'
 import net from 'node:net'
 import type { NetworkPolicyId } from './SyncContracts'
 import { SyncTransportError } from './SyncTransport'
@@ -561,6 +562,17 @@ export function computeWebDavCredentialBindingKey(
   const port = parsed.port || (protocol === 'https:' ? '443' : '80')
   const normalizedPath = `/${parsed.pathname.replace(/^\/+|\/+$/g, '')}`
   return `${protocol}//${host}:${port}|user=${username}|path=${normalizedPath}`
+}
+
+/**
+ * Computes a deterministic fixed-length SHA-256 WebDAV deliveryScope token (`webdav:<64-hex>`)
+ * so long or non-ASCII (e.g. Chinese) folder paths never exceed IPC schema limits (`max(512)`).
+ */
+export function computeWebDavDeliveryScope(credentialBindingKey: string): string {
+  return (
+    'webdav:' +
+    crypto.createHash('sha256').update(credentialBindingKey, 'utf8').digest('hex')
+  )
 }
 
 export type PolicyFetchFn = (input: string, init?: RequestInit) => Promise<Response>

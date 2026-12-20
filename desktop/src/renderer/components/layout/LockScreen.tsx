@@ -71,10 +71,24 @@ export function LockScreen() {
 
   useEffect(() => {
     if (!lockedUntilMs || lockedUntilMs <= Date.now()) return
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setNowMs(Date.now())
+      }
+    }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       setNowMs(Date.now())
     }, 500)
-    return () => window.clearInterval(timer)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      window.clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
   }, [lockedUntilMs])
 
   const handleUnlockSubmit = async (e: FormEvent) => {

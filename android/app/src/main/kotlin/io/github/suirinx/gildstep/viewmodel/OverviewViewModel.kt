@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.domain.analytics.CreditCardCycleSnapshot
@@ -45,6 +46,7 @@ enum class OverviewProgressiveStage {
     MATURE_PORTFOLIO,
 }
 
+@Immutable
 data class OverviewUiState(
     val isLoading: Boolean = true,
     val isRefreshingQuotes: Boolean = false,

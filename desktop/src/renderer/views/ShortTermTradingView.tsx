@@ -41,7 +41,7 @@ import type {
   ShortTermEmotionPhase
 } from '@shared/types/domain'
 import { toMinorUnits, toScaledPrice } from '@shared/engine/money'
-import { formatDate, formatMoney, formatNumber, formatPercent, formatPrice, type AppLocale } from '@shared/i18n'
+import { formatDate, formatMoney, formatNumber, formatPercent, formatPrice, type AppLocale } from '@shared/i18n/runtime'
 import type { ViewSlotProps } from '../App'
 import { ipcErrorText } from '../i18n/ipcErrorText'
 import { useAppStore } from '../stores/useAppStore'

@@ -1,4 +1,4 @@
-import { getAppLocale, tShared } from '../../../shared/i18n'
+import { getAppLocale, tShared } from '../../../shared/i18n/core'
 import { execFile as nodeExecFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'

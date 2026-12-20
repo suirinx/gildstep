@@ -21,7 +21,7 @@ import {
   getPreviousMonthEndDate
 } from '@shared/engine/reconciliation'
 import { currencyMinorFactor, toMinorUnits } from '@shared/engine/money'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
 import { Dialog } from '../common/Dialog'

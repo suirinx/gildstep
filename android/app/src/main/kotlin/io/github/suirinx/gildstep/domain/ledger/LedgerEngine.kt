@@ -1,11 +1,13 @@
 package io.github.suirinx.gildstep.domain.ledger
 
+import androidx.compose.runtime.Immutable
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyMath.toLongExactCompat
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.model.CashEntryRecord
+import io.github.suirinx.gildstep.model.FxHistoryRecord
 import io.github.suirinx.gildstep.model.FxSnapshotRecord
 import io.github.suirinx.gildstep.model.InstrumentRecord
 import io.github.suirinx.gildstep.model.LedgerEventRecord
@@ -28,6 +30,7 @@ data class WacStepInput(
     val txFxRateMicros: Long = MoneyMath.FX_SCALE,
     val splitRatioMicros: Long? = null,
     val reversesStepId: String? = null,
+    val costBasisOverrideMinor: Long? = null,
 )
 
 data class WacCheckpoint(
@@ -60,6 +63,7 @@ sealed interface WacSimulationResult {
     ) : WacSimulationResult
 }
 
+@Immutable
 data class ComputedHolding(
     val assetId: String,
     val instrumentId: String,
@@ -97,6 +101,7 @@ data class ComputedHolding(
     val quoteQuality: String? = null,
 )
 
+@Immutable
 data class ComputedAccountCash(
     val accountId: String,
     val accountName: String,
@@ -110,6 +115,7 @@ data class ComputedAccountCash(
     val missingFx: Boolean,
 )
 
+@Immutable
 data class PortfolioValuationSummary(
     val scope: PortfolioScope,
     val asOfDate: String,
@@ -193,15 +199,181 @@ object LedgerEngine {
 
             when (op) {
                 "BUY", "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT",
-                "LEGACY_MATCHED", "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_CONFIRM", "DRIP" -> {
+                "LEGACY_MATCHED", "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_CONFIRM" -> {
                     val grossNative = step.grossAmountMinor
                         ?: MoneyMath.calcGrossMinor(step.quantityScaled, step.unitPriceScaled, currency)
-                    val addNative = grossNative + step.feeMinor + step.taxMinor
+                    val addNative = step.costBasisOverrideMinor ?: (grossNative + step.feeMinor + step.taxMinor)
                     val addBase = MoneyMath.convertCurrencyMinor(addNative, currency, baseCurrency, fxMicros)
                         ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
                     qtyScaled += step.quantityScaled
                     costNative += addNative
                     costBase += addBase
+                }
+
+                "DRIP" -> {
+                    // Align with Desktop accounting.ts: DRIP reinvests net after tax & fee;
+                    // capitalized cost basis = grossNative - taxMinor (unless overridden),
+                    // while crediting dividendGrossBase & uncapFeeBase (withholding tax).
+                    if (step.quantityScaled > 0L) {
+                        val grossNative = step.grossAmountMinor
+                            ?: MoneyMath.calcGrossMinor(step.quantityScaled, step.unitPriceScaled, currency)
+                        val addNative = step.costBasisOverrideMinor
+                            ?: (grossNative - step.taxMinor).coerceAtLeast(0L)
+                        val addBase = MoneyMath.convertCurrencyMinor(addNative, currency, baseCurrency, fxMicros)
+                            ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                        val taxBase = if (step.taxMinor != 0L) {
+                            MoneyMath.convertCurrencyMinor(step.taxMinor, currency, baseCurrency, fxMicros)
+                                ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                        } else {
+                            0L
+                        }
+                        val grossDivBase = if (step.costBasisOverrideMinor == null && grossNative >= step.taxMinor) {
+                            addBase + taxBase
+                        } else {
+                            MoneyMath.convertCurrencyMinor(grossNative, currency, baseCurrency, fxMicros)
+                                ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                        }
+                        dividendGrossBase += grossDivBase
+                        uncapFeeBase += taxBase
+                        qtyScaled += step.quantityScaled
+                        costNative += addNative
+                        costBase += addBase
+                    }
+                }
+
+                "CALIBRATION", "CALIBRATE_SHARES" -> {
+                    // Align with Desktop accounting.ts: signed quantityScaled calibration with
+                    // proportional cost-basis adjustment on downward reduction and ZERO fake realized loss.
+                    val deltaQty = step.quantityScaled
+                    when {
+                        deltaQty == 0L -> {
+                            val overrideNative = step.costBasisOverrideMinor
+                            if (overrideNative != null && qtyScaled > 0L) {
+                                val overrideBase = MoneyMath.convertCurrencyMinor(overrideNative, currency, baseCurrency, fxMicros)
+                                    ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                                costNative = overrideNative
+                                costBase = overrideBase
+                            }
+                        }
+
+                        deltaQty > 0L -> {
+                            qtyScaled += deltaQty
+                            val overrideNative = step.costBasisOverrideMinor
+                            if (overrideNative != null) {
+                                val overrideBase = MoneyMath.convertCurrencyMinor(overrideNative, currency, baseCurrency, fxMicros)
+                                    ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                                costNative = overrideNative
+                                costBase = overrideBase
+                            } else {
+                                val addNative = step.grossAmountMinor
+                                    ?: MoneyMath.calcGrossMinor(deltaQty, step.unitPriceScaled, currency)
+                                if (addNative > 0L) {
+                                    val addBase = MoneyMath.convertCurrencyMinor(addNative, currency, baseCurrency, fxMicros)
+                                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                                    costNative += addNative
+                                    costBase += addBase
+                                }
+                            }
+                        }
+
+                        else -> {
+                            val reduceQty = -deltaQty
+                            if (reduceQty > qtyScaled) {
+                                return WacSimulationResult.OversellError(
+                                    failedStepId = step.id,
+                                    availableQtyScaled = qtyScaled,
+                                    attemptedSellQtyScaled = reduceQty,
+                                    completedCheckpointsBeforeFailure = checkpoints.toList(),
+                                )
+                            }
+                            val remainingQty = qtyScaled - reduceQty
+                            val overrideNative = step.costBasisOverrideMinor
+                            when {
+                                remainingQty == 0L -> {
+                                    qtyScaled = 0L
+                                    costNative = 0L
+                                    costBase = 0L
+                                }
+
+                                overrideNative != null -> {
+                                    val overrideBase = MoneyMath.convertCurrencyMinor(overrideNative, currency, baseCurrency, fxMicros)
+                                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                                    qtyScaled = remainingQty
+                                    costNative = overrideNative
+                                    costBase = overrideBase
+                                }
+
+                                else -> {
+                                    val prevQty = qtyScaled
+                                    qtyScaled = remainingQty
+                                    if (prevQty > 0L) {
+                                        costNative = MoneyMath.mulDivHalfEven(
+                                            BigInteger.valueOf(costNative),
+                                            BigInteger.valueOf(remainingQty),
+                                            BigInteger.valueOf(prevQty),
+                                        ).toLongExactCompat()
+                                        costBase = MoneyMath.mulDivHalfEven(
+                                            BigInteger.valueOf(costBase),
+                                            BigInteger.valueOf(remainingQty),
+                                            BigInteger.valueOf(prevQty),
+                                        ).toLongExactCompat()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "TRANSFER_INTERNAL" -> {
+                    // Align with Desktop accounting.ts: internal transfer carries cost basis proportionally
+                    // on outgoing leg (qty < 0) without realizing P&L, and adds carried/gross cost on incoming leg (qty > 0).
+                    val deltaQty = step.quantityScaled
+                    if (deltaQty < 0L) {
+                        val transferQty = -deltaQty
+                        if (transferQty > qtyScaled) {
+                            return WacSimulationResult.OversellError(
+                                failedStepId = step.id,
+                                availableQtyScaled = qtyScaled,
+                                attemptedSellQtyScaled = transferQty,
+                                completedCheckpointsBeforeFailure = checkpoints.toList(),
+                            )
+                        }
+                        val remainingQty = qtyScaled - transferQty
+                        val carriedNative = if (remainingQty == 0L) {
+                            costNative
+                        } else {
+                            MoneyMath.mulDivHalfEven(
+                                BigInteger.valueOf(costNative),
+                                BigInteger.valueOf(transferQty),
+                                BigInteger.valueOf(qtyScaled),
+                            ).toLongExactCompat()
+                        }
+                        val carriedBase = if (remainingQty == 0L) {
+                            costBase
+                        } else {
+                            MoneyMath.mulDivHalfEven(
+                                BigInteger.valueOf(costBase),
+                                BigInteger.valueOf(transferQty),
+                                BigInteger.valueOf(qtyScaled),
+                            ).toLongExactCompat()
+                        }
+                        qtyScaled = remainingQty
+                        costNative -= carriedNative
+                        costBase -= carriedBase
+                        if (qtyScaled == 0L) {
+                            costNative = 0L
+                            costBase = 0L
+                        }
+                    } else if (deltaQty > 0L) {
+                        val addNative = step.costBasisOverrideMinor
+                            ?: step.grossAmountMinor
+                            ?: MoneyMath.calcGrossMinor(deltaQty, step.unitPriceScaled, currency)
+                        val addBase = MoneyMath.convertCurrencyMinor(addNative, currency, baseCurrency, fxMicros)
+                            ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                        qtyScaled += deltaQty
+                        costNative += addNative
+                        costBase += addBase
+                    }
                 }
 
                 "FUND_SUBSCRIBE_PENDING" -> {
@@ -229,8 +401,18 @@ object LedgerEngine {
                     uncapFeeBase += feeTaxBase
                 }
 
-                "DIVIDEND_TAX_ADJUSTMENT", "FEE" -> {
-                    val feeTaxNative = (step.feeMinor + step.taxMinor).takeIf { it > 0L }
+                "DIVIDEND_TAX_ADJUSTMENT" -> {
+                    // Tax refunds carry negative taxMinor/grossAmountMinor: preserve negative sign
+                    // so uncapFeeBase decreases and netRealized increases!
+                    val taxFeeSum = step.feeMinor + step.taxMinor
+                    val feeTaxNative = if (taxFeeSum != 0L) taxFeeSum else (step.grossAmountMinor ?: 0L)
+                    val feeTaxBase = MoneyMath.convertCurrencyMinor(feeTaxNative, currency, baseCurrency, fxMicros)
+                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    uncapFeeBase += feeTaxBase
+                }
+
+                "FEE" -> {
+                    val feeTaxNative = (step.feeMinor + step.taxMinor).takeIf { it != 0L }
                         ?: (step.grossAmountMinor ?: 0L)
                     val feeTaxBase = MoneyMath.convertCurrencyMinor(feeTaxNative, currency, baseCurrency, fxMicros)
                         ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
@@ -388,6 +570,7 @@ object LedgerEngine {
         historicalQuotesByInstrument: Map<String, List<QuoteHistoryRecord>>? = null,
         asOfTimestampUtc: String? = null,
         instruments: List<InstrumentRecord> = emptyList(),
+        fxHistory: Map<String, List<FxHistoryRecord>>? = null,
     ): PortfolioValuationSummary {
         val accountMap = accounts.associateBy { it.id }
         val assetMap = assets.associateBy { it.id }
@@ -432,17 +615,96 @@ object LedgerEngine {
         val missingFxCurrencies = linkedSetOf<String>()
         val quarantinedBuckets = linkedSetOf<String>()
 
-        fun resolveFxToBase(currency: String): Long? {
-            if (currency.equals(baseCurrency, ignoreCase = true)) return MoneyMath.FX_SCALE
-            val direct = fxSnapshots["${currency.uppercase()}/${baseCurrency.uppercase()}"]?.rateMicros
+        val cutoffInstantOrNull = asOfTimestampUtc?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
+        fun resolveDirectOrInverseSpotFx(fromCurrency: String, toCurrency: String): Long? {
+            val from = fromCurrency.trim().uppercase()
+            val to = toCurrency.trim().uppercase()
+            if (from == to) return MoneyMath.FX_SCALE
+            val direct = fxSnapshots["$from/$to"]?.rateMicros
             if (direct != null && direct > 0L) return direct
-            val inverse = fxSnapshots["${baseCurrency.uppercase()}/${currency.uppercase()}"]?.rateMicros
+            val inverse = fxSnapshots["$to/$from"]?.rateMicros
             if (inverse != null && inverse > 0L) {
                 return MoneyMath.mulDivHalfEven(
                     BigInteger.valueOf(MoneyMath.FX_SCALE),
                     BigInteger.valueOf(MoneyMath.FX_SCALE),
                     BigInteger.valueOf(inverse),
-                ).toLongExactCompat()
+                ).toLongExactCompat().takeIf { it > 0L }
+            }
+            return null
+        }
+
+        fun resolveFxToBase(currency: String): Long? {
+            val from = currency.trim().uppercase()
+            val to = baseCurrency.trim().uppercase()
+            val direct = resolveDirectOrInverseSpotFx(from, to)
+            if (direct != null) return direct
+            // Single-hop CNY / USD pivot triangulation matching Desktop accounting.ts
+            for (pivot in listOf("CNY", "USD")) {
+                if (pivot == from || pivot == to) continue
+                val leg1 = resolveDirectOrInverseSpotFx(from, pivot)
+                val leg2 = resolveDirectOrInverseSpotFx(pivot, to)
+                if (leg1 != null && leg2 != null) {
+                    val cross = MoneyMath.mulDivHalfEven(
+                        BigInteger.valueOf(leg1),
+                        BigInteger.valueOf(leg2),
+                        BigInteger.valueOf(MoneyMath.FX_SCALE),
+                    ).toLongExactCompat()
+                    if (cross > 0L) return cross
+                }
+            }
+            return null
+        }
+
+        fun resolveDirectOrInverseHistoricalFx(fromCurrency: String, toCurrency: String, date: String): Long? {
+            val histMap = fxHistory ?: return null
+            val from = fromCurrency.trim().uppercase()
+            val to = toCurrency.trim().uppercase()
+            if (from == to) return MoneyMath.FX_SCALE
+
+            fun latestRate(pair: String): Long? = histMap[pair]
+                ?.asSequence()
+                ?.filter { obs ->
+                    obs.rateDate <= date && obs.rateMicros > 0L && (
+                        cutoffInstantOrNull == null ||
+                            runCatching { !Instant.parse(obs.firstAvailableAt).isAfter(cutoffInstantOrNull) }
+                                .getOrDefault(false)
+                        )
+                }
+                ?.maxWithOrNull(compareBy<FxHistoryRecord> { it.rateDate }.thenBy { it.firstAvailableAt })
+                ?.rateMicros
+
+            val direct = latestRate("$from/$to")
+            if (direct != null) return direct
+            val inverse = latestRate("$to/$from")
+            if (inverse != null) {
+                return MoneyMath.mulDivHalfEven(
+                    BigInteger.valueOf(MoneyMath.FX_SCALE),
+                    BigInteger.valueOf(MoneyMath.FX_SCALE),
+                    BigInteger.valueOf(inverse),
+                ).toLongExactCompat().takeIf { it > 0L }
+            }
+            return null
+        }
+
+        fun resolveHistoricalFxToBase(currency: String, date: String): Long? {
+            if (fxHistory.isNullOrEmpty()) return null
+            val from = currency.trim().uppercase()
+            val to = baseCurrency.trim().uppercase()
+            val direct = resolveDirectOrInverseHistoricalFx(from, to, date)
+            if (direct != null) return direct
+            for (pivot in listOf("CNY", "USD")) {
+                if (pivot == from || pivot == to) continue
+                val leg1 = resolveDirectOrInverseHistoricalFx(from, pivot, date)
+                val leg2 = resolveDirectOrInverseHistoricalFx(pivot, to, date)
+                if (leg1 != null && leg2 != null) {
+                    val cross = MoneyMath.mulDivHalfEven(
+                        BigInteger.valueOf(leg1),
+                        BigInteger.valueOf(leg2),
+                        BigInteger.valueOf(MoneyMath.FX_SCALE),
+                    ).toLongExactCompat()
+                    if (cross > 0L) return cross
+                }
             }
             return null
         }
@@ -480,37 +742,47 @@ object LedgerEngine {
             val isSameCurrency = asset.currency.equals(baseCurrency, ignoreCase = true)
             val missingFx = !isSameCurrency && fxMicros == null
 
-            // Gate #12 (Zero 1:1 FX Fallback):
-            // A same-currency default `txFxRateMicros == 1_000_000` (e.g. CNY trade recorded on a CNY-base
-            // device) MUST NEVER be treated as a 1:1 cross-currency FX rate when viewed under a different
-            // `baseCurrency` (e.g. USD) with no valid FX snapshot!
-            fun resolveEffectiveStepFx(peTxFxMicros: Long): Long? = when {
-                isSameCurrency -> MoneyMath.FX_SCALE
-                peTxFxMicros > 0L && peTxFxMicros != MoneyMath.FX_SCALE -> peTxFxMicros
-                fxMicros != null && fxMicros > 0L -> fxMicros
-                else -> null
+            // Gate #12 (Zero 1:1 FX Fallback) + P1-6:
+            // Only apply stored `txFxRateMicros` when `txBaseCurrency == current baseCurrency`
+            // (which ALSO preserves legitimate 1.0 parity rates such as EUR/USD = 1_000_000L!).
+            // When `baseCurrency` changed or `txBaseCurrency` is absent, NEVER apply an old baseCurrency's
+            // stored `txFxRateMicros`; derive cleanly via historical/spot FX table (with pivot triangulation).
+            fun resolveEffectiveStepFx(pe: PositionEntryRecord, businessDate: String): Long? {
+                if (isSameCurrency) return MoneyMath.FX_SCALE
+                val recordedBase = pe.txBaseCurrency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                if (recordedBase != null && recordedBase == baseCurrency.trim().uppercase() && pe.txFxRateMicros > 0L) {
+                    return pe.txFxRateMicros
+                }
+                return resolveHistoricalFxToBase(asset.currency, businessDate) ?: fxMicros?.takeIf { it > 0L }
             }
 
-            val allStepsHaveBaseFx = isSameCurrency || orderedEntries.all { resolveEffectiveStepFx(it.txFxRateMicros) != null }
+            val allStepsHaveBaseFx = isSameCurrency || orderedEntries.all { pe ->
+                val evt = effectiveEventMap[pe.eventId]!!
+                resolveEffectiveStepFx(pe, evt.businessDate) != null
+            }
             val simBaseCurrency = if (allStepsHaveBaseFx) baseCurrency else asset.currency
             val steps = orderedEntries.map { pe ->
                 val evt = effectiveEventMap[pe.eventId]!!
                 val stepFx = if (allStepsHaveBaseFx) {
-                    resolveEffectiveStepFx(pe.txFxRateMicros) ?: MoneyMath.FX_SCALE
+                    resolveEffectiveStepFx(pe, evt.businessDate) ?: MoneyMath.FX_SCALE
                 } else {
                     MoneyMath.FX_SCALE
                 }
+                val opUpper = evt.eventType.trim().uppercase()
+                val signedQtyOp = opUpper in setOf("CALIBRATION", "CALIBRATE_SHARES", "TRANSFER_INTERNAL")
+                val signedGrossOp = opUpper == "DIVIDEND_TAX_ADJUSTMENT"
                 WacStepInput(
                     id = pe.id,
                     businessDate = evt.businessDate,
                     opType = evt.eventType,
-                    quantityScaled = kotlin.math.abs(pe.quantityDeltaScaled),
+                    quantityScaled = if (signedQtyOp) pe.quantityDeltaScaled else kotlin.math.abs(pe.quantityDeltaScaled),
                     unitPriceScaled = pe.unitPriceScaled,
-                    grossAmountMinor = kotlin.math.abs(pe.grossAmountMinor),
+                    grossAmountMinor = if (signedGrossOp) pe.grossAmountMinor else kotlin.math.abs(pe.grossAmountMinor),
                     feeMinor = pe.feeMinor,
                     taxMinor = pe.taxMinor,
                     txFxRateMicros = stepFx,
                     splitRatioMicros = pe.splitRatioMicros,
+                    costBasisOverrideMinor = pe.costBasisOverrideMinor,
                 )
             }
 
@@ -710,6 +982,7 @@ object LedgerEngine {
         data class CashKey(val accountId: String, val currency: String)
         val cashTotals = linkedMapOf<CashKey, Long>()
         val cashFrozen = linkedMapOf<CashKey, Long>()
+        val cashFrozenPositive = linkedMapOf<CashKey, Long>()
         var netExternalInflowBase = 0L
 
         for (ce in cashEntries) {
@@ -722,12 +995,21 @@ object LedgerEngine {
             cashTotals[key] = (cashTotals[key] ?: 0L) + ce.amountDeltaMinor
             if (ce.settlementStatus == "frozen") {
                 cashFrozen[key] = (cashFrozen[key] ?: 0L) + kotlin.math.abs(ce.amountDeltaMinor)
+                // Negative frozen entries (e.g. pending buy hold) are ALREADY deducted from cashTotals;
+                // only positive frozen credits need to be excluded from spendable availableNative!
+                if (ce.amountDeltaMinor > 0L) {
+                    cashFrozenPositive[key] = (cashFrozenPositive[key] ?: 0L) + ce.amountDeltaMinor
+                }
             }
             if (ce.entryRole in setOf("deposit_withdraw", "contribution_redemption")) {
+                val recordedBase = ce.txBaseCurrency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                val evtDate = effectiveEventMap[ce.eventId]?.businessDate
                 val inflowFx = when {
                     ce.currency.equals(baseCurrency, ignoreCase = true) -> MoneyMath.FX_SCALE
-                    ce.txFxRateMicros > 0L && ce.txFxRateMicros != MoneyMath.FX_SCALE -> ce.txFxRateMicros
-                    else -> resolveFxToBase(ce.currency)
+                    recordedBase != null && recordedBase == baseCurrency.trim().uppercase() && ce.txFxRateMicros > 0L ->
+                        ce.txFxRateMicros
+                    else -> (if (evtDate != null) resolveHistoricalFxToBase(ce.currency, evtDate) else null)
+                        ?: resolveFxToBase(ce.currency)
                 }
                 val convertedInflow = MoneyMath.convertCurrencyMinor(ce.amountDeltaMinor, ce.currency, baseCurrency, inflowFx)
                 if (convertedInflow != null) {
@@ -744,7 +1026,8 @@ object LedgerEngine {
         for ((key, totalNative) in cashTotals) {
             val account = accountMap[key.accountId] ?: continue
             val frozenNative = cashFrozen[key] ?: 0L
-            val availableNative = (totalNative - frozenNative).coerceAtLeast(0L)
+            val frozenPositiveNative = cashFrozenPositive[key] ?: 0L
+            val availableNative = (totalNative - frozenPositiveNative).coerceAtLeast(0L)
             val fxMicros = resolveFxToBase(key.currency)
             val missingFx = !key.currency.equals(baseCurrency, ignoreCase = true) && fxMicros == null
             if (missingFx) {

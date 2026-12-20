@@ -52,6 +52,7 @@ object IntradayOrdering {
         "ADJUSTMENT" to 50,
         "VALUATION" to 50,
         "CALIBRATION" to 50,
+        "CALIBRATE_SHARES" to 50,
         "REVERSAL" to 50,
     )
 

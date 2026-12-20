@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import { getMarketLabels } from '../../../shared/engine/riskExposure'
 import {
   CURRENT_SCHEMA_VERSION,

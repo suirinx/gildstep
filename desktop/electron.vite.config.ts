@@ -22,7 +22,16 @@ export default defineConfig({
           'mcp-stdio-bridge': resolve('src/main/services/mcp/stdioBridge.ts'),
           'quant-backtest-worker': resolve('src/main/services/quant/quantBacktestWorker.ts')
         },
-        external: ['electron', 'node:sqlite', /^node:.*/]
+        external: ['electron', 'node:sqlite', /^node:.*/],
+        output: {
+          manualChunks(id) {
+            const normalized = id.replace(/\\/g, '/')
+            if (normalized.includes('/src/shared/i18n/')) {
+              return 'i18n-core'
+            }
+            return undefined
+          }
+        }
       }
     }
   },
@@ -51,11 +60,35 @@ export default defineConfig({
         output: {
           manualChunks(id) {
             const normalized = id.replace(/\\/g, '/')
-            if (normalized.includes('/src/shared/i18n/locales/en/')) {
+            const coreLocaleFiles = [
+              '/common.json',
+              '/errors.json',
+              '/agent.json',
+              '/alerts.json',
+              '/dialogs.json',
+              '/backend.json',
+              '/services.json',
+              '/planning.json',
+              '/ledger.json',
+              '/market.json',
+              '/taxonomy.json',
+              '/shareCard.json'
+            ]
+            const isCoreLocaleFile = coreLocaleFiles.some((suffix) => normalized.endsWith(suffix))
+            if (
+              normalized.endsWith('/src/shared/i18n/locales/en.ts') ||
+              (normalized.includes('/src/shared/i18n/locales/en/') && !isCoreLocaleFile)
+            ) {
               return 'locale-en'
             }
-            if (normalized.includes('/src/shared/i18n/locales/zh-CN/')) {
+            if (
+              normalized.endsWith('/src/shared/i18n/locales/zh-CN.ts') ||
+              (normalized.includes('/src/shared/i18n/locales/zh-CN/') && !isCoreLocaleFile)
+            ) {
               return 'locale-zh'
+            }
+            if (isCoreLocaleFile && normalized.includes('/src/shared/i18n/locales/')) {
+              return 'locale-core'
             }
             if (normalized.includes('/node_modules/')) {
               if (

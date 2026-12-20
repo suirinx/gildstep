@@ -46,6 +46,26 @@ const COINGECKO_SYMBOL_MAP: Readonly<Record<string, string>> = {
   LTC: 'litecoin'
 }
 
+const KNOWN_CRYPTO_STABLECOINS: ReadonlySet<string> = new Set([
+  'USDT',
+  'USDC',
+  'BUSD',
+  'TUSD',
+  'FDUSD',
+  'PYUSD',
+  'USDD',
+  'USDP',
+  'GUSD',
+  'EURC',
+  'DAI',
+  'USDE',
+  'USD1',
+  'RLUSD',
+  'SUSD',
+  'LUSD',
+  'FRAX'
+])
+
 function extractExplicitCnExchange(upper: string): 'SH' | 'SZ' | 'BJ' | null {
   if (/^SH[.:]?\d{6}$/.test(upper) || /\.(?:SH|SS)$/.test(upper)) return 'SH'
   if (/^SZ[.:]?\d{6}$/.test(upper) || /\.SZ$/.test(upper)) return 'SZ'
@@ -258,9 +278,11 @@ export function normalizeInstrumentIdentity(
       }
       // Strip only explicit delimited US prefix/exchange suffix — never strip "US" from USO/USB!
       let core = raw.replace(/^US[.:]/, '').replace(/\.(?:US|OQ|N|AM|P|K)$/, '')
-      const classHyphenMatch = /^([A-Z]{1,4})-([A-Z])$/.exec(core)
-      if (classHyphenMatch) {
-        core = `${classHyphenMatch[1]}.${classHyphenMatch[2]}`
+      // Normalize single-letter US share-class separators ("BRK B", "BRK-B", "BRK/B") -> "BRK.B"
+      // while leaving preferred shares like "BAC-PL" (2-letter suffix) untouched.
+      const classShareMatch = /^([A-Z]{1,4})(?:\s+|[/-])([A-Z])$/.exec(core)
+      if (classShareMatch) {
+        core = `${classShareMatch[1]}.${classShareMatch[2]}`
       }
       return buildIdentityRecord({
         market,
@@ -421,9 +443,19 @@ export function normalizeInstrumentIdentity(
     }
 
     case 'CRYPTO': {
-      const quoteSuffixMatch = /[-/_](USDT|USDC|USD)$/.exec(raw)
-      const quoteDenom = quoteSuffixMatch?.[1] ?? 'USDT'
-      const standardSymbol = raw.replace(/[-/_](?:USDT|USDC|USD)$/, '').trim()
+      let quoteDenom = 'USDT'
+      let standardSymbol = raw
+      const delimitedQuoteMatch = /^([A-Z0-9]+)[-/_](USDT|USDC|USD)$/.exec(raw)
+      if (delimitedQuoteMatch) {
+        standardSymbol = delimitedQuoteMatch[1].trim()
+        quoteDenom = delimitedQuoteMatch[2]
+      } else if (!KNOWN_CRYPTO_STABLECOINS.has(raw)) {
+        const concatQuoteMatch = /^([A-Z0-9]{2,})(USDT|USDC|USD)$/.exec(raw)
+        if (concatQuoteMatch) {
+          standardSymbol = concatQuoteMatch[1].trim()
+          quoteDenom = concatQuoteMatch[2]
+        }
+      }
       const providerMap: Record<string, string> = {}
       if (standardSymbol.length > 0) {
         providerMap.okx = `${standardSymbol}-${quoteDenom}`

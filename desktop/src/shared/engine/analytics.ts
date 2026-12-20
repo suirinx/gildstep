@@ -3,7 +3,7 @@
 // single-snapshot Sankey conservation, and Static X-Ray / Fee Drag engine.
 // Zero Electron / DOM / SQLite dependencies.
 
-import { tShared } from '../i18n'
+import { tShared } from '../i18n/core'
 import { getAppLocale } from '../i18n/locale'
 import type { AppLocale } from '../i18n/types'
 import type {

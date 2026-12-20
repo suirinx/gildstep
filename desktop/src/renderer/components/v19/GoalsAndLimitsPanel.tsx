@@ -47,7 +47,7 @@ import {
   toMinorUnits
 } from '@shared/engine/money'
 import { computeNextSipDate } from '@shared/engine/wealthPlanner'
-import { formatDate, formatMoney, type AppLocale } from '@shared/i18n'
+import { formatDate, formatMoney, type AppLocale } from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

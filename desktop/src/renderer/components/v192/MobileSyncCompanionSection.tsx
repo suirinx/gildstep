@@ -170,8 +170,24 @@ export function MobileSyncCompanionSection({
   useEffect(() => {
     if (!lanSyncStatus?.running || typeof window === 'undefined') return
     setLanTickNowMs(Date.now())
-    const timer = window.setInterval(() => setLanTickNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setLanTickNowMs(Date.now())
+      }
+    }
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      setLanTickNowMs(Date.now())
+    }, 1000)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      window.clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
   }, [lanSyncStatus?.running])
 
   const lanQrSvgData = useMemo(() => {

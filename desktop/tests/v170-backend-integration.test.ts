@@ -663,11 +663,11 @@ describe('Gildstep v1.7.0 Backend Integration (IPC, Preload, MCP #35, Broker Opt
   })
 
   it('2. exposes getCrossAssetContext IPC + MCP #35 across all 3 access modes with zero PII and fail-open newsflash', async () => {
-    expect(MCP_READ_ONLY_TOOLS).toHaveLength(32)
-    expect(MCP_WRITE_TOOLS).toHaveLength(10)
+    expect(MCP_READ_ONLY_TOOLS).toHaveLength(38)
+    expect(MCP_WRITE_TOOLS).toHaveLength(22)
     expect(MCP_DESTRUCTIVE_TOOLS).toHaveLength(2)
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
-    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
+    expect(Object.keys(MCP_TOOL_METADATA)).toHaveLength(64)
     expect(getMcpToolCategory('get_cross_asset_context')).toBe('read')
 
     let failNewsflash = false

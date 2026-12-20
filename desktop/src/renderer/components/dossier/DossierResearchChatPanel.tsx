@@ -20,7 +20,7 @@ import type {
   SymbolFollowUpResult
 } from '@shared/types/domain'
 import { useTranslation } from 'react-i18next'
-import { formatDate, type AppLocale } from '@shared/i18n'
+import { formatDate, type AppLocale } from '@shared/i18n/runtime'
 import { useSystemText } from '../../i18n'
 import type { AgentStreamState } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'

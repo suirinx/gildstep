@@ -10,7 +10,7 @@ import type {
 } from '@shared/types/domain'
 import { useTranslation } from 'react-i18next'
 import { buildPosteriorWeightsMap } from '@shared/engine/strategyCalibration'
-import { formatDate, formatNumber, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, type AppLocale } from '@shared/i18n/runtime'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'

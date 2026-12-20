@@ -2,10 +2,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { LocaleService } from '../services/localeService'
-import { setAppLocale, tShared } from '../../shared/i18n'
+import { setAppLocale, tShared } from '../../shared/i18n/core'
 import {
   CURRENT_SCHEMA_VERSION,
   type AgentStreamEvent,
+  type AgentTakeoverState,
+  type AgentUiCommand,
+  type AgentUndoActionResult,
   type AlertEventRecord,
   type AppSettings,
   type AssetClass,
@@ -16,6 +19,7 @@ import {
   type DbHealthStatus,
   type FirstradeDropFolderEvent,
   type LanSyncDraftReceivedEvent,
+  type LedgerMutatedEvent,
   type Market,
   type MarketDataSourcePreference,
   type MarketRegimeSnapshot,
@@ -24,6 +28,7 @@ import {
   type ProfileId,
   type ProxyConfig,
   type QuoteRefreshResult,
+  type RuntimeHealthEvent,
   type SchwabOAuthCallbackEvent,
   type SecurityStatus,
   type TrayActionType,
@@ -54,7 +59,7 @@ import { evaluateAlertRules } from '../../shared/engine/alerts'
 import {
   evaluateReserveStatusFromCashMetrics,
   type MultiLensReserveStatus
-} from '../../shared/engine/agentTrajectoryEval'
+} from '../../shared/engine/agentTrajectoryRuntime'
 import { buildCrossAssetContextPure } from '../../shared/engine/crossAssetContext'
 import { normalizeInstrumentIdentity } from '../../shared/engine/instrumentIdentity'
 import { resolveFxRateMicros } from '../../shared/engine/accounting'
@@ -116,10 +121,7 @@ import { DiagnosticsService } from '../services/diagnostics/diagnosticsService'
 import { HealthCenterService } from '../services/diagnostics/healthCenterService'
 import { buildHealthCenterDeps } from '../services/diagnostics/healthCheckDeps'
 import { DecisionWorkbenchService } from '../services/decision/decisionWorkbenchService'
-import {
-  createCustomStrategyStore,
-  type CustomStrategyStore
-} from '../services/quant/customStrategyStore'
+import type { CustomStrategyStore } from '../services/quant/customStrategyStore'
 import { QuantService } from '../services/quant/quantService'
 import { ShortTermDataService } from '../services/shortTerm/shortTermDataService'
 import { PaperTradingDb, resolvePaperTradingDbPath } from '../db/paperTradingDb'
@@ -138,7 +140,12 @@ import { registerAgentAndMcpIpcHandlers } from './registerAgentAndMcpIpc'
 import { registerBrokerLiveIpcHandlers } from './registerBrokerLiveIpc'
 import { registerMobileSyncIpcHandlers } from './registerMobileSyncIpc'
 import { registerDiagnosticsIpcHandlers } from './registerDiagnosticsIpc'
+import { registerAgentRuntimeIpcHandlers } from './registerAgentRuntimeIpc'
 import { registerRound5IpcHandlers, type Round5IpcRuntimeHandle } from './registerRound5Ipc'
+import { restoreFromBackupAtomically } from '../db/backup'
+import { AgentUndoJournal } from '../services/agent/agentUndoJournal'
+import { RuntimeTelemetryHub } from '../services/agent/runtimeTelemetryHub'
+import { UiControlBridge } from '../services/agent/uiControlBridge'
 import {
   AgentFeatureEnhancementService
 } from '../services/agent/agentFeatureEnhancementService'
@@ -147,18 +154,10 @@ import {
   type RedactedWebhookService
 } from '../services/agent/redactedWebhookService'
 import type { SafeStorageLike } from '../services/ocr/ocrService'
-import {
-  createBackupDrillService,
-  type BackupDrillService
-} from '../services/backup/backupDrillService'
-import {
-  createUpdateCheckService,
-  type UpdateCheckService
-} from '../services/updateCheckService'
-import {
-  createAppUpdaterService,
-  type AppUpdaterService
-} from '../services/appUpdaterService'
+import { readLastBackupDrillFromDisk } from '../services/backup/backupDrillReader'
+import type { BackupDrillService } from '../services/backup/backupDrillService'
+import type { UpdateCheckService } from '../services/updateCheckService'
+import type { AppUpdaterService } from '../services/appUpdaterService'
 import {
   createLocalAgentService,
   type AgentAnalysisRiskContext,
@@ -172,7 +171,6 @@ import {
   type TrayPortfolioSummary
 } from '../window/desktopShell'
 import { searchSymbolsUnified } from '../services/quotes/symbolSearchService'
-import { fetchQdiiQuotaBoard } from '../services/quotes/wavecPublicMarketService'
 import {
   createRealtimeTranslationService,
   createSqliteTranslationCache,
@@ -262,6 +260,10 @@ export interface RendererEventBroadcaster {
   sendBrokerTradeApprovalRequested?: (approval: BrokerPendingTradeApproval) => void
   sendBrokerIbkrRepliesUpdated?: (replies: PendingIbkrReplyChallenge[]) => void
   sendLanDraftReceived?: (event: LanSyncDraftReceivedEvent) => void
+  sendLedgerMutated?: (event: LedgerMutatedEvent) => void
+  sendAgentUiCommand?: (command: AgentUiCommand) => void
+  sendAgentTakeoverState?: (state: AgentTakeoverState) => void
+  sendRuntimeHealthEvent?: (event: RuntimeHealthEvent) => void
 }
 
 export interface WebContentsSenderLike {
@@ -296,7 +298,11 @@ export function createWindowEventBroadcaster(
       emit(IPC_EVENTS.BROKER_TRADE_APPROVAL_REQUESTED, approval),
     sendBrokerIbkrRepliesUpdated: (replies) =>
       emit(IPC_EVENTS.BROKER_IBKR_REPLIES_UPDATED, replies),
-    sendLanDraftReceived: (event) => emit(IPC_EVENTS.SYNC_LAN_DRAFT_RECEIVED, event)
+    sendLanDraftReceived: (event) => emit(IPC_EVENTS.SYNC_LAN_DRAFT_RECEIVED, event),
+    sendLedgerMutated: (event) => emit(IPC_EVENTS.LEDGER_MUTATED, event),
+    sendAgentUiCommand: (command) => emit(IPC_EVENTS.AGENT_UI_COMMAND, command),
+    sendAgentTakeoverState: (state) => emit(IPC_EVENTS.AGENT_TAKEOVER_STATE, state),
+    sendRuntimeHealthEvent: (event) => emit(IPC_EVENTS.RUNTIME_HEALTH_EVENT, event)
   }
 }
 
@@ -322,14 +328,20 @@ export interface RegisterIpcDependencies {
   ocrService?: OcrService
   mcpService?: McpService
   emergencyKitService?: EmergencyKitService
+  getEmergencyKitService?: () => Promise<EmergencyKitService>
   syncRuntime?: DesktopSyncRuntime
   brokerSyncService?: BrokerSyncService
   brokerLiveHubService?: BrokerLiveHubService
   backupDrillService?: BackupDrillService
+  getBackupDrillService?: () => Promise<BackupDrillService>
   updateCheckService?: UpdateCheckService
   appUpdaterService?: AppUpdaterService
+  getAppUpdaterService?: () => Promise<AppUpdaterService>
   localAgentService?: LocalAgentService
   redactedWebhookService?: RedactedWebhookService
+  runtimeTelemetryHub?: RuntimeTelemetryHub
+  agentUndoJournal?: AgentUndoJournal
+  uiControlBridge?: UiControlBridge
   safeStorage?: SafeStorageLike | null
   notifier: PrivacyNotifier
   scheduler?: Pick<BackgroundScheduler, 'pause' | 'resume' | 'updateQuoteInterval'> & {
@@ -358,15 +370,26 @@ export interface RegisteredIpcRuntime {
   getQuantService: () => QuantService
   getShortTermDataService: () => ShortTermDataService
   getAutoExecutionService: () => AutoExecutionService
-  getAppUpdaterService: () => AppUpdaterService
+  getAppUpdaterService: () => AppUpdaterService | null
   getFundamentalsMacroService: () => FundamentalsMacroService
   getMarketBreadthService: () => MarketBreadthService
   getSymbolCatalystService: () => SymbolCatalystService
-  getCustomStrategyStore: () => CustomStrategyStore
+  getCustomStrategyStore: () => CustomStrategyStore | null
   getBrokerSyncService: () => BrokerSyncService
   getBrokerLiveHubService: () => BrokerLiveHubService
   getRedactedWebhookService: () => RedactedWebhookService
+  getRuntimeTelemetryHub: () => RuntimeTelemetryHub
+  getAgentUndoJournal: () => AgentUndoJournal
+  getUiControlBridge: () => UiControlBridge
   getRound5Runtime: () => Round5IpcRuntimeHandle
+  markLedgerMutated: () => void
+  createMaintenanceRepo: () => PortfolioMaintenanceRepository
+  restoreVerifiedBackupForMcp: (input: {
+    backupPath: string
+    reason?: string
+  }) => Promise<Record<string, unknown>>
+  undoAgentActionForMcp: (input?: { entryId?: string }) => Promise<AgentUndoActionResult>
+  resetDemoProfileForMcp: (input?: { reason?: string }) => Promise<Record<string, unknown>>
   refreshQuotesAndEvaluateAlerts: () => Promise<QuoteRefreshResult>
   evaluateAlertsAndNotify: () => Promise<{ triggeredCount: number; events: AlertEventRecord[] }>
   markProxyOutageBlocked: (reason?: string) => void
@@ -427,7 +450,8 @@ function normalizeErrorForGuard(err: unknown): never {
       code === 'PROXY_UNREACHABLE' ||
       code === 'IO_ERROR' ||
       code === 'CANCELLED' ||
-      code === 'LOCKED'
+      code === 'LOCKED' ||
+      code === 'AGENT_TAKEOVER_PAUSED'
     ) {
       throw new GuardIpcError(code, err.message)
     }
@@ -570,15 +594,21 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     customStrategyStore: providedCustomStrategyStore,
     ocrService,
     mcpService,
-    emergencyKitService,
+    emergencyKitService: providedEmergencyKitService,
+    getEmergencyKitService: providedGetEmergencyKitService,
     syncRuntime: providedSyncRuntime,
     brokerSyncService: providedBrokerSyncService,
     brokerLiveHubService: providedBrokerLiveHubService,
     backupDrillService: providedBackupDrillService,
+    getBackupDrillService: providedGetBackupDrillService,
     updateCheckService: providedUpdateCheckService,
     appUpdaterService: providedAppUpdaterService,
+    getAppUpdaterService: providedGetAppUpdaterService,
     localAgentService: providedLocalAgentService,
     redactedWebhookService: providedRedactedWebhookService,
+    runtimeTelemetryHub: providedRuntimeTelemetryHub,
+    agentUndoJournal: providedAgentUndoJournal,
+    uiControlBridge: providedUiControlBridge,
     safeStorage: providedSafeStorage,
     notifier,
     scheduler,
@@ -591,6 +621,19 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     onSafeLog
   } = deps
   const nowProvider = deps.nowProvider ?? (() => new Date())
+  const runtimeTelemetryHub =
+    providedRuntimeTelemetryHub ?? new RuntimeTelemetryHub({ nowProvider })
+  const uiControlBridge =
+    providedUiControlBridge ?? new UiControlBridge({ nowProvider })
+  quoteService.setTelemetryEmitter?.((ev) => {
+    runtimeTelemetryHub.emit({
+      kind: ev.kind,
+      code: ev.code,
+      source: ev.source,
+      market: ev.market,
+      symbol: ev.symbol
+    })
+  })
   const brokerSyncService =
     providedBrokerSyncService ??
     new BrokerSyncService({
@@ -716,7 +759,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     brokerSyncService.invalidatePreviews()
     brokerLiveHubService.abortAllInFlight()
     localAgentService.cancelRun()
-    backupDrillService.clearSelectionTokens()
+    materializedBackupDrillService?.clearSelectionTokens()
   }
 
   const readCurrentDbLedgerGeneration = (): number => {
@@ -843,11 +886,28 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     return mcpService
   }
 
-  const requireEmergencyKitService = (): EmergencyKitService => {
-    if (!emergencyKitService) {
-      throw new GuardIpcError('INTERNAL_ERROR', 'Emergency Kit service is not configured')
+  let materializedEmergencyKitService: EmergencyKitService | null =
+    providedEmergencyKitService ?? null
+  let pendingEmergencyKitLoad: Promise<EmergencyKitService> | null = null
+  const getEmergencyKitService = async (): Promise<EmergencyKitService> => {
+    if (materializedEmergencyKitService) return materializedEmergencyKitService
+    if (!pendingEmergencyKitLoad) {
+      pendingEmergencyKitLoad = (
+        providedGetEmergencyKitService
+          ? providedGetEmergencyKitService()
+          : import('../services/emergency/emergencyKitService').then(
+              ({ EmergencyKitService }) => new EmergencyKitService()
+            )
+      )
+        .then((svc) => {
+          materializedEmergencyKitService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingEmergencyKitLoad = null
+        })
     }
-    return emergencyKitService
+    return pendingEmergencyKitLoad
   }
 
   const syncRuntime: DesktopSyncRuntime =
@@ -863,6 +923,22 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       onSafeLog,
       openExternalUrl
     })
+  syncRuntime.setTelemetryEmitter?.((ev) => {
+    runtimeTelemetryHub.emit({
+      kind: ev.kind,
+      code: ev.code,
+      source: ev.source,
+      count: ev.count
+    })
+  })
+  brokerLiveHubService.setTelemetryEmitter?.((ev) => {
+    runtimeTelemetryHub.emit({
+      kind: ev.kind,
+      code: ev.code,
+      source: ev.source,
+      symbol: ev.symbol
+    })
+  })
 
   const revokeAllCsvSessions = (): void => {
     clearPortfolioCsvSessions()
@@ -903,17 +979,33 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       sessionClient: quoteSessionClient,
       nowProvider
     })
-  const customStrategyStore =
-    providedCustomStrategyStore ??
-    createCustomStrategyStore({
-      storageDir: storagePaths.securityDir,
-      nowProvider
-    })
+  let materializedCustomStrategyStore: CustomStrategyStore | null =
+    providedCustomStrategyStore ?? null
+  let pendingCustomStrategyStoreLoad: Promise<CustomStrategyStore> | null = null
+  const getCustomStrategyStore = async (): Promise<CustomStrategyStore> => {
+    if (materializedCustomStrategyStore) return materializedCustomStrategyStore
+    if (!pendingCustomStrategyStoreLoad) {
+      pendingCustomStrategyStoreLoad = import('../services/quant/customStrategyStore')
+        .then(({ createCustomStrategyStore }) => {
+          const store = createCustomStrategyStore({
+            storageDir: storagePaths.securityDir,
+            nowProvider
+          })
+          materializedCustomStrategyStore = store
+          return store
+        })
+        .finally(() => {
+          pendingCustomStrategyStoreLoad = null
+        })
+    }
+    return pendingCustomStrategyStoreLoad
+  }
   const quantService = new QuantService({
     cacheDb: marketCacheDb,
     ohlcvService,
     fundamentalsMacroService,
-    customStrategyStore,
+    customStrategyStore: providedCustomStrategyStore ?? null,
+    getCustomStrategyStore,
     nowProvider
   })
   const shortTermDataService = new ShortTermDataService({
@@ -1027,40 +1119,90 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   // Build initial repositories if ProfileManager already opened a healthy DB
   rebuildRepositories()
 
-  // v0.7 services (use injected instances from main/index.ts, or create clean defaults for tests)
-  const backupDrillService: BackupDrillService =
-    providedBackupDrillService ??
-    createBackupDrillService({
-      getPaths: () => storagePaths,
-      getProfile: () => profileManager.getActiveProfile(),
-      securityDir: storagePaths.securityDir,
-      getSecuritySnapshot: () => ({
-        sessionEpoch: guard.getEpoch(),
-        ledgerGeneration: guard.getLedgerGeneration(),
-        isLocked: guard.isLocked()
-      }),
-      now: nowProvider
-    })
-  setBackupDrillReader(() => backupDrillService.getLastDrill())
+  // v0.7 cold-path services: lazily dynamically imported on first invocation to trim startup chunk & heap.
+  let materializedBackupDrillService: BackupDrillService | null =
+    providedBackupDrillService ?? null
+  let pendingBackupDrillLoad: Promise<BackupDrillService> | null = null
+  const getBackupDrillService = async (): Promise<BackupDrillService> => {
+    if (materializedBackupDrillService) return materializedBackupDrillService
+    if (!pendingBackupDrillLoad) {
+      pendingBackupDrillLoad = (
+        providedGetBackupDrillService
+          ? providedGetBackupDrillService()
+          : import('../services/backup/backupDrillService').then(({ createBackupDrillService }) =>
+              createBackupDrillService({
+                getPaths: () => storagePaths,
+                getProfile: () => profileManager.getActiveProfile(),
+                securityDir: storagePaths.securityDir,
+                getSecuritySnapshot: () => ({
+                  sessionEpoch: guard.getEpoch(),
+                  ledgerGeneration: guard.getLedgerGeneration(),
+                  isLocked: guard.isLocked()
+                }),
+                now: nowProvider
+              })
+            )
+      )
+        .then((svc) => {
+          materializedBackupDrillService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingBackupDrillLoad = null
+        })
+    }
+    return pendingBackupDrillLoad
+  }
+  const readLastBackupDrill = () =>
+    materializedBackupDrillService
+      ? materializedBackupDrillService.getLastDrill()
+      : readLastBackupDrillFromDisk(storagePaths.securityDir, profileManager.getActiveProfile())
+  setBackupDrillReader(readLastBackupDrill)
 
-  const updateCheckService: UpdateCheckService =
-    providedUpdateCheckService ??
-    createUpdateCheckService({
-      getCurrentVersion: () => appVersion,
-      now: nowProvider
-    })
-
-  const appUpdaterService: AppUpdaterService =
-    providedAppUpdaterService ??
-    createAppUpdaterService({
-      securityDir: storagePaths.securityDir,
-      updatesDir: path.join(storagePaths.userDataDir, 'updates'),
-      isPortableRuntime: () =>
-        Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR),
-      checkForUpdate: (input) => updateCheckService.checkForUpdate(input),
-      openFolder: openPathInOsExplorer,
-      now: nowProvider
-    })
+  let materializedUpdateCheckService: UpdateCheckService | null =
+    providedUpdateCheckService ?? null
+  let materializedAppUpdaterService: AppUpdaterService | null =
+    providedAppUpdaterService ?? null
+  let pendingAppUpdaterLoad: Promise<AppUpdaterService> | null = null
+  const getAppUpdaterServiceAsync = async (): Promise<AppUpdaterService> => {
+    if (materializedAppUpdaterService) return materializedAppUpdaterService
+    if (!pendingAppUpdaterLoad) {
+      pendingAppUpdaterLoad = (
+        providedGetAppUpdaterService
+          ? providedGetAppUpdaterService()
+          : Promise.all([
+              materializedUpdateCheckService
+                ? Promise.resolve(materializedUpdateCheckService)
+                : import('../services/updateCheckService').then(({ createUpdateCheckService }) => {
+                    materializedUpdateCheckService = createUpdateCheckService({
+                      getCurrentVersion: () => appVersion,
+                      now: nowProvider
+                    })
+                    return materializedUpdateCheckService
+                  }),
+              import('../services/appUpdaterService')
+            ]).then(([updateCheckSvc, { createAppUpdaterService }]) =>
+              createAppUpdaterService({
+                securityDir: storagePaths.securityDir,
+                updatesDir: path.join(storagePaths.userDataDir, 'updates'),
+                isPortableRuntime: () =>
+                  Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR),
+                checkForUpdate: (input) => updateCheckSvc.checkForUpdate(input),
+                openFolder: openPathInOsExplorer,
+                now: nowProvider
+              })
+            )
+      )
+        .then((svc) => {
+          materializedAppUpdaterService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingAppUpdaterLoad = null
+        })
+    }
+    return pendingAppUpdaterLoad
+  }
 
   // v1.7.1 Safe non-PII cross-asset macro & 3-state personal risk guardrail context assembler for Local Agent runs
   const assembleAgentCrossAssetAndRiskContext = (args?: {
@@ -1773,8 +1915,29 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       mcpService?.invalidateTokensOnContextChange?.('lock')
       brokerLiveHubService.revokeAllPendingApprovals('app_locked')
       syncRuntime.onDeviceLockedOrSleep()
+      uiControlBridge.resetOnLock()
     }
     broadcaster.sendLockStateChanged(status)
+  })
+  const unsubRuntimeTelemetry = runtimeTelemetryHub.subscribe((ev) => {
+    if (!guard.isLocked()) {
+      broadcaster.sendRuntimeHealthEvent?.(ev)
+    }
+  })
+  const unsubUiCommands = uiControlBridge.onUiCommand((cmd) => {
+    if (!guard.isLocked()) {
+      broadcaster.sendAgentUiCommand?.(cmd)
+    }
+  })
+  const unsubTakeoverState = uiControlBridge.onTakeoverStateChanged((st) => {
+    if (!guard.isLocked()) {
+      broadcaster.sendAgentTakeoverState?.(st)
+    }
+  })
+  const unsubLedgerMutated = uiControlBridge.onLedgerMutated((ev) => {
+    if (!guard.isLocked()) {
+      broadcaster.sendLedgerMutated?.(ev)
+    }
   })
   const unsubPrivacy = guard.onPrivacyBlurChanged((blur) => {
     broadcaster.sendPrivacyBlurChanged(blur)
@@ -1816,9 +1979,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     handler: (payload: unknown, ctx: GuardedIpcContext) => Promise<T> | T
   ): void => {
     registeredChannels.push(channel)
-    ipcMain.handle(channel, (event, payload, rawClientCtx) => {
+    ipcMain.handle(channel, async (event, payload, rawClientCtx) => {
       const clientCtx = opts.allowStaleContext ? null : parseClientContext(rawClientCtx)
-      return guard.runGuardedIpc(
+      const ipcRes = await guard.runGuardedIpc(
         event,
         {
           channel,
@@ -1867,6 +2030,22 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
           }
         }
       )
+      if (
+        !ipcRes.ok &&
+        (ipcRes.error === 'INTERNAL_ERROR' ||
+          ipcRes.error === 'OVERSELL_ERROR' ||
+          ipcRes.error === 'DB_READONLY_CORRUPTED' ||
+          ipcRes.error === 'DB_FILE_LOCKED' ||
+          ipcRes.error === 'DB_SCHEMA_TOO_NEW' ||
+          ipcRes.error === 'DB_ENGINE_UNAVAILABLE')
+      ) {
+        runtimeTelemetryHub.emit({
+          kind: 'ipc_error',
+          code: ipcRes.error,
+          source: channel
+        })
+      }
+      return ipcRes
     })
   }
 
@@ -2208,10 +2387,11 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     scheduler,
     mcpService,
     requireMcpService,
-    requireEmergencyKitService,
+    getEmergencyKitService,
     syncRuntime,
-    backupDrillService,
-    appUpdaterService,
+    getBackupDrillService,
+    readLastBackupDrill,
+    getAppUpdaterService: getAppUpdaterServiceAsync,
     openExternalUrl,
     onSafeLog
   })
@@ -2365,7 +2545,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     symbolCatalystService,
     realtimeTranslationService,
     isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed,
-    customStrategyStore,
+    getCustomStrategyStore,
     brokerSyncService,
     broadcaster,
     dialogs,
@@ -2624,6 +2804,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
           return []
         }
       })()
+      const { fetchQdiiQuotaBoard } = await import('../services/quotes/wavecPublicMarketService')
       if (proxyOutageBlocked) {
         return fetchQdiiQuotaBoard({
           priorityFundCodes: heldCodes,
@@ -2755,6 +2936,139 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   quoteService.setMarketDataSourcePreferenceProvider?.(getActiveMarketDataSourcePreference)
   ohlcvService.setMarketDataSourcePreferenceProvider?.(getActiveMarketDataSourcePreference)
 
+  const agentUndoJournal =
+    providedAgentUndoJournal ??
+    new AgentUndoJournal({
+      storagePaths,
+      getActiveProfile: () => profileManager.getActiveProfile(),
+      getCurrentEngine: () => profileManager.getCurrentEngine(),
+      getCurrentDbHealth: () => guard.getDbHealth(),
+      writeGate: writeGateBridge,
+      isPrivacyBlurred: () => guard.isPrivacyBlurred(),
+      nowProvider,
+      onRestored: async ({ profile, engine, health, entry }) => {
+        revokeAllCsvSessions()
+        profileManager.adoptRestoredEngine(profile, engine, health)
+        guard.setDbHealth('healthy')
+        rebuildRepositories()
+        const nextGen = guard.bumpLedgerGeneration()
+        markLedgerMutated()
+        broadcaster.sendDbHealthChanged(getDbHealthStatus())
+        uiControlBridge.notifyLedgerMutated({
+          reason: `undo:${entry.toolName}`,
+          source: 'undo',
+          ledgerGeneration: nextGen,
+          undoEntryId: entry.entryId
+        })
+        const nextUndoable = agentUndoJournal.getLatestUndoableEntry(profile)
+        uiControlBridge.completeTask({
+          lastUndoEntryId: nextUndoable?.entryId ?? null,
+          lastUndoSummaryZh: nextUndoable?.summaryZh ?? null,
+          lastUndoSummaryEn: nextUndoable?.summaryEn ?? null
+        })
+        return { ledgerGeneration: nextGen }
+      }
+    })
+
+  registerAgentRuntimeIpcHandlers({
+    register,
+    guard,
+    requireRepos,
+    getEngine: () => profileManager.getCurrentEngine(),
+    ohlcvService,
+    runtimeTelemetryHub,
+    agentUndoJournal,
+    uiControlBridge,
+    markLedgerMutated,
+    runExclusiveDbLifecycle,
+    getUpcomingEarnings: () => round5Runtime.getCachedUsTop50Earnings(),
+    nowProvider,
+    onSafeLog
+  })
+
+  const undoAgentActionForMcp = async (input?: {
+    entryId?: string
+  }): Promise<AgentUndoActionResult> =>
+    runExclusiveDbLifecycle(async () => {
+      const res = await agentUndoJournal.undoAction(input?.entryId)
+      try {
+        if (repositories && guard.getDbHealth() === 'healthy' && guard.getWriteGate() === 'open') {
+          const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
+          repositories.obligations.ensureMonthlyInstances(todayIso)
+        }
+      } catch {
+        // Best-effort monthly instance refresh after WriteGate reopens
+      }
+      onSafeLog?.('mcp_agent_undo_action_restored', res.entry.toolName)
+      return res
+    })
+
+  const restoreVerifiedBackupForMcp = async (input: {
+    backupPath: string
+    reason?: string
+  }): Promise<Record<string, unknown>> =>
+    runExclusiveDbLifecycle(async () => {
+      const activeProfile = profileManager.getActiveProfile()
+      const currentEngine = profileManager.getCurrentEngine()
+      const currentDbHealth = guard.getDbHealth()
+      let nextGen = guard.getLedgerGeneration()
+      await restoreFromBackupAtomically({
+        sourcePath: input.backupPath,
+        paths: storagePaths,
+        profile: activeProfile,
+        writeGate: writeGateBridge,
+        currentEngine,
+        currentDbHealth,
+        onBeforeReleaseWriteGate: ({ engine, health }) => {
+          revokeAllCsvSessions()
+          profileManager.adoptRestoredEngine(activeProfile, engine, health)
+          guard.setDbHealth('healthy')
+          rebuildRepositories()
+          nextGen = guard.bumpLedgerGeneration()
+          markLedgerMutated()
+          broadcaster.sendDbHealthChanged(getDbHealthStatus())
+          uiControlBridge.notifyLedgerMutated({
+            reason: 'mcp_restore_verified_backup',
+            source: 'mcp',
+            ledgerGeneration: nextGen
+          })
+        }
+      })
+      if (repositories && guard.getDbHealth() === 'healthy' && guard.getWriteGate() === 'open') {
+        const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
+        repositories.obligations.ensureMonthlyInstances(todayIso)
+      }
+      return {
+        restored: true,
+        profile: activeProfile,
+        ledgerGeneration: nextGen
+      }
+    })
+
+  const resetDemoProfileForMcp = async (): Promise<Record<string, unknown>> =>
+    runExclusiveDbLifecycle(async () => {
+      const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
+      const openRes = profileManager.resetDemoProfile({
+        demoAnchorDate: todayIso,
+        locale: locale()
+      })
+      agentUndoJournal.clearProfile('demo')
+      guard.setDbHealth(openRes.health.state)
+      rebuildRepositories()
+      const nextGen = guard.bumpLedgerGeneration()
+      if (openRes.health.state === 'healthy') {
+        guard.releaseWriteGate()
+      } else {
+        guard.freezeReadOnly()
+      }
+      markLedgerMutated()
+      broadcaster.sendDbHealthChanged(getDbHealthStatus())
+      return {
+        reset: true,
+        ledgerGeneration: nextGen
+      }
+    })
+
   return {
     channels: registeredChannels,
     getRepositories: () => repositories,
@@ -2768,15 +3082,23 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getQuantService: () => quantService,
     getShortTermDataService: () => shortTermDataService,
     getAutoExecutionService: () => getProfileExecutionService(profileManager.getActiveProfile()),
-    getAppUpdaterService: () => appUpdaterService,
+    getAppUpdaterService: () => materializedAppUpdaterService,
     getFundamentalsMacroService: () => fundamentalsMacroService,
     getMarketBreadthService: () => marketBreadthService,
     getSymbolCatalystService: () => symbolCatalystService,
-    getCustomStrategyStore: () => customStrategyStore,
+    getCustomStrategyStore: () => materializedCustomStrategyStore,
     getBrokerSyncService: () => brokerSyncService,
     getBrokerLiveHubService: () => brokerLiveHubService,
     getRedactedWebhookService: () => redactedWebhookService,
+    getRuntimeTelemetryHub: () => runtimeTelemetryHub,
+    getAgentUndoJournal: () => agentUndoJournal,
+    getUiControlBridge: () => uiControlBridge,
     getRound5Runtime: () => round5Runtime,
+    markLedgerMutated,
+    createMaintenanceRepo,
+    restoreVerifiedBackupForMcp,
+    undoAgentActionForMcp,
+    resetDemoProfileForMcp,
     refreshQuotesAndEvaluateAlerts,
     evaluateAlertsAndNotify,
     markProxyOutageBlocked: (reason?: string) => {
@@ -2796,7 +3118,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       brokerLiveHubService.dispose()
       void syncRuntime.dispose()
       previewInvalidationCallbacks.clear()
-      appUpdaterService.cancelDownload()
+      materializedAppUpdaterService?.cancelDownload()
       mcpService?.revokeAllInFlight('ipc_disposed')
       try {
         ownedMarketCacheDb?.close()
@@ -2817,6 +3139,10 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       unsubSchwabCallback()
       unsubBrokerTradeApproval()
       unsubBrokerIbkrReplies?.()
+      unsubRuntimeTelemetry()
+      unsubUiCommands()
+      unsubTakeoverState()
+      unsubLedgerMutated()
       if (typeof ipcMain.removeHandler === 'function') {
         for (const channel of registeredChannels) {
           ipcMain.removeHandler(channel)

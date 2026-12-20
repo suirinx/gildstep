@@ -1,4 +1,4 @@
-import { getAppLocale, tShared, type AppLocale } from '../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../shared/i18n/core'
 import type { ProfileId } from '../../shared/types/domain'
 
 export type SafeNotificationCategory =

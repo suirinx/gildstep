@@ -137,17 +137,30 @@ export function TailscalePairingModal({
     let cancelled = false
 
     const pollOnce = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
       void syncApi.getPairingSas({ pairingSessionId: activeSessionId }).then((res) => {
         if (cancelled || !res.ok || !res.data?.sasCode) return
         setLiveSasCode(res.data.sasCode)
       })
     }
 
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        pollOnce()
+      }
+    }
+
     pollOnce()
     const timer = window.setInterval(pollOnce, 1000)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
     }
   }, [isOpen, sasCode, activeSessionId, sasConfirmed])
 

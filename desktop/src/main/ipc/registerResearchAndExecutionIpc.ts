@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { tShared, type AppLocale } from '../../shared/i18n'
+import { tShared, type AppLocale } from '../../shared/i18n/core'
 import type { RuleQuoteInput } from '../../shared/engine/autoExecution'
 import {
   areSameInstrument,
@@ -10,20 +10,7 @@ import {
 import { getLatestClosedTradeDate } from '../../shared/engine/marketCalendar'
 import { PRICE_SCALE, fromMinorUnits, fromScaledPrice, fromScaledQty } from '../../shared/engine/money'
 import { resolveInstrumentQueryPure } from '../../shared/engine/nameToCodeResolver'
-import { parseOcrWatchlistCandidates } from '../../shared/engine/ocrParser'
-import {
-  GOLDEN_AGENT_EVAL_SCENARIOS,
-  runAgentTrajectoryEvalSuite
-} from '../../shared/engine/agentTrajectoryEval'
 import { buildCrossAssetContextPure } from '../../shared/engine/crossAssetContext'
-import {
-  computeBayesianStrategyCredibilityPure,
-  reassessActiveSignalsPure
-} from '../../shared/engine/strategyCalibration'
-import {
-  evaluateCustomStrategiesPure,
-  evaluateDeclarativeStrategiesPure
-} from '../../shared/engine/strategyRegistry'
 import {
   IPC_CHANNELS,
   type FetchBrokerSyncPreviewInput,
@@ -170,7 +157,8 @@ export interface RegisterResearchAndExecutionIpcDeps {
   symbolCatalystService: SymbolCatalystService
   realtimeTranslationService?: RealtimeTranslationService
   isTranslationNetworkAllowed?: () => boolean
-  customStrategyStore: CustomStrategyStore
+  customStrategyStore?: CustomStrategyStore
+  getCustomStrategyStore?: () => Promise<CustomStrategyStore>
   brokerSyncService: BrokerSyncService
   broadcaster?: Pick<
     RendererEventBroadcaster,
@@ -401,13 +389,19 @@ export function registerResearchAndExecutionIpcHandlers(
     fundamentalsMacroService,
     marketBreadthService,
     symbolCatalystService,
-    customStrategyStore,
+    customStrategyStore: providedCustomStrategyStore,
+    getCustomStrategyStore: providedGetCustomStrategyStore,
     brokerSyncService,
     broadcaster,
     dialogs,
     localAgentService,
     onSafeLog
   } = deps
+  const getCustomStrategyStore = async (): Promise<CustomStrategyStore> => {
+    if (providedCustomStrategyStore) return providedCustomStrategyStore
+    if (providedGetCustomStrategyStore) return providedGetCustomStrategyStore()
+    throw new GuardIpcError('INTERNAL_ERROR', 'Custom strategy store is not configured')
+  }
   const nowProvider = deps.nowProvider ?? (() => new Date())
 
   // P1-28: Short-TTL bounded preview token registry for OCR Watchlist batch import
@@ -751,6 +745,7 @@ export function registerResearchAndExecutionIpcHandlers(
     const ledgerMutationRevision = getLedgerMutationRevision()
     const rawTextHash = crypto.createHash('sha256').update(parsed.rawText, 'utf-8').digest('hex')
 
+    const { parseOcrWatchlistCandidates } = await import('../../shared/engine/ocrParser')
     const candidates = parseOcrWatchlistCandidates(parsed.rawText)
     const existing = repos.portfolio.listWatchlist()
     const existingKeys = new Set<string>(
@@ -1178,7 +1173,7 @@ export function registerResearchAndExecutionIpcHandlers(
   register(
     IPC_CHANNELS.STRATEGIES_EVALUATE_INSTRUMENT,
     {},
-    (payload): InstrumentStrategiesAndPatternsResult => {
+    async (payload): Promise<InstrumentStrategiesAndPatternsResult> => {
       const parsed = evaluateInstrumentStrategiesSchema.parse(payload)
       const ohlcv = (() => {
         try {
@@ -1257,8 +1252,11 @@ export function registerResearchAndExecutionIpcHandlers(
         locale: locale(),
         nowIso: nowProvider().toISOString()
       }
+      const { evaluateCustomStrategiesPure, evaluateDeclarativeStrategiesPure } = await import(
+        '../../shared/engine/strategyRegistry'
+      )
       const baseResult = evaluateDeclarativeStrategiesPure(evalInput)
-      const customDefs = customStrategyStore.getCustomStrategies()
+      const customDefs = (await getCustomStrategyStore()).getCustomStrategies()
       if (customDefs.length === 0) {
         return baseResult
       }
@@ -1273,7 +1271,7 @@ export function registerResearchAndExecutionIpcHandlers(
   register(
     IPC_CHANNELS.STRATEGIES_GET_CALIBRATION_AND_REASSESS,
     {},
-    (): StrategyCalibrationAndReassessmentResult => {
+    async (): Promise<StrategyCalibrationAndReassessmentResult> => {
       const repos = requireRepos()
       const nowIso = nowProvider().toISOString()
       const stats = repos.portfolio.agentResearch.getSignalStats()
@@ -1322,6 +1320,9 @@ export function registerResearchAndExecutionIpcHandlers(
         }
       }
 
+      const { computeBayesianStrategyCredibilityPure, reassessActiveSignalsPure } = await import(
+        '../../shared/engine/strategyCalibration'
+      )
       return {
         credibility: computeBayesianStrategyCredibilityPure(stats, {
           locale: locale(),
@@ -1421,7 +1422,7 @@ export function registerResearchAndExecutionIpcHandlers(
         throw new GuardIpcError('INTERNAL_ERROR', 'Directory picker dialog is unavailable')
       }
       const picked = await dialogs.showOpenDirectoryDialog({
-        title: tShared(locale(), 'settings:brokerSync.pickFolderBtn')
+        title: tShared(locale(), 'dialogs:brokerPickFolder')
       })
       ctx.assertStillAuthorized()
       if (picked.canceled || !picked.filePaths[0]) {
@@ -1437,7 +1438,7 @@ export function registerResearchAndExecutionIpcHandlers(
 
     if (parsed.pickFile === true) {
       const picked = await dialogs.showOpenDialog({
-        title: tShared(locale(), 'settings:brokerSync.importFileBtn'),
+        title: tShared(locale(), 'dialogs:brokerImportFile'),
         filters: [
           {
             name: 'Broker Exports (.csv, .xml, .json, .ofx, .qfx)',
@@ -1530,8 +1531,11 @@ export function registerResearchAndExecutionIpcHandlers(
   register(
     IPC_CHANNELS.AGENT_RUN_TRAJECTORY_EVAL,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    (payload) => {
+    async (payload) => {
       const parsed = runAgentTrajectoryEvalSchema.parse(payload)
+      const { GOLDEN_AGENT_EVAL_SCENARIOS, runAgentTrajectoryEvalSuite } = await import(
+        '../../shared/engine/agentTrajectoryEvalSuite'
+      )
       if (parsed?.scenarioIds && parsed.scenarioIds.length > 0) {
         const wanted = new Set(parsed.scenarioIds)
         const selected = GOLDEN_AGENT_EVAL_SCENARIOS.filter((s) => wanted.has(s.id))
@@ -1561,33 +1565,45 @@ export function registerResearchAndExecutionIpcHandlers(
     return result
   })
 
-  register(IPC_CHANNELS.QUANT_LIST_CUSTOM_STRATEGIES, { allowWhenDbUnhealthy: true }, () =>
-    customStrategyStore.list()
+  register(IPC_CHANNELS.QUANT_LIST_CUSTOM_STRATEGIES, { allowWhenDbUnhealthy: true }, async () =>
+    (await getCustomStrategyStore()).list()
   )
 
-  register(IPC_CHANNELS.QUANT_IMPORT_CUSTOM_STRATEGIES, { allowWhenDbUnhealthy: true }, (payload) => {
-    const parsed = importCustomStrategiesSchema.parse(payload)
-    const res = customStrategyStore.import(parsed.rawText, {
-      replaceExisting: parsed.replaceExisting
-    })
-    onSafeLog?.(
-      'custom_strategies_imported',
-      `added_${res.importedCount}_updated_${res.updatedCount}`
-    )
-    return res
-  })
+  register(
+    IPC_CHANNELS.QUANT_IMPORT_CUSTOM_STRATEGIES,
+    { allowWhenDbUnhealthy: true },
+    async (payload) => {
+      const parsed = importCustomStrategiesSchema.parse(payload)
+      const res = (await getCustomStrategyStore()).import(parsed.rawText, {
+        replaceExisting: parsed.replaceExisting
+      })
+      onSafeLog?.(
+        'custom_strategies_imported',
+        `added_${res.importedCount}_updated_${res.updatedCount}`
+      )
+      return res
+    }
+  )
 
-  register(IPC_CHANNELS.QUANT_DELETE_CUSTOM_STRATEGY, { allowWhenDbUnhealthy: true }, (payload) => {
-    const parsed = deleteCustomStrategySchema.parse(payload)
-    const res = customStrategyStore.delete(parsed.strategyId)
-    onSafeLog?.('custom_strategy_deleted', res.deleted ? 'deleted' : 'noop')
-    return res
-  })
+  register(
+    IPC_CHANNELS.QUANT_DELETE_CUSTOM_STRATEGY,
+    { allowWhenDbUnhealthy: true },
+    async (payload) => {
+      const parsed = deleteCustomStrategySchema.parse(payload)
+      const res = (await getCustomStrategyStore()).delete(parsed.strategyId)
+      onSafeLog?.('custom_strategy_deleted', res.deleted ? 'deleted' : 'noop')
+      return res
+    }
+  )
 
-  register(IPC_CHANNELS.QUANT_EXPORT_CUSTOM_STRATEGIES, { allowWhenDbUnhealthy: true }, (payload) => {
-    const parsed = exportCustomStrategiesSchema.parse(payload)
-    return customStrategyStore.export(parsed?.format ?? 'json', parsed?.strategyIds)
-  })
+  register(
+    IPC_CHANNELS.QUANT_EXPORT_CUSTOM_STRATEGIES,
+    { allowWhenDbUnhealthy: true },
+    async (payload) => {
+      const parsed = exportCustomStrategiesSchema.parse(payload)
+      return (await getCustomStrategyStore()).export(parsed?.format ?? 'json', parsed?.strategyIds)
+    }
+  )
 
   register(IPC_CHANNELS.INTEL_GET_SYMBOL_CATALYSTS, {}, async (payload) => {
     const parsed = getSymbolCatalystsSchema.parse(payload)
@@ -1743,13 +1759,13 @@ export function registerResearchAndExecutionIpcHandlers(
   // 11m. v1.7.0 Custom Declarative Strategy Backtesting & Cross-Asset Macro Context
   // -------------------------------------------------------------------------
 
-  register(IPC_CHANNELS.QUANT_RUN_CUSTOM_STRATEGY_BACKTEST, {}, (payload) => {
+  register(IPC_CHANNELS.QUANT_RUN_CUSTOM_STRATEGY_BACKTEST, {}, async (payload) => {
     const parsed = runCustomStrategyBacktestSchema.parse(payload)
     return quantService.runCustomStrategyBacktest(
       requireRepos(),
       parsed,
       locale(),
-      customStrategyStore.getCustomStrategies()
+      (await getCustomStrategyStore()).getCustomStrategies()
     )
   })
 

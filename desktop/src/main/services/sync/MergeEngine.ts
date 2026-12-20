@@ -1763,10 +1763,18 @@ export function evaluateOperationLogState(
       delta = -(gross < 0n ? -gross : gross)
     } else if (opType === 'DIVIDEND' || opType === 'INTEREST') {
       delta = (gross < 0n ? -gross : gross) - fee - tax
-    } else if (opType === 'FEE' || opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+    } else if (opType === 'FEE') {
       if (linkCash) {
         delta = -(fee + tax > 0n ? fee + tax : gross < 0n ? -gross : gross)
       }
+    } else if (opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+      if (linkCash) {
+        // Preserve signed tax refunds (negative tax/gross -> positive cash refund) matching Android MergeEngine.kt
+        const signedTaxAdj = fee + tax !== 0n ? fee + tax : gross
+        delta = -signedTaxAdj
+      }
+    } else if (opType === 'ADJUSTMENT') {
+      delta = gross !== 0n ? gross : parseMinor(p, 'amountDelta', currency)
     } else if (opType === 'BUY' && linkCash) {
       delta = -((gross < 0n ? -gross : gross) + fee + tax)
     } else if (opType === 'SELL' && linkCash) {
@@ -3132,6 +3140,7 @@ export class MergeEngine implements IMergeEngine {
       'REPAYMENT',
       'CALIBRATION',
       'CALIBRATE_SHARES',
+      'ADJUSTMENT',
       'REVERSAL'
     ])
     const POSITION_OPS = new Set<string>([
@@ -3387,7 +3396,19 @@ export class MergeEngine implements IMergeEngine {
       const rawFeeBig = parseMinor(p, 'fee', currency)
       const feeMinor = toSafeNumber(rawFeeBig < 0n ? -rawFeeBig : rawFeeBig, 'sync.edit.fee')
       const rawTaxBig = parseMinor(p, 'tax', currency)
-      const taxMinor = toSafeNumber(rawTaxBig < 0n ? -rawTaxBig : rawTaxBig, 'sync.edit.tax')
+      const signedTaxAdjBig =
+        txState.opType === 'DIVIDEND_TAX_ADJUSTMENT'
+          ? rawFeeBig + rawTaxBig !== 0n
+            ? rawFeeBig + rawTaxBig
+            : rawGrossBig
+          : 0n
+      const taxMinor =
+        txState.opType === 'DIVIDEND_TAX_ADJUSTMENT'
+          ? toSafeNumber(
+              rawTaxBig !== 0n ? rawTaxBig : rawFeeBig === 0n ? rawGrossBig : 0n,
+              'sync.edit.tax'
+            )
+          : toSafeNumber(rawTaxBig < 0n ? -rawTaxBig : rawTaxBig, 'sync.edit.tax')
 
       // Reuse exact initial-insertion FX resolution (zero 1:1 fallback on missing FX, honor edited FX!)
       const { fxResolved, txFxRateMicros, storedTxFxRateMicros } = resolveTxFxForMaterialization(
@@ -3423,7 +3444,9 @@ export class MergeEngine implements IMergeEngine {
           txState.opType === 'OPENING_POSITION' ||
           txState.opType === 'FUND_SUBSCRIBE_PENDING'
             ? computedGrossMinor + feeMinor + taxMinor
-            : computedGrossMinor
+            : txState.opType === 'DIVIDEND_TAX_ADJUSTMENT'
+              ? -toSafeNumber(signedTaxAdjBig, 'sync.edit.taxAdjOutlay')
+              : computedGrossMinor
         const baseAmountMinor =
           currency === baseCurrency
             ? totalOutlayMinor
@@ -3441,7 +3464,7 @@ export class MergeEngine implements IMergeEngine {
            WHERE id = ?`,
           signedQty,
           unitPriceScaled,
-          computedGrossMinor,
+          txState.opType === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : computedGrossMinor,
           feeMinor,
           taxMinor,
           currency,
@@ -3461,6 +3484,7 @@ export class MergeEngine implements IMergeEngine {
         | 'fee_tax'
         | 'deposit_withdraw'
         | 'internal_transfer'
+        | 'reconcile_adj'
         | null = null
       let cashSettlementStatus: 'settled' | 'unsettled' | 'frozen' = 'settled'
 
@@ -3475,10 +3499,21 @@ export class MergeEngine implements IMergeEngine {
           nextCashDelta = computedGrossMinor - feeMinor - taxMinor
           entryRole = 'dividend'
         }
-      } else if (txState.opType === 'FEE' || txState.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+      } else if (txState.opType === 'FEE') {
         if (linkCash) {
           nextCashDelta = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
           entryRole = 'fee_tax'
+        }
+      } else if (txState.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+        if (linkCash) {
+          nextCashDelta = -toSafeNumber(signedTaxAdjBig, 'sync.edit.taxAdjCash')
+          entryRole = 'fee_tax'
+        }
+      } else if (txState.opType === 'ADJUSTMENT') {
+        const adjDeltaBig = rawGrossBig !== 0n ? rawGrossBig : parseMinor(p, 'amountDelta', currency)
+        if (adjDeltaBig !== 0n) {
+          nextCashDelta = toSafeNumber(adjDeltaBig, 'sync.edit.adjCash')
+          entryRole = 'reconcile_adj'
         }
       } else if ((txState.opType === 'BUY' || txState.opType === 'FUND_SUBSCRIBE_PENDING') && linkCash) {
         nextCashDelta = -(computedGrossMinor + feeMinor + taxMinor)
@@ -3693,7 +3728,7 @@ export class MergeEngine implements IMergeEngine {
 
       const isPendingOrder = isPendingOtcConfirmationOp(op.opType, p)
       const ledgerEventType =
-        op.opType === 'CALIBRATE_SHARES'
+        op.opType === 'CALIBRATE_SHARES' || op.opType === 'ADJUSTMENT'
           ? 'CALIBRATION'
           : isPendingOrder && op.opType === 'BUY'
             ? 'FUND_SUBSCRIBE_PENDING'
@@ -3715,14 +3750,22 @@ export class MergeEngine implements IMergeEngine {
           : absQtyScaled > 0 && unitPriceScaled > 0
             ? calcGrossMinor(absQtyScaled, unitPriceScaled, currency)
             : 0
-      const feeMinor = toSafeNumber(
-        parseMinor(p, 'fee', currency) < 0n ? -parseMinor(p, 'fee', currency) : parseMinor(p, 'fee', currency),
-        'sync.fee'
-      )
-      const taxMinor = toSafeNumber(
-        parseMinor(p, 'tax', currency) < 0n ? -parseMinor(p, 'tax', currency) : parseMinor(p, 'tax', currency),
-        'sync.tax'
-      )
+      const rawFeeBig = parseMinor(p, 'fee', currency)
+      const feeMinor = toSafeNumber(rawFeeBig < 0n ? -rawFeeBig : rawFeeBig, 'sync.fee')
+      const rawTaxBig = parseMinor(p, 'tax', currency)
+      const signedTaxAdjBig =
+        op.opType === 'DIVIDEND_TAX_ADJUSTMENT'
+          ? rawFeeBig + rawTaxBig !== 0n
+            ? rawFeeBig + rawTaxBig
+            : rawGrossBig
+          : 0n
+      const taxMinor =
+        op.opType === 'DIVIDEND_TAX_ADJUSTMENT'
+          ? toSafeNumber(
+              rawTaxBig !== 0n ? rawTaxBig : rawFeeBig === 0n ? rawGrossBig : 0n,
+              'sync.tax'
+            )
+          : toSafeNumber(rawTaxBig < 0n ? -rawTaxBig : rawTaxBig, 'sync.tax')
 
       // Round 6 R6-20: Resolve transaction FX without silently fabricating 1:1 base-currency valuation!
       const { fxResolved, txFxRateMicros, storedTxFxRateMicros } = resolveTxFxForMaterialization(
@@ -3782,7 +3825,9 @@ export class MergeEngine implements IMergeEngine {
           const totalOutlayMinor =
             op.opType === 'BUY' || op.opType === 'OPENING_POSITION' || op.opType === 'FUND_SUBSCRIBE_PENDING'
               ? computedGrossMinor + feeMinor + taxMinor
-              : op.opType === 'DIVIDEND_TAX_ADJUSTMENT' ? -taxMinor : computedGrossMinor
+              : op.opType === 'DIVIDEND_TAX_ADJUSTMENT'
+                ? -toSafeNumber(signedTaxAdjBig, 'sync.taxAdjOutlay')
+                : computedGrossMinor
           const posBaseMinor =
             currency === baseCurrency
               ? totalOutlayMinor
@@ -3823,7 +3868,7 @@ export class MergeEngine implements IMergeEngine {
             resolvedInst.includeInInvestment ? 1 : 0,
             signedQty,
             unitPriceScaled,
-            computedGrossMinor,
+            op.opType === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : computedGrossMinor,
             feeMinor,
             taxMinor,
             currency,
@@ -3846,6 +3891,7 @@ export class MergeEngine implements IMergeEngine {
         | 'fee_tax'
         | 'deposit_withdraw'
         | 'internal_transfer'
+        | 'reconcile_adj'
         | null = null
       let cashSettlementStatus: 'settled' | 'unsettled' | 'frozen' = 'settled'
 
@@ -3860,10 +3906,21 @@ export class MergeEngine implements IMergeEngine {
           cashDeltaMinor = computedGrossMinor - feeMinor - taxMinor
           entryRole = 'dividend'
         }
-      } else if (op.opType === 'FEE' || op.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+      } else if (op.opType === 'FEE') {
         if (linkCash) {
           cashDeltaMinor = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
           entryRole = 'fee_tax'
+        }
+      } else if (op.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+        if (linkCash) {
+          cashDeltaMinor = -toSafeNumber(signedTaxAdjBig, 'sync.taxAdjCash')
+          entryRole = 'fee_tax'
+        }
+      } else if (op.opType === 'ADJUSTMENT') {
+        const adjDeltaBig = rawGrossBig !== 0n ? rawGrossBig : parseMinor(p, 'amountDelta', currency)
+        if (adjDeltaBig !== 0n) {
+          cashDeltaMinor = toSafeNumber(adjDeltaBig, 'sync.adjCash')
+          entryRole = 'reconcile_adj'
         }
       } else if ((op.opType === 'BUY' || op.opType === 'FUND_SUBSCRIBE_PENDING') && linkCash) {
         cashDeltaMinor = -(computedGrossMinor + feeMinor + taxMinor)

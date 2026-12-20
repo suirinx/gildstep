@@ -24,7 +24,7 @@ import type {
   MergedDeclarativeStrategyDefinition
 } from '@shared/types/domain'
 import { getMarketLabels } from '@shared/engine/riskExposure'
-import { formatDate, formatNumber, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

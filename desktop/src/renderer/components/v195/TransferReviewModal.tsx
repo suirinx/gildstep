@@ -10,7 +10,7 @@ import {
   ShieldCheck
 } from 'lucide-react'
 import type { UnmatchedTransferPair } from '@shared/types/domain'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import { formatMoney, useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

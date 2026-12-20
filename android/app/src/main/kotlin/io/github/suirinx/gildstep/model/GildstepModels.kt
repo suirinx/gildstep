@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 object GildstepConstants {
@@ -213,6 +214,7 @@ data class AutoSipSettlementReceipt(
     val eventId: String,
 )
 
+@Immutable
 @Serializable
 data class PortfolioGroupRecord(
     val id: String,
@@ -225,6 +227,7 @@ data class PortfolioGroupRecord(
     val updatedAt: String,
 )
 
+@Immutable
 @Serializable
 data class AccountRecord(
     val id: String,
@@ -261,6 +264,7 @@ data class InstrumentRecord(
     val updatedAt: String,
 )
 
+@Immutable
 @Serializable
 data class AssetRecord(
     val id: String,
@@ -361,6 +365,7 @@ data class PositionEntryRecord(
     val costBasisOverrideMinor: Long? = null,
     val splitRatioMicros: Long? = null,
     val pendingStatus: String = "settled",
+    val txBaseCurrency: String? = null,
 )
 
 @Serializable
@@ -376,6 +381,7 @@ data class CashEntryRecord(
     val baseAmountMinor: Long,
     val settlementStatus: String = "settled",
     val entryRole: String,
+    val txBaseCurrency: String? = null,
 )
 
 @Serializable
@@ -468,6 +474,7 @@ data class DcaPlanRecord(
     val updatedAt: String,
 )
 
+@Immutable
 @Serializable
 data class ObligationRecord(
     val id: String,
@@ -484,6 +491,7 @@ data class ObligationRecord(
     val updatedAt: String,
 )
 
+@Immutable
 @Serializable
 data class WatchlistItemRecord(
     val id: String,
@@ -516,6 +524,7 @@ data class AlertRuleRecord(
     val updatedAt: String,
 )
 
+@Immutable
 @Serializable
 data class FundDisclosureHoldingItem(
     val symbol: String,
@@ -588,6 +597,7 @@ data class SyncCursorRecord(
     val updatedAt: String,
 )
 
+@Immutable
 @Serializable
 data class SyncConflictRecord(
     val conflictId: String,
@@ -610,6 +620,7 @@ data class SyncConflictRecord(
     val resolvedAt: String? = null,
 )
 
+@Immutable
 @Serializable
 data class TrustedDeviceRecord(
     val deviceId: String,
@@ -627,6 +638,7 @@ data class TrustedDeviceRecord(
     val revokedAt: String? = null,
 )
 
+@Immutable
 @Serializable
 data class SyncTransportConfigRecord(
     val transportId: String,
@@ -710,6 +722,7 @@ enum class SyncBadgeStatus {
     KEYSTORE_LOCKED,
 }
 
+@Immutable
 @Serializable
 data class ActivityPageItem(
     val event: LedgerEventRecord,

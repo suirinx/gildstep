@@ -86,6 +86,7 @@ import io.github.suirinx.gildstep.ui.components.ClearAllLedgerHistoryDialog
 import io.github.suirinx.gildstep.ui.components.CreditCardFormFieldsState
 import io.github.suirinx.gildstep.ui.components.CreditCardMetaFieldsSection
 import io.github.suirinx.gildstep.ui.components.LiveThemePreviewGrid
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -120,6 +121,7 @@ fun SettingsScreen(
     val prefs = state.preferences
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val effectiveLocale = if (isZh) AppLocale.ZH_CN else AppLocale.EN
 
     var newPin by rememberSaveable { mutableStateOf("") }
@@ -755,7 +757,7 @@ fun SettingsScreen(
     }
 
     // Explicit Beta opt-in confirmation dialog before enabling Broker Live Trading (Beta)
-    if (showEnableBetaLiveConfirm) {
+    if (showEnableBetaLiveConfirm && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showEnableBetaLiveConfirm = false },
             containerColor = colors.card,
@@ -799,7 +801,7 @@ fun SettingsScreen(
     }
 
     // Risk confirmation dialog before disabling Read-only broker access (default)
-    if (showUnlockBrokerConfirm) {
+    if (showUnlockBrokerConfirm && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showUnlockBrokerConfirm = false },
             containerColor = colors.card,
@@ -901,7 +903,7 @@ fun SettingsScreen(
         )
     }
 
-    deletingAccount?.let { acc ->
+    deletingAccount?.takeIf { !isAppLocked }?.let { acc ->
         val counts = deletingAccountCounts
         AlertDialog(
             onDismissRequest = { deletingAccount = null },
@@ -1012,6 +1014,8 @@ private fun AccountEditorDialog(
             },
         )
     }
+
+    if (LocalAppLocked.current) return
 
     AlertDialog(
         onDismissRequest = onDismiss,

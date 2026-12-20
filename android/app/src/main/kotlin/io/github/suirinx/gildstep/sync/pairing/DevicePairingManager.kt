@@ -324,16 +324,16 @@ class DevicePairingManager(
         require(backupPassphrase.isNotEmpty()) { "Backup passphrase required before dual-vault adoption" }
         if (!exportDir.exists()) exportDir.mkdirs()
 
-        // 1. Mandatory encrypted .gsbackup via CorruptionRecoveryGuard
-        val backupReceipt = recoveryGuard.createAutomaticLocalBackup(
+        // 1. Mandatory streaming encrypted .gsbackup via CorruptionRecoveryGuard (P2-7)
+        val backupReceipt = recoveryGuard.createPassphraseEncryptedGsbackup(
             dbHelper = dbHelper,
+            passphrase = backupPassphrase,
             trigger = AutoBackupTrigger.PRE_BULK_RECALC,
-            encryptTransform = { rawDbBytes ->
-                SyncCrypto.encodeGsbackupArchive(rawDbBytes, backupPassphrase, compression = "gzip").frame
-            },
         )
-        val gsbackupCopy = File(exportDir, backupReceipt.file.name).apply {
-            writeBytes(backupReceipt.file.readBytes())
+        val gsbackupCopy = File(exportDir, backupReceipt.file.name).also { dst ->
+            backupReceipt.file.inputStream().use { inp ->
+                dst.outputStream().use { out -> inp.copyTo(out, bufferSize = 64 * 1024) }
+            }
         }
 
         // 2. Mandatory human-readable CSV backup of local operations

@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import { tShared, type AppLocale } from '../../shared/i18n'
+import { tShared, type AppLocale } from '../../shared/i18n/core'
 import type {
   CsvColumnMapping,
   CsvImportPreviewRow,
@@ -70,14 +70,7 @@ import {
   upsertAssetSchema,
   upsertGroupSchema
 } from '../../shared/schemas/ipc'
-import {
-  buildContentFingerprint,
-  buildCsvImportPreview,
-  decodeCsvBytes,
-  detectImportPreset,
-  exportRowsToSafeCsv,
-  parseDelimitedTable
-} from '../../shared/engine/csv'
+import { buildContentFingerprint } from '../../shared/engine/csvFingerprint'
 import { fromMinorUnits, fromScaledPrice, fromScaledQty } from '../../shared/engine/money'
 import { addDaysIso, getTodayIsoInTimezone } from '../../shared/engine/obligations'
 import type { SqliteEngine } from '../db/engine'
@@ -470,9 +463,10 @@ export function registerPortfolioCrudIpcHandlers(
   // CSV Import, Paste, Presets, Revalidation & Export (Invariant:+ v0.2)
   // -------------------------------------------------------------------------
 
-  const readStagedCsvSource = (
+  const readStagedCsvSource = async (
     boundHandle: BoundCsvFileHandle
-  ): { headers: string[]; rows: string[][]; encoding: 'utf-8' | 'gb18030' } => {
+  ): Promise<{ headers: string[]; rows: string[][]; encoding: 'utf-8' | 'gb18030' }> => {
+    const { decodeCsvBytes, parseDelimitedTable } = await import('../../shared/engine/csv')
     if (boundHandle.sourceOrigin === 'paste') {
       const parsedTable = parseDelimitedTable(boundHandle.rawText ?? '')
       return { headers: parsedTable.headers, rows: parsedTable.rows, encoding: 'utf-8' }
@@ -495,13 +489,14 @@ export function registerPortfolioCrudIpcHandlers(
     return { headers: parsedTable.headers, rows: parsedTable.rows, encoding }
   }
 
-  const buildAndBindCsvPreview = (
+  const buildAndBindCsvPreview = async (
     boundHandle: BoundCsvFileHandle,
     options: CsvPreviewOptionsSnapshot & { rowOverrides?: readonly CsvRowOverride[] },
     ctx: GuardedIpcContext,
     nowMs: number
-  ): PickAndPreviewCsvResponse => {
-    const { headers, rows, encoding } = readStagedCsvSource(boundHandle)
+  ): Promise<PickAndPreviewCsvResponse> => {
+    const { buildCsvImportPreview, detectImportPreset } = await import('../../shared/engine/csv')
+    const { headers, rows, encoding } = await readStagedCsvSource(boundHandle)
     const activeProfile = profileManager.getActiveProfile()
 
     const effectiveTargetAccountId = options.targetAccountId ?? options.mapping?.targetAccountId
@@ -737,7 +732,7 @@ export function registerPortfolioCrudIpcHandlers(
   register(
     IPC_CHANNELS.CSV_PREVIEW_PASTE,
     {},
-    (payload, ctx): PreviewPasteCsvResponse => {
+    async (payload, ctx): Promise<PreviewPasteCsvResponse> => {
       const parsed = previewPasteCsvSchema.parse(payload)
       // Bound raw pasted text size strictly in memory (never logged or written to disk!)
       if (Buffer.byteLength(parsed.rawText, 'utf-8') > MAX_PASTE_CSV_BYTES) {
@@ -794,7 +789,7 @@ export function registerPortfolioCrudIpcHandlers(
   register(
     IPC_CHANNELS.CSV_REVALIDATE_PREVIEW,
     {},
-    (payload, ctx): RevalidateCsvPreviewResponse => {
+    async (payload, ctx): Promise<RevalidateCsvPreviewResponse> => {
       const parsed = revalidateCsvPreviewSchema.parse(payload)
       pruneExpiredCsvSessions()
 
@@ -1122,6 +1117,7 @@ export function registerPortfolioCrudIpcHandlers(
       ]
     })
 
+    const { exportRowsToSafeCsv } = await import('../../shared/engine/csv')
     const csvText = exportRowsToSafeCsv(headers, rows, { includeUtf8Bom: true })
     const stamp = nowProvider().toISOString().slice(0, 10)
     const picked = await dialogs.showSaveDialog({

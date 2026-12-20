@@ -80,7 +80,7 @@ import {
   getDecisionSignalLabels,
   normalizeSignalAction
 } from '@shared/engine/decisionSignals'
-import { formatNumber, formatPercent, normalizeLocale, tShared, type AppLocale } from '@shared/i18n'
+import { formatNumber, formatPercent, normalizeLocale, tShared, type AppLocale } from '@shared/i18n/core'
 import { fromScaledPrice, toScaledPrice } from '@shared/engine/money'
 import type { GetCrossAssetContextResult } from '@shared/types/ipc'
 import { useAppStore, type AgentStreamState } from '../../stores/useAppStore'

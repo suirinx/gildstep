@@ -67,7 +67,8 @@ import {
 } from '../services/sync'
 import {
   assertPolicyOutboundUrl,
-  computeWebDavCredentialBindingKey
+  computeWebDavCredentialBindingKey,
+  computeWebDavDeliveryScope
 } from '../services/sync/NetworkPolicies'
 
 export { SYNC_GDRIVE_SESSION_PARTITION, SYNC_WEBDAV_SESSION_PARTITION }
@@ -223,6 +224,7 @@ export interface DesktopSyncRuntimeOptions {
   isDbReadOnly: () => boolean
   nowProvider?: () => Date
   onSafeLog?: (event: string, code?: string) => void
+  onTelemetryEvent?: (ev: { kind: 'sync_error'; code: string; source: string; count?: number }) => void
   openExternalUrl?: (url: string) => Promise<void>
 }
 
@@ -239,6 +241,7 @@ export class DesktopSyncRuntime {
   private readonly isDbReadOnly: () => boolean
   private readonly nowProvider: () => Date
   private readonly onSafeLog?: (event: string, code?: string) => void
+  private onTelemetryEvent?: DesktopSyncRuntimeOptions['onTelemetryEvent']
   private readonly openExternalUrl?: (url: string) => Promise<void>
 
   private config: PersistedDesktopSyncConfig
@@ -274,8 +277,13 @@ export class DesktopSyncRuntime {
     this.isDbReadOnly = options.isDbReadOnly
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.onSafeLog = options.onSafeLog
+    this.onTelemetryEvent = options.onTelemetryEvent
     this.openExternalUrl = options.openExternalUrl
     this.config = this.loadConfig()
+  }
+
+  public setTelemetryEmitter(fn: DesktopSyncRuntimeOptions['onTelemetryEvent']): void {
+    this.onTelemetryEvent = fn
   }
 
   private loadConfig(): PersistedDesktopSyncConfig {
@@ -351,6 +359,43 @@ export class DesktopSyncRuntime {
   private clearWebdavPassword(): void {
     if (fs.existsSync(this.webdavSecretPath)) {
       fs.unlinkSync(this.webdavSecretPath)
+    }
+  }
+
+  private clearWebdavDestinationError(bindingKey: string | null | undefined): void {
+    if (!bindingKey || !this.boundEngine || !this.boundEngine.isOpen() || this.boundEngine.isFrozenReadOnly()) {
+      return
+    }
+    const ledgerId = this.syncBundle?.identity.ledgerId
+    if (!ledgerId) return
+    const scopes = new Set<string>([computeWebDavDeliveryScope(bindingKey), bindingKey])
+    const nowIso = this.nowProvider().toISOString()
+    for (const scopeValue of scopes) {
+      const hash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([ledgerId, 'webdav', scopeValue]))
+        .digest('hex')
+      const metaKey = `sync.dest.meta.${hash}`
+      const row = this.boundEngine.get<{ value_json: string }>(
+        'SELECT value_json FROM local_preferences WHERE key = ?',
+        metaKey
+      )
+      if (!row?.value_json) continue
+      try {
+        const parsed = JSON.parse(row.value_json) as { lastSuccessfulSyncAt?: unknown }
+        if (typeof parsed.lastSuccessfulSyncAt === 'string' && parsed.lastSuccessfulSyncAt.trim()) {
+          this.boundEngine.run(
+            'INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',
+            metaKey,
+            JSON.stringify({ lastSuccessfulSyncAt: parsed.lastSuccessfulSyncAt, lastError: null }),
+            nowIso
+          )
+        } else {
+          this.boundEngine.run('DELETE FROM local_preferences WHERE key = ?', metaKey)
+        }
+      } catch {
+        this.boundEngine.run('DELETE FROM local_preferences WHERE key = ?', metaKey)
+      }
     }
   }
 
@@ -532,11 +577,7 @@ export class DesktopSyncRuntime {
       }
     } else {
       bundle.coordinator.unregisterTransport('webdav')
-      this.webdavCredentialState = hasSavedWebdavSecret
-        ? this.readWebdavCredentialRecord()
-          ? 'available'
-          : 'reauth_required'
-        : 'unset'
+      this.webdavCredentialState = 'unset'
     }
 
     const gdriveKey = this.computeGdriveBindingKey(ledgerId)
@@ -861,10 +902,30 @@ export class DesktopSyncRuntime {
     }
     const expectedLedgerId = bundle.identity.ledgerId
     this.refreshRegisteredTransports()
-    return bundle.coordinator.syncNow(transportId, {
-      expectedLedgerId,
-      ...(expectedDeliveryScope !== undefined ? { expectedDeliveryScope } : {})
-    })
+    try {
+      const runs = await bundle.coordinator.syncNow(transportId, {
+        expectedLedgerId,
+        ...(expectedDeliveryScope !== undefined ? { expectedDeliveryScope } : {})
+      })
+      for (const run of runs) {
+        if (run.quarantinedConflicts > 0) {
+          this.onTelemetryEvent?.({
+            kind: 'sync_error',
+            code: 'SYNC_OPEN_CONFLICTS',
+            source: run.transportId,
+            count: run.quarantinedConflicts
+          })
+        }
+      }
+      return runs
+    } catch (err) {
+      this.onTelemetryEvent?.({
+        kind: 'sync_error',
+        code: 'SYNC_RUN_FAILED',
+        source: transportId ?? 'sync'
+      })
+      throw err
+    }
   }
 
   public listConflicts(): SyncConflictRecord[] {
@@ -1241,6 +1302,25 @@ export class DesktopSyncRuntime {
       autoPublishMobileProjection: boolean
     }>
   ): Promise<SyncMirrorSettingsRecord> {
+    const previousBindingKey = this.config.webdavCredentialBindingKey
+    const previousBaseUrl = this.computeWebdavBaseUrl()
+    const previousUsername = this.config.webdavUsername
+    const previousAllowLan = this.config.allowLocalHttpWebdav
+    let previousDerivedBinding: string | null = null
+    if (previousBaseUrl) {
+      try {
+        const validatedPrev = assertPolicyOutboundUrl('WebDavPolicy', previousBaseUrl, {
+          allowPlaintextLanHttp: previousAllowLan
+        })
+        previousDerivedBinding = computeWebDavCredentialBindingKey(
+          validatedPrev.toString().replace(/\/+$/, ''),
+          previousUsername
+        )
+      } catch {
+        previousDerivedBinding = null
+      }
+    }
+
     if (patch.enabled !== undefined) this.config.enabled = patch.enabled
     if (patch.mode !== undefined) this.config.mode = patch.mode
     if (patch.folderPath !== undefined) this.config.folderPath = patch.folderPath.trim()
@@ -1277,6 +1357,19 @@ export class DesktopSyncRuntime {
       )
       this.persistWebdavCredentialRecord(patch.webdavPassword.trim(), bindingKey)
       this.config.webdavCredentialBindingKey = bindingKey
+    }
+    const webdavTargetChanged =
+      previousBaseUrl !== this.computeWebdavBaseUrl() ||
+      previousUsername !== this.config.webdavUsername ||
+      previousAllowLan !== this.config.allowLocalHttpWebdav
+    if (
+      patch.clearWebdavPassword ||
+      webdavTargetChanged ||
+      (typeof patch.webdavPassword === 'string' && patch.webdavPassword.trim().length > 0)
+    ) {
+      this.clearWebdavDestinationError(previousBindingKey)
+      this.clearWebdavDestinationError(previousDerivedBinding)
+      this.clearWebdavDestinationError(this.config.webdavCredentialBindingKey)
     }
     this.persistConfig()
     this.refreshRegisteredTransports()

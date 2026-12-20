@@ -3,7 +3,7 @@
 // active AI buy/sell signals, and quote/FX data quality issues into a prioritized list.
 // Zero Electron, DOM, SQLite, or external npm dependencies.
 
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 import type {
   AccountShortfallItem,
   DecisionSignalRecord,

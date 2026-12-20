@@ -502,6 +502,22 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     generateCustomStrategyDsl: (input) => invoke(IPC_CHANNELS.AGENT_GENERATE_CUSTOM_STRATEGY_DSL, input),
     diagnoseDataHealth: (input) => invoke(IPC_CHANNELS.AGENT_DIAGNOSE_DATA_HEALTH, input),
 
+    // Unified Bi-Directional Agent Runtime, Undo Journal, Contradiction Audit, Telemetry & UI Control Bus
+    getAgentTakeoverState: () => invoke(IPC_CHANNELS.AGENT_RUNTIME_GET_TAKEOVER_STATE),
+    setAgentAutonomyMode: (input) => invoke(IPC_CHANNELS.AGENT_RUNTIME_SET_AUTONOMY_MODE, input),
+    pauseAgentTakeover: () => invoke(IPC_CHANNELS.AGENT_RUNTIME_PAUSE_TAKEOVER),
+    resumeAgentTakeover: () => invoke(IPC_CHANNELS.AGENT_RUNTIME_RESUME_TAKEOVER),
+    listAgentUndoJournal: (input) => invoke(IPC_CHANNELS.AGENT_RUNTIME_LIST_UNDO_JOURNAL, input),
+    undoAgentAction: (input) => invoke(IPC_CHANNELS.AGENT_RUNTIME_UNDO_ACTION, input),
+    auditLedgerContradictions: (input) =>
+      invoke(IPC_CHANNELS.AGENT_RUNTIME_AUDIT_LEDGER_CONTRADICTIONS, input),
+    getBeginnerPortfolioBrief: (input) =>
+      invoke(IPC_CHANNELS.AGENT_RUNTIME_GET_BEGINNER_BRIEF, input),
+    applySafeLedgerRepair: (input) => invoke(IPC_CHANNELS.AGENT_RUNTIME_APPLY_SAFE_REPAIR, input),
+    listRuntimeHealthEvents: (input) => invoke(IPC_CHANNELS.DIAGNOSTICS_LIST_RUNTIME_EVENTS, input),
+    reportRendererError: (input) => invoke(IPC_CHANNELS.DIAGNOSTICS_REPORT_RENDERER_ERROR, input),
+    reportAgentUiState: (input) => invoke(IPC_CHANNELS.AGENT_UI_REPORT_STATE, input),
+
     // Window & OS Shell
     minimizeWindow: () => invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
     toggleMaximizeWindow: () => invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
@@ -539,7 +555,11 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
       subscribeEvent(ipc, IPC_EVENTS.BROKER_TRADE_APPROVAL_REQUESTED, cb),
     onBrokerIbkrRepliesUpdated: (cb) =>
       subscribeEvent(ipc, IPC_EVENTS.BROKER_IBKR_REPLIES_UPDATED, cb),
-    onLanDraftReceived: (cb) => subscribeEvent(ipc, IPC_EVENTS.SYNC_LAN_DRAFT_RECEIVED, cb)
+    onLanDraftReceived: (cb) => subscribeEvent(ipc, IPC_EVENTS.SYNC_LAN_DRAFT_RECEIVED, cb),
+    onLedgerMutated: (cb) => subscribeEvent(ipc, IPC_EVENTS.LEDGER_MUTATED, cb),
+    onAgentUiCommand: (cb) => subscribeEvent(ipc, IPC_EVENTS.AGENT_UI_COMMAND, cb),
+    onAgentTakeoverState: (cb) => subscribeEvent(ipc, IPC_EVENTS.AGENT_TAKEOVER_STATE, cb),
+    onRuntimeHealthEvent: (cb) => subscribeEvent(ipc, IPC_EVENTS.RUNTIME_HEALTH_EVENT, cb)
   }
 }
 

@@ -2,7 +2,7 @@
 // and Personal Emergency Kit data assembly helpers extracted from `portfolioRepo.ts`
 // for Gildstep v1.6.0 modularization.
 
-import { tShared } from '../../../shared/i18n'
+import { tShared } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import type {
   AccountRecord,

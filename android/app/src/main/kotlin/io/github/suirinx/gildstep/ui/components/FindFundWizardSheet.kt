@@ -84,9 +84,11 @@ fun FindFundWizardSheet(
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
     var activeMode by rememberSaveable { mutableStateOf(FindFundWizardMode.SEARCH_ADD) }
+
+    if (LocalAppLocked.current) return
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

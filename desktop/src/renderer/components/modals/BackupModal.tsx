@@ -9,7 +9,7 @@ import {
   ShieldCheck
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { formatDate, formatNumber, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, type AppLocale } from '@shared/i18n/runtime'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'

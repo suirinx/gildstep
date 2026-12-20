@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.MarketRadarAnalytics
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -85,6 +86,7 @@ fun ValuationCalibrationScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     var diagnosticExpanded by rememberSaveable { mutableStateOf(false) }
     var showAddObsDialog by rememberSaveable { mutableStateOf(false) }
     var obsFundCode by rememberSaveable { mutableStateOf(state.heldFundCodes.firstOrNull().orEmpty()) }
@@ -369,7 +371,7 @@ fun ValuationCalibrationScreen(
         }
     }
 
-    if (showAddObsDialog) {
+    if (showAddObsDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showAddObsDialog = false },
             containerColor = colors.card,

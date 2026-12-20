@@ -305,6 +305,7 @@ data class BrokerWorkingOrderItem(
             "PENDING_ACTIVATION",
             "QUEUED",
             "ACCEPTED",
+            "PARTIALLY_FILLED",
             "AWAITING_PARENT_ORDER",
             "AWAITING_CONDITION",
             "AWAITING_MANUAL_REVIEW",

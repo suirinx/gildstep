@@ -34,7 +34,7 @@ import {
   type IbkrGatewayTickleResult,
   type SchwabOAuthListenerMode
 } from '@shared/types/domain'
-import { formatDate, formatQuantity, normalizeLocale, type AppLocale } from '@shared/i18n'
+import { formatDate, formatQuantity, normalizeLocale, type AppLocale } from '@shared/i18n/runtime'
 import { formatMoney, useLedgerText, useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

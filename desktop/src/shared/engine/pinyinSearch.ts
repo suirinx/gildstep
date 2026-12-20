@@ -3,7 +3,7 @@
 // with financial polyphone phrase overrides and hybrid initial/full-pinyin matching.
 // Zero Electron, DOM, SQLite, or external npm dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import type { AssetClass, CurrencyCode, Market, PriceUnit } from '../types/domain'
 
 // Financial multi-character polyphone compounds resolved prior to single-character lookup.

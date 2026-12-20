@@ -140,9 +140,16 @@ export function localOptions(locale: AppLocale): InitOptions {
 }
 
 // No network backend or language detector. Pass lng per call so parallel exports cannot race.
-const shared = createInstance()
-void shared.init(localOptions('zh-CN'))
+let shared: ReturnType<typeof createInstance> | null = null
+
+function getSharedInstance(): ReturnType<typeof createInstance> {
+  if (!shared) {
+    shared = createInstance()
+    void shared.init(localOptions('zh-CN'))
+  }
+  return shared
+}
 
 export function tShared(locale: AppLocale, key: string, params: Record<string, unknown> = {}): string {
-  return shared.t(key, { lng: locale, replace: params })
+  return getSharedInstance().t(key, { lng: locale, replace: params })
 }

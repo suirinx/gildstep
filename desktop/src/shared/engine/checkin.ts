@@ -2,7 +2,7 @@
 // and cross-account Instrument canonical key normalization for 星阶 · Gildstep v0.2 (Schema v3).
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
 import type {
   CurrencyCode,
   Market,

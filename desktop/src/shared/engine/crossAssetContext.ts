@@ -3,7 +3,7 @@
 // structured macro regimes and market/sector-specific transmission notes.
 // Zero Electron, DOM, SQLite, Node-FS, or network dependencies.
 
-import type { AppLocale } from '../i18n'
+import type { AppLocale } from '../i18n/core'
 import {
   isPreciousMetalsSeries,
   type MarketRegimeSnapshotWithBreakdown

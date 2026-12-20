@@ -27,7 +27,7 @@ import {
   formatPercent,
   formatPrice,
   type AppLocale
-} from '@shared/i18n'
+} from '@shared/i18n/runtime'
 import type { BadgeTone } from '../common/Badge'
 
 export type DossierTabId = 'overview' | 'kline' | 'review' | 'diff' | 'consensus' | 'pretrade'

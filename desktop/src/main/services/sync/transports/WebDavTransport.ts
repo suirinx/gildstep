@@ -5,6 +5,7 @@
 import {
   assertPolicyOutboundUrl,
   computeWebDavCredentialBindingKey,
+  computeWebDavDeliveryScope,
   createPolicyScopedFetch,
   type PolicyFetchFn
 } from '../NetworkPolicies'
@@ -23,8 +24,7 @@ import type { PrunableSyncTransport } from '../SyncCoordinator'
 import {
   OPAQUE_OBJECT_FOLDERS,
   SyncTransportError,
-  computeOpaqueVaultId,
-  sha256HexBytes
+  computeOpaqueVaultId
 } from '../SyncTransport'
 
 export interface WebDavTransportOptions {
@@ -36,6 +36,9 @@ export interface WebDavTransportOptions {
   ledgerId: string
   allowPlaintextLanHttp?: boolean
   fetchFn?: PolicyFetchFn
+  sleepFn?: (ms: number) => Promise<void>
+  maxRetries?: number
+  baseRetryDelayMs?: number
 }
 
 const ALL_SUBFOLDERS: ReadonlyArray<{ kind: RemoteObjectRef['kind']; folder: string }> = [
@@ -88,6 +91,9 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
   private readonly opaqueVaultId: string
   private readonly authHeader: string
   private readonly fetchFn: PolicyFetchFn
+  private readonly sleepFn: (ms: number) => Promise<void>
+  private readonly maxRetries: number
+  private readonly baseRetryDelayMs: number
   private readonly etagCache = new Map<string, string>()
 
   constructor(options: WebDavTransportOptions) {
@@ -113,6 +119,10 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
     this.fetchFn = createPolicyScopedFetch('WebDavPolicy', options.fetchFn, {
       allowPlaintextLanHttp: options.allowPlaintextLanHttp
     })
+    this.sleepFn =
+      options.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
+    this.maxRetries = Math.max(0, Math.min(5, options.maxRetries ?? 3))
+    this.baseRetryDelayMs = Math.max(1, Math.min(2000, options.baseRetryDelayMs ?? 150))
   }
 
   public getVaultRootUrl(): string {
@@ -125,7 +135,7 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
   }
 
   public get deliveryScope(): string {
-    return this.credentialBindingKey
+    return computeWebDavDeliveryScope(this.credentialBindingKey)
   }
 
   public async connect(): Promise<void> {
@@ -140,13 +150,65 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
     // Stateless HTTP transport
   }
 
-  private async ensureCollection(collectionUrl: string): Promise<void> {
-    const resp = await this.fetchFn(collectionUrl, {
+  private async fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+    let lastResp!: Response
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      const resp = await this.fetchFn(url, init)
+      lastResp = resp
+      if ((resp.status === 423 || resp.status === 503) && attempt < this.maxRetries) {
+        const retryAfterRaw = resp.headers?.get?.('retry-after')
+        let delayMs = Math.min(2000, this.baseRetryDelayMs * 2 ** attempt)
+        if (retryAfterRaw && /^\d+$/.test(retryAfterRaw.trim())) {
+          delayMs = Math.min(5000, Math.max(delayMs, Number.parseInt(retryAfterRaw.trim(), 10) * 1000))
+        }
+        await this.sleepFn(delayMs)
+        continue
+      }
+      return resp
+    }
+    return lastResp
+  }
+
+  private getParentCollectionUrl(collectionUrl: string): string | null {
+    try {
+      const parsed = new URL(collectionUrl)
+      const segments = parsed.pathname.split('/').filter((s) => s.length > 0)
+      if (segments.length <= 1) return null
+      segments.pop()
+      parsed.pathname = `/${segments.join('/')}`
+      return parsed.toString().replace(/\/+$/, '')
+    } catch {
+      return null
+    }
+  }
+
+  private async ensureCollection(collectionUrl: string, depth = 0): Promise<void> {
+    const resp = await this.fetchWithRetry(collectionUrl, {
       method: 'MKCOL',
       headers: { Authorization: this.authHeader }
     })
-    if (resp.status === 201 || resp.status === 200 || resp.status === 204 || resp.status === 405 || resp.status === 409) {
+    if (resp.status === 201 || resp.status === 200 || resp.status === 204 || resp.status === 405) {
       return
+    }
+    // RFC 4918 §9.3.1: 409 Conflict means one or more intermediate parent collections are missing
+    if (resp.status === 409 && depth < 8) {
+      const parentUrl = this.getParentCollectionUrl(collectionUrl)
+      if (parentUrl && parentUrl !== collectionUrl) {
+        await this.ensureCollection(parentUrl, depth + 1)
+        const retryResp = await this.fetchWithRetry(collectionUrl, {
+          method: 'MKCOL',
+          headers: { Authorization: this.authHeader }
+        })
+        if (
+          retryResp.status === 201 ||
+          retryResp.status === 200 ||
+          retryResp.status === 204 ||
+          retryResp.status === 405
+        ) {
+          return
+        }
+        this.throwForStatus(retryResp.status, `MKCOL ${collectionUrl} failed`)
+      }
     }
     this.throwForStatus(resp.status, `MKCOL ${collectionUrl} failed`)
   }
@@ -155,7 +217,7 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
     const refs: RemoteObjectRef[] = []
     for (const sub of ALL_SUBFOLDERS) {
       const folderUrl = `${this.getVaultRootUrl()}/${sub.folder}/`
-      const resp = await this.fetchFn(folderUrl, {
+      const resp = await this.fetchWithRetry(folderUrl, {
         method: 'PROPFIND',
         headers: {
           Authorization: this.authHeader,
@@ -207,7 +269,7 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
         headers['If-None-Match'] = '*'
       }
 
-      const resp = await this.fetchFn(url, {
+      const resp = await this.fetchWithRetry(url, {
         method: 'PUT',
         headers,
         body: Buffer.from(obj.bytes)
@@ -236,8 +298,12 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
         this.throwForStatus(resp.status, `PUT ${objectId} failed`)
       }
 
-      const newEtag = resp.headers.get('etag')
-      if (newEtag) this.etagCache.set(objectId, newEtag)
+      const newEtag = resp.headers.get('etag')?.trim() || null
+      if (newEtag) {
+        this.etagCache.set(objectId, newEtag)
+      } else {
+        this.etagCache.delete(objectId)
+      }
       receipts.push({
         objectId,
         objectName: obj.objectName,
@@ -253,7 +319,7 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
     const results: DownloadedSyncObject[] = []
     for (const ref of refs) {
       const url = `${this.getVaultRootUrl()}/${ref.objectId}`
-      const resp = await this.fetchFn(url, {
+      const resp = await this.fetchWithRetry(url, {
         method: 'GET',
         headers: { Authorization: this.authHeader }
       })
@@ -287,7 +353,7 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
       headers['If-Match'] = expectedEtag
     }
 
-    const resp = await this.fetchFn(url, {
+    const resp = await this.fetchWithRetry(url, {
       method: 'PUT',
       headers,
       body: Buffer.from(progress.bytes)
@@ -303,14 +369,19 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
     if (!resp.ok) {
       this.throwForStatus(resp.status, `PUT ${objectId} failed`)
     }
-    const newEtag = resp.headers.get('etag') ?? `"${sha256HexBytes(progress.bytes).slice(0, 16)}"`
-    this.etagCache.set(objectId, newEtag)
+    // NEVER fabricate a fake ETag when server omits ETag on PUT (would cause permanent 412 loops on next If-Match)
+    const newEtag = resp.headers.get('etag')?.trim() || null
+    if (newEtag) {
+      this.etagCache.set(objectId, newEtag)
+    } else {
+      this.etagCache.delete(objectId)
+    }
   }
 
   public async deleteObjects(objectIds: readonly string[]): Promise<void> {
     for (const objectId of objectIds) {
       const url = `${this.getVaultRootUrl()}/${objectId}`
-      const resp = await this.fetchFn(url, {
+      const resp = await this.fetchWithRetry(url, {
         method: 'DELETE',
         headers: { Authorization: this.authHeader }
       })
@@ -327,6 +398,12 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
       throw new SyncTransportError('AUTH_REQUIRED', `${context} (HTTP ${status})`, {
         httpStatus: status,
         retryable: false
+      })
+    }
+    if (status === 423) {
+      throw new SyncTransportError('SERVER_ERROR', `${context} (HTTP 423 Locked)`, {
+        httpStatus: 423,
+        retryable: true
       })
     }
     if (status === 429) {

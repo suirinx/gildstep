@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.formatLocalTimestamp
@@ -90,12 +91,14 @@ fun SyncSettingsScreen(
     onOpenConflicts: () -> Unit,
     onOpenQrScanner: () -> Unit = {},
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
+    onBeforeExternalActivity: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     var moreOptionsExpanded by rememberSaveable { mutableStateOf(false) }
     var showCreateGsbackupDialog by rememberSaveable { mutableStateOf(false) }
     var backupPassphrase by rememberSaveable { mutableStateOf("") }
@@ -687,7 +690,10 @@ fun SyncSettingsScreen(
                             Text(if (isZh) "本机快照" else "Local Snapshot", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
-                            onClick = { gsbackupRestoreLauncher.launch(arrayOf("*/*")) },
+                            onClick = {
+                                onBeforeExternalActivity()
+                                gsbackupRestoreLauncher.launch(arrayOf("*/*"))
+                            },
                             enabled = !state.isBackupBusy,
                             modifier = Modifier
                                 .weight(1f)
@@ -707,7 +713,7 @@ fun SyncSettingsScreen(
         }
     }
 
-    if (showCreateGsbackupDialog) {
+    if (showCreateGsbackupDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showCreateGsbackupDialog = false },
             containerColor = colors.card,
@@ -752,7 +758,7 @@ fun SyncSettingsScreen(
         )
     }
 
-    pendingRestoreBytes?.let { bytes ->
+    pendingRestoreBytes?.takeIf { !isAppLocked }?.let { bytes ->
         AlertDialog(
             onDismissRequest = { pendingRestoreBytes = null },
             containerColor = colors.card,

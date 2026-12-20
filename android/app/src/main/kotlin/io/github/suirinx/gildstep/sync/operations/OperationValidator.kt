@@ -356,7 +356,12 @@ object OperationValidator {
                 return OperationValidationResult.Rejected("INVALID_CURRENCY", "other", "Unsupported currency '$ccy'")
             }
             payload.stringField("grossAmount")?.let { g ->
-                if (MoneyMath.parseMinorUnits(g, ccy, allowNegative = op.opType == "ADJUSTMENT" || op.opType == "TRANSFER_INTERNAL") !is MoneyParseResult.Ok) {
+                if (MoneyMath.parseMinorUnits(
+                        g,
+                        ccy,
+                        allowNegative = op.opType in setOf("ADJUSTMENT", "TRANSFER_INTERNAL", "DIVIDEND_TAX_ADJUSTMENT"),
+                    ) !is MoneyParseResult.Ok
+                ) {
                     return OperationValidationResult.Rejected("INVALID_AMOUNT", "other", "Invalid minor precision for currency $ccy")
                 }
             }
@@ -366,7 +371,12 @@ object OperationValidator {
                 }
             }
             payload.stringField("tax")?.let { t ->
-                if (MoneyMath.parseMinorUnits(t, ccy) !is MoneyParseResult.Ok) {
+                if (MoneyMath.parseMinorUnits(
+                        t,
+                        ccy,
+                        allowNegative = op.opType == "DIVIDEND_TAX_ADJUSTMENT",
+                    ) !is MoneyParseResult.Ok
+                ) {
                     return OperationValidationResult.Rejected("INVALID_TAX", "other", "Invalid tax minor precision for $ccy")
                 }
             }

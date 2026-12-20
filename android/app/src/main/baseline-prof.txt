@@ -1,0 +1,60 @@
+# ART Baseline Profile for Gildstep Android startup & primary hot paths.
+# Compiled by AGP into assets/dexopt/baseline.prof for install-time AOT compilation.
+
+# Entry activity & root Compose shell
+Lio/github/suirinx/gildstep/MainActivity;
+HSPLio/github/suirinx/gildstep/MainActivity;->**(**)**
+Lio/github/suirinx/gildstep/MainActivity$*;
+HSPLio/github/suirinx/gildstep/MainActivity$*;->**(**)**
+Lio/github/suirinx/gildstep/ui/GildstepAppKt;
+HSPLio/github/suirinx/gildstep/ui/GildstepAppKt;->**(**)**
+Lio/github/suirinx/gildstep/ui/GildstepAppKt$*;
+HSPLio/github/suirinx/gildstep/ui/GildstepAppKt$*;->**(**)**
+
+# Process container & SQLite startup / recovery / repositories
+Lio/github/suirinx/gildstep/viewmodel/GildstepAppContainer;
+HSPLio/github/suirinx/gildstep/viewmodel/GildstepAppContainer;->**(**)**
+Lio/github/suirinx/gildstep/viewmodel/GildstepAppContainer$*;
+HSPLio/github/suirinx/gildstep/viewmodel/GildstepAppContainer$*;->**(**)**
+Lio/github/suirinx/gildstep/data/database/GildstepLedgerDbHelper;
+HSPLio/github/suirinx/gildstep/data/database/GildstepLedgerDbHelper;->**(**)**
+Lio/github/suirinx/gildstep/data/database/CorruptionRecoveryGuard;
+HSPLio/github/suirinx/gildstep/data/database/CorruptionRecoveryGuard;->**(**)**
+Lio/github/suirinx/gildstep/data/repositories/LedgerRepository;
+HSPLio/github/suirinx/gildstep/data/repositories/LedgerRepository;->**(**)**
+Lio/github/suirinx/gildstep/data/repositories/AccountRepository;
+HSPLio/github/suirinx/gildstep/data/repositories/AccountRepository;->**(**)**
+Lio/github/suirinx/gildstep/data/repositories/PreferencesRepository;
+HSPLio/github/suirinx/gildstep/data/repositories/PreferencesRepository;->**(**)**
+
+# Deterministic accounting & valuation engine
+Lio/github/suirinx/gildstep/domain/ledger/LedgerEngine;
+HSPLio/github/suirinx/gildstep/domain/ledger/LedgerEngine;->**(**)**
+Lio/github/suirinx/gildstep/domain/ledger/LedgerEngine$*;
+HSPLio/github/suirinx/gildstep/domain/ledger/LedgerEngine$*;->**(**)**
+
+# Primary screens & viewmodels (Overview, Holdings, Market Hub)
+Lio/github/suirinx/gildstep/ui/screens/OverviewScreenKt;
+HSPLio/github/suirinx/gildstep/ui/screens/OverviewScreenKt;->**(**)**
+Lio/github/suirinx/gildstep/ui/screens/OverviewScreenKt$*;
+HSPLio/github/suirinx/gildstep/ui/screens/OverviewScreenKt$*;->**(**)**
+Lio/github/suirinx/gildstep/viewmodel/OverviewViewModel;
+HSPLio/github/suirinx/gildstep/viewmodel/OverviewViewModel;->**(**)**
+Lio/github/suirinx/gildstep/ui/screens/HoldingsScreenKt;
+HSPLio/github/suirinx/gildstep/ui/screens/HoldingsScreenKt;->**(**)**
+Lio/github/suirinx/gildstep/ui/screens/HoldingsScreenKt$*;
+HSPLio/github/suirinx/gildstep/ui/screens/HoldingsScreenKt$*;->**(**)**
+Lio/github/suirinx/gildstep/viewmodel/HoldingsViewModel;
+HSPLio/github/suirinx/gildstep/viewmodel/HoldingsViewModel;->**(**)**
+Lio/github/suirinx/gildstep/ui/screens/MarketHubScreenKt;
+HSPLio/github/suirinx/gildstep/ui/screens/MarketHubScreenKt;->**(**)**
+Lio/github/suirinx/gildstep/ui/screens/MarketHubScreenKt$*;
+HSPLio/github/suirinx/gildstep/ui/screens/MarketHubScreenKt$*;->**(**)**
+Lio/github/suirinx/gildstep/viewmodel/MarketHubViewModel;
+HSPLio/github/suirinx/gildstep/viewmodel/MarketHubViewModel;->**(**)**
+
+# Sync coordinator hot path
+Lio/github/suirinx/gildstep/sync/SyncCoordinator;
+HSPLio/github/suirinx/gildstep/sync/SyncCoordinator;->**(**)**
+Lio/github/suirinx/gildstep/sync/SyncCoordinator$*;
+HSPLio/github/suirinx/gildstep/sync/SyncCoordinator$*;->**(**)**

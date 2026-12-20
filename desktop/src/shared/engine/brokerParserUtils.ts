@@ -12,7 +12,7 @@ import type {
   Market
 } from '../types/domain'
 import { CURRENCIES } from '../types/domain'
-import { buildContentFingerprint } from './csv'
+import { buildContentFingerprint } from './csvFingerprint'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import {
   PRICE_SCALE_BIGINT,

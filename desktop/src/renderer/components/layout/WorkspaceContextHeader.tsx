@@ -14,7 +14,7 @@ import {
   type BenchmarkPulseItem,
   type DisplayCurrencyCode
 } from '@shared/types/domain'
-import { formatPercent, type AppLocale } from '@shared/i18n'
+import { formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useLedgerText, useSystemText } from '@renderer/i18n'
 import { useAppStore } from '../../stores/useAppStore'
 

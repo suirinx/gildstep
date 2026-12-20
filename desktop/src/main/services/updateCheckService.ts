@@ -1,5 +1,5 @@
 import { APP_VERSION, PROJECT_USER_AGENT } from '../appVersion'
-import { getAppLocale, tShared } from '../../shared/i18n'
+import { getAppLocale, tShared } from '../../shared/i18n/core'
 import type { GithubUpdateCheckResult } from '../../shared/types/domain'
 import type { CheckGithubUpdateInput } from '../../shared/types/ipc'
 

@@ -35,7 +35,7 @@ import {
   toScaledQty
 } from '@shared/engine/money'
 import { useTranslation } from 'react-i18next'
-import { formatDate } from '@shared/i18n'
+import { formatDate } from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

@@ -11,7 +11,7 @@ import type {
   WatchlistItemRecord,
   WealthGoalRecord
 } from '../types/domain'
-import { exportRowsToSafeCsv } from './csv'
+import { exportRowsToSafeCsv } from './csvFingerprint'
 import { fromMinorUnits, fromScaledPrice, fromScaledQty } from './money'
 
 interface NodeZlibBuiltin {

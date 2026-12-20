@@ -1,8 +1,9 @@
 // Pure SQLite row interfaces, deterministic row mappers, and shared repository utilities
 // extracted from `portfolioRepo.ts` for Gildstep v1.6.0 modularization.
 
-import { tShared, type AppLocale } from '../../../shared/i18n'
+import { tShared, type AppLocale } from '../../../shared/i18n/core'
 import { getAppLocale } from '../../../shared/i18n/locale'
+import type { SqliteEngine } from '../engine'
 import {
   ALL_GROUP_SCOPE_KEY,
   type AccountRecord,
@@ -513,6 +514,10 @@ export interface QuoteRow {
   source: string
   manual_override_price_scaled: number | null
   manual_override_at: string | null
+  asset_market?: Market | null
+  obs_price_type?: QuoteCacheRecord['priceType']
+  obs_is_stale?: number | null
+  obs_observed_at?: string | null
 }
 
 export interface FxRow {
@@ -1024,7 +1029,83 @@ export function mapJournalRow(r: JournalRow): TradeJournalRecord {
   }
 }
 
-export function mapQuoteRow(r: QuoteRow): QuoteCacheRecord {
+const QUOTE_STALE_DEFAULT_MS = 7 * 86_400_000
+const QUOTE_STALE_OTC_FUND_MS = 10 * 86_400_000
+
+function parseQuoteTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T16:00:00Z` : trimmed
+  const ms = Date.parse(normalized)
+  return Number.isFinite(ms) ? ms : null
+}
+
+export function readQuotesCacheWithObservations(
+  engine: Pick<SqliteEngine, 'all'>,
+  nowMs: number,
+  assetId?: string
+): QuoteCacheRecord[] {
+  const baseSql = `WITH latest_obs AS (
+      SELECT
+        instrument_id,
+        price_type,
+        is_stale,
+        observed_at,
+        ROW_NUMBER() OVER (
+          PARTITION BY instrument_id
+          ORDER BY
+            CASE WHEN price_type = 'manual' THEN 1 ELSE 0 END ASC,
+            observed_at DESC,
+            first_available_at DESC,
+            created_at DESC
+        ) AS rn
+      FROM price_observations
+    )
+    SELECT
+      q.*,
+      a.market AS asset_market,
+      lo.price_type AS obs_price_type,
+      lo.is_stale AS obs_is_stale,
+      lo.observed_at AS obs_observed_at
+    FROM quotes_cache q
+    LEFT JOIN assets a ON a.id = q.asset_id
+    LEFT JOIN latest_obs lo ON lo.instrument_id = a.instrument_id AND lo.rn = 1`
+  const rows = assetId
+    ? engine.all<QuoteRow>(`${baseSql} WHERE q.asset_id = ?`, assetId)
+    : engine.all<QuoteRow>(`${baseSql} ORDER BY q.asset_id ASC`)
+  return rows.map((row) => mapQuoteRow(row, nowMs))
+}
+
+export function mapQuoteRow(r: QuoteRow, nowMs?: number): QuoteCacheRecord {
+  const hasManualOverride =
+    r.manual_override_price_scaled !== null && r.manual_override_price_scaled > 0
+  const isManualSource = r.source === 'manual'
+  const priceType: QuoteCacheRecord['priceType'] = hasManualOverride
+    ? 'manual'
+    : (r.obs_price_type ?? (r.nav_date ? 'official_nav' : isManualSource ? 'manual' : null))
+
+  let isStale = false
+  if (!hasManualOverride && !isManualSource) {
+    if (Number(r.obs_is_stale) === 1) {
+      isStale = true
+    } else if (typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+      const observedMs =
+        r.asset_market === 'CN_OTC_FUND' && r.nav_date
+          ? (parseQuoteTimestampMs(r.nav_date) ??
+            parseQuoteTimestampMs(r.obs_observed_at) ??
+            parseQuoteTimestampMs(r.quote_at))
+          : (parseQuoteTimestampMs(r.obs_observed_at) ?? parseQuoteTimestampMs(r.quote_at))
+      if (observedMs !== null) {
+        const thresholdMs =
+          r.asset_market === 'CN_OTC_FUND' || priceType === 'official_nav'
+            ? QUOTE_STALE_OTC_FUND_MS
+            : QUOTE_STALE_DEFAULT_MS
+        isStale = nowMs - observedMs > thresholdMs
+      }
+    }
+  }
+
   return {
     assetId: r.asset_id,
     officialPriceScaled: r.official_price_scaled,
@@ -1036,6 +1117,8 @@ export function mapQuoteRow(r: QuoteRow): QuoteCacheRecord {
     fetchedAt: r.fetched_at,
     navDate: r.nav_date,
     source: r.source,
+    priceType,
+    isStale,
     manualOverridePriceScaled: r.manual_override_price_scaled,
     manualOverrideAt: r.manual_override_at
   }

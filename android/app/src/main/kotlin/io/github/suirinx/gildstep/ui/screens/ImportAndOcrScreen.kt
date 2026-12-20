@@ -85,6 +85,7 @@ fun ImportAndOcrScreen(
     initialTab: String = "ocr",
     onBack: () -> Unit,
     onSendCandidateToQuickRecord: (OcrCandidateRecord) -> Unit,
+    onBeforeExternalActivity: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -214,7 +215,10 @@ fun ImportAndOcrScreen(
                             Spacer(modifier = Modifier.height(10.dp))
                         }
                         Button(
-                            onClick = { imagePicker.launch("image/*") },
+                            onClick = {
+                                onBeforeExternalActivity()
+                                imagePicker.launch("image/*")
+                            },
                             enabled = !state.isProcessingOcr,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -232,7 +236,10 @@ fun ImportAndOcrScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
-                            onClick = { multiImagePicker.launch("image/*") },
+                            onClick = {
+                                onBeforeExternalActivity()
+                                multiImagePicker.launch("image/*")
+                            },
                             enabled = !state.isProcessingOcr,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -270,7 +277,10 @@ fun ImportAndOcrScreen(
                             Spacer(modifier = Modifier.height(10.dp))
                         }
                         OutlinedButton(
-                            onClick = { csvPicker.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*")) },
+                            onClick = {
+                                onBeforeExternalActivity()
+                                csvPicker.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*"))
+                            },
                             enabled = !state.isParsingCsv && !state.isCommittingBatch,
                             modifier = Modifier
                                 .fillMaxWidth()

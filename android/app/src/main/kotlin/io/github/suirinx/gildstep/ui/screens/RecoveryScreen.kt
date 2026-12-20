@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
@@ -82,11 +83,15 @@ fun RecoveryScreen(
     recoveryGuard: CorruptionRecoveryGuard,
     onRecoveredOrReset: () -> Unit,
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
+    onRestoreStagingFile: (suspend (File) -> Unit)? = null,
+    onRestoreGsbackup: (suspend (ByteArray, String) -> Unit)? = null,
+    onBeforeExternalActivity: () -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
 
     var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var showArchiveConfirmDialog by rememberSaveable { mutableStateOf(false) }
@@ -117,7 +122,11 @@ fun RecoveryScreen(
                     val tmp = File(context.cacheDir, "recovery-restore-${UUID.randomUUID()}.db")
                     try {
                         withContext(Dispatchers.IO) { tmp.writeBytes(bytes) }
-                        recoveryGuard.restoreFromVerifiedStagingFile(tmp)
+                        if (onRestoreStagingFile != null) {
+                            onRestoreStagingFile(tmp)
+                        } else {
+                            recoveryGuard.restoreFromVerifiedStagingFile(tmp)
+                        }
                         onRecoveredOrReset()
                     } finally {
                         tmp.delete()
@@ -237,7 +246,10 @@ fun RecoveryScreen(
             }
 
             OutlinedButton(
-                onClick = { restorePicker.launch(arrayOf("*/*")) },
+                onClick = {
+                    onBeforeExternalActivity()
+                    restorePicker.launch(arrayOf("*/*"))
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
@@ -286,7 +298,7 @@ fun RecoveryScreen(
         }
     }
 
-    if (showArchiveConfirmDialog) {
+    if (showArchiveConfirmDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showArchiveConfirmDialog = false },
             containerColor = colors.card,
@@ -333,7 +345,7 @@ fun RecoveryScreen(
         )
     }
 
-    pendingGsbackupBytes?.let { archiveBytes ->
+    pendingGsbackupBytes?.takeIf { !isAppLocked }?.let { archiveBytes ->
         AlertDialog(
             onDismissRequest = { pendingGsbackupBytes = null },
             containerColor = colors.card,
@@ -358,7 +370,11 @@ fun RecoveryScreen(
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.Default) {
-                                    recoveryGuard.restoreFromGsbackupBytes(archiveBytes, pwd)
+                                    if (onRestoreGsbackup != null) {
+                                        onRestoreGsbackup(archiveBytes, pwd)
+                                    } else {
+                                        recoveryGuard.restoreFromGsbackupBytes(archiveBytes, pwd)
+                                    }
                                 }
                             }.onSuccess { onRecoveredOrReset() }
                                 .onFailure { err ->

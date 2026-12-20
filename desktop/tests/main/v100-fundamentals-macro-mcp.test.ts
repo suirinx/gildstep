@@ -800,7 +800,7 @@ SH510300 4.10
 
 describe('v1.0.0 Guarded Read-Only MCP Server (21 Tools, get_fundamentals_snapshot, Privacy Canary 8362517 & Lock Revocation)', () => {
   it('exposes 21 read-only tools, enforces privacy canary 8362517 zero-leakage, handles full_amounts/offline degradation, and enforces vault lock + token revocation', async () => {
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
     expect(MCP_SUPPORTED_TOOLS).toContain('get_fundamentals_snapshot')
 
     const dir = makeTempDir('hf-v100-mcp-')
@@ -956,7 +956,13 @@ describe('v1.0.0 Guarded Read-Only MCP Server (21 Tools, get_fundamentals_snapsh
         orderType: 'LMT',
         limitPrice: 185
       },
-      trigger_broker_sync_preview: {}
+      trigger_broker_sync_preview: {},
+      list_ledger_events: {},
+      audit_ledger_contradictions: {},
+      get_beginner_portfolio_brief: {},
+      get_runtime_health_feed: {},
+      get_ui_runtime_state: {},
+      run_system_doctor: {}
     }
 
     for (const tool of MCP_READ_ONLY_TOOLS) {
@@ -1082,7 +1088,7 @@ describe('v1.0.0 Guarded Read-Only MCP Server (21 Tools, get_fundamentals_snapsh
     const parsedList = JSON.parse(listRes.text) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(parsedList.result?.tools).toHaveLength(46)
+    expect(parsedList.result?.tools).toHaveLength(64)
     expect(parsedList.result?.tools?.map((t) => t.name)).toContain('get_fundamentals_snapshot')
 
     const callRes = await sendRpc(

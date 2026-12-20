@@ -1,4 +1,4 @@
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
 import type {
   FirePresetId,
   FireSimulationInput,

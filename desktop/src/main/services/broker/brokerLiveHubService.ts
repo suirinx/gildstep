@@ -11,7 +11,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { getAppLocale } from '../../../shared/i18n'
+import { getAppLocale } from '../../../shared/i18n/core'
 import type {
   BrokerLiveAccountSummary,
   BrokerLiveAuditEventType,
@@ -805,6 +805,12 @@ export interface BrokerLiveHubServiceOptions {
   nowProvider?: () => Date
   approvalTtlMs?: number
   idGenerator?: () => string
+  onTelemetryEvent?: (ev: {
+    kind: 'broker_pending_check'
+    code: string
+    source: string
+    symbol?: string
+  }) => void
 }
 
 interface PersistedBrokerLiveConfig {
@@ -978,6 +984,7 @@ export class BrokerLiveHubService {
   private readonly approvalGate: BrokerTradeApprovalGate
   private readonly getActiveProfile: () => ProfileId
   private readonly getBaseCurrency: () => CurrencyCode
+  private onTelemetryEvent?: BrokerLiveHubServiceOptions['onTelemetryEvent']
   private readonly getFxRatesToBase: () => Record<string, number>
   private readonly getLocalPositions: () => LocalLedgerPositionForDiff[]
   private readonly nowProvider: () => Date
@@ -1021,6 +1028,7 @@ export class BrokerLiveHubService {
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.idGenerator = options.idGenerator ?? (() => crypto.randomUUID())
     this.approvalTtlMs = options.approvalTtlMs ?? BROKER_TRADE_APPROVAL_TTL_MS
+    this.onTelemetryEvent = options.onTelemetryEvent
 
     const initialCfg = this.loadIbkrGatewayConfig()
     this.ibkrClient = new IbkrClientPortalClient({
@@ -1060,6 +1068,10 @@ export class BrokerLiveHubService {
   // Lifecycle, Subscriptions & Audit Log
   // -------------------------------------------------------------------------
 
+  public setTelemetryEmitter(fn: BrokerLiveHubServiceOptions['onTelemetryEvent']): void {
+    this.onTelemetryEvent = fn
+  }
+
   public getConnectionSessionVersion(): number {
     return this.connectionSessionVersion
   }
@@ -1074,9 +1086,10 @@ export class BrokerLiveHubService {
       } catch {
         accountHash = ''
       }
+      // Fingerprint ONLY stable auth/account identity — NEVER volatile `schwabTokenExpiresAt` —
+      // so routine 30-min access-token auto-refresh does not falsely trigger `schwab_session_changed`.
       return JSON.stringify({
         configured: Boolean(schwab?.configured),
-        expiresAt: schwab?.schwabTokenExpiresAt ?? null,
         hasHash: Boolean(schwab?.schwabAccountHash),
         accountHash,
         credentialGeneration: this.brokerSyncService.getSchwabCredentialGeneration?.() ?? 0
@@ -2132,6 +2145,12 @@ export class BrokerLiveHubService {
         checkItem,
         ...this.inMemoryPendingOrderChecks.filter((c) => c.id !== checkItem.id)
       ]
+      this.onTelemetryEvent?.({
+        kind: 'broker_pending_check',
+        code: 'BROKER_UNCERTAIN_ORDER_CHECK',
+        source: checkItem.provider,
+        symbol: checkItem.symbol
+      })
     }
     try {
       const mergedChecks = this.getPendingOrderChecks().filter(

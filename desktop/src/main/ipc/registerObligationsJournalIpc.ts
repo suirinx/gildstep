@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { z } from 'zod'
-import type { AppLocale } from '../../shared/i18n'
+import type { AppLocale } from '../../shared/i18n/core'
 import type {
   AlertEventRecord,
   CrossAssetContextResult,

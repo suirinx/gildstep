@@ -15,7 +15,7 @@ import type {
   BrokerTradeSource,
   PendingIbkrReplyChallenge
 } from '@shared/types/domain'
-import { formatNumber } from '@shared/i18n'
+import { formatNumber } from '@shared/i18n/runtime'
 import { formatMoney, useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'
@@ -115,10 +115,24 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
   useEffect(() => {
     if (nowMs !== undefined || (!pending && !activeIbkrReply)) return
     setTickNowMs(Date.now())
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setTickNowMs(Date.now())
+      }
+    }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       setTickNowMs(Date.now())
     }, 1000)
-    return () => window.clearInterval(timer)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      window.clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
   }, [activeIbkrReply, nowMs, pending])
 
   if (!pending && !activeIbkrReply) return null

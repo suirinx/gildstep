@@ -6,7 +6,7 @@
 // and emits 2-4 crisp bilingual personal insights (strictly "个人", never "家庭", zero Emoji).
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import type {
   BehaviorFrictionAudit,
   BehaviorHorizonKey,

@@ -75,6 +75,7 @@ import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
 import io.github.suirinx.gildstep.ui.components.LiveThemePreviewGrid
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -110,12 +111,14 @@ fun OnboardingScreen(
     onNavigateToImport: () -> Unit,
     onRestoredExisting: () -> Unit = {},
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
+    onBeforeExternalActivity: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val effectiveLocale = if (isZh) AppLocale.ZH_CN else AppLocale.EN
 
     var restoreMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -156,7 +159,7 @@ fun OnboardingScreen(
                         withContext(Dispatchers.IO) {
                             tmpFile.writeBytes(bytes)
                         }
-                        recoveryGuard.restoreFromVerifiedStagingFile(tmpFile)
+                        viewModel.restoreFromVerifiedStagingFile(tmpFile)
                         onRestoredExisting()
                     } finally {
                         tmpFile.delete()
@@ -342,7 +345,10 @@ fun OnboardingScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { restoreLauncher.launch(arrayOf("*/*")) },
+                        onClick = {
+                            onBeforeExternalActivity()
+                            restoreLauncher.launch(arrayOf("*/*"))
+                        },
                         enabled = !state.isBusy,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -578,7 +584,7 @@ fun OnboardingScreen(
     }
 
     // P0-18 / A22: Passphrase Dialog for `.gsbackup` decryption
-    pendingGsbackupBytes?.let { archiveBytes ->
+    pendingGsbackupBytes?.takeIf { !isAppLocked }?.let { archiveBytes ->
         AlertDialog(
             onDismissRequest = { pendingGsbackupBytes = null },
             containerColor = colors.card,

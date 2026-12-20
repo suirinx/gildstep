@@ -54,7 +54,7 @@ import {
 } from '@shared/engine/strategyRegistry'
 import { buildPosteriorWeightsMap } from '@shared/engine/strategyCalibration'
 import { getMarketLabels } from '@shared/engine/riskExposure'
-import { formatDate, formatMoney, formatNumber, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatDate, formatMoney, formatNumber, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

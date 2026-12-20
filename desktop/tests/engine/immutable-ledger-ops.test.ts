@@ -191,7 +191,7 @@ describe('Task 4: Canonical schemaVersion = 1 & Immutable Ledger Operations (P1-
       )
       expect(persistedBatchOps).toHaveLength(2)
 
-      // 2. Same-day trades do NOT use local MAX+1 seq_in_day auto-increment
+      // 2. Same-day trades assign deterministic monotonic seq_in_day via COALESCE(MAX(seq_in_day), -1) + 1
       const asset = repo.upsertAsset({
         symbol: '920001',
         market: 'CN_A',
@@ -231,9 +231,8 @@ describe('Task 4: Canonical schemaVersion = 1 & Immutable Ledger Operations (P1-
         taxMinor: 0,
         currency: 'CNY'
       })
-      // Neither auto-assigned an incrementing local MAX+1 sequence
       expect(buy1.event.seqInDay).toBe(0)
-      expect(buy2.event.seqInDay).toBe(0)
+      expect(buy2.event.seqInDay).toBe(1)
 
       // 3. Immutable corporate_actions split does NOT mutate historical position_entries
       const beforeRows = engine.all<{ id: string; quantity_delta_scaled: number }>(

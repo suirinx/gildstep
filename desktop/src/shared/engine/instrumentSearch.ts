@@ -2,7 +2,7 @@
 // and curated multi-market ticker/alias ranking engine (v0.10.0).
 // Zero Electron, DOM, SQLite, or external npm dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale, type AppLocale } from '../i18n/core'
 import type { AssetClass, CurrencyCode, Market } from '../types/domain'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import { toPinyinFull, toPinyinInitials } from './pinyinSearch'

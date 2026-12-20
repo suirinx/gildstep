@@ -1,4 +1,4 @@
-import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n/core'
 import {
   BPS_SCALE_BIGINT,
   FX_SCALE,

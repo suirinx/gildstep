@@ -17,7 +17,7 @@ import type {
   PortfolioXrayCheckStatus,
   ViewScope
 } from '@shared/types/domain'
-import { formatDate, formatMoney } from '@shared/i18n'
+import { formatDate, formatMoney } from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'

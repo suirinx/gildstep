@@ -137,7 +137,8 @@ class OnboardingViewModel(
     }
 
     /**
-     * P0-18 / A22: Restores an encrypted `.gsbackup` archive with user passphrase during Onboarding Step 1.
+     * P0-18 / A22 + P1-9: Restores an encrypted `.gsbackup` archive with user passphrase during Onboarding Step 1
+     * under the centralized DB-swap lock.
      */
     fun restoreFromGsbackupBytes(
         archiveBytes: ByteArray,
@@ -147,14 +148,9 @@ class OnboardingViewModel(
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isBusy = true, errorMessage = null)
             runCatching {
-                runCatching { container.ledgerDbHelper.close() }
                 withContext(Dispatchers.Default) {
-                    container.recoveryGuard.restoreFromGsbackupBytes(archiveBytes, passphrase)
+                    container.restoreLedgerFromGsbackupBytes(archiveBytes, passphrase)
                 }
-                val prefs = container.preferencesRepo.load()
-                container.setPrivacyMasked(prefs.privacyDefaultMasked)
-                container.ledgerRepo.notifyChanged()
-                container.refreshSafeWidgetStatusSuspending()
             }.onSuccess {
                 _uiState.value = _uiState.value.copy(isBusy = false, completed = true)
                 onRestored()
@@ -165,6 +161,13 @@ class OnboardingViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * P1-9: Restores a verified local SQLite backup file during Onboarding Step 1 under the centralized DB-swap lock.
+     */
+    suspend fun restoreFromVerifiedStagingFile(stagedDbFile: java.io.File) {
+        container.restoreLedgerFromStagingFile(stagedDbFile)
     }
 
     fun createInlineAccountAndFinish(

@@ -81,5 +81,6 @@
   "invalidWeight": "Invalid weight on row {{row}}: \"{{weight}}\"",
   "excessWeight": "Disclosed holdings total {{coverage}} bps, exceeding 100.00% ({{limit}} bps).",
   "missingDisclosure": "No holdings disclosure is available. The entire fund position is classified as undisclosed.",
-  "staleDisclosure": "The latest disclosure is dated {{date}} ({{days}} days ago). Import the latest quarterly report."
+  "staleDisclosure": "The latest disclosure is dated {{date}} ({{days}} days ago). Import the latest quarterly report.",
+  "defaultScope": "Public portfolio weights as a percentage of net asset value"
 }

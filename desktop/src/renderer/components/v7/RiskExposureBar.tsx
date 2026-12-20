@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { formatMoney } from '@renderer/i18n'
-import { getAppLocale, normalizeLocale, tShared } from '@shared/i18n'
+import { formatMoney, tRenderer } from '@renderer/i18n'
+import { getAppLocale, normalizeLocale } from '@shared/i18n/runtime'
 import { getMarketLabels } from '@shared/engine/riskExposure'
 import { useRiskText } from '../analytics/useRiskText'
 import {
@@ -44,28 +44,28 @@ export const RISK_FLAG_STATUS_META: Record<
   { label: string; tone: BadgeTone; borderColor: string; bgColor: string; inkColor: string }
 > = {
   normal: {
-    get label() { return tShared(getAppLocale(), 'overview:risk.normal') },
+    get label() { return tRenderer(getAppLocale(), 'overview:risk.normal') },
     tone: 'ok',
     borderColor: 'var(--status-ok-border)',
     bgColor: 'var(--status-ok-soft)',
     inkColor: 'var(--status-ok)'
   },
   warning: {
-    get label() { return tShared(getAppLocale(), 'overview:risk.warning') },
+    get label() { return tRenderer(getAppLocale(), 'overview:risk.warning') },
     tone: 'warn',
     borderColor: 'var(--status-warn-border)',
     bgColor: 'var(--status-warn-soft)',
     inkColor: 'var(--status-warn)'
   },
   alert: {
-    get label() { return tShared(getAppLocale(), 'overview:risk.alert') },
+    get label() { return tRenderer(getAppLocale(), 'overview:risk.alert') },
     tone: 'danger',
     borderColor: 'var(--status-danger-border)',
     bgColor: 'var(--status-danger-soft)',
     inkColor: 'var(--status-danger)'
   },
   unavailable: {
-    get label() { return tShared(getAppLocale(), 'overview:risk.unavailable') },
+    get label() { return tRenderer(getAppLocale(), 'overview:risk.unavailable') },
     tone: 'neutral',
     borderColor: 'var(--border-strong)',
     bgColor: 'var(--bg-subtle)',

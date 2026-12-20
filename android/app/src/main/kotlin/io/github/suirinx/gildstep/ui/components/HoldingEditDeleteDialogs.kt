@@ -73,6 +73,8 @@ fun EditHoldingPositionDialog(
     var selectedAccountId by rememberSaveable(holding.assetId) { mutableStateOf(holding.accountId) }
     var errorMsg by rememberSaveable(holding.assetId) { mutableStateOf<String?>(null) }
 
+    if (LocalAppLocked.current) return
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -193,6 +195,8 @@ fun DeleteHoldingPositionDialog(
     val colors = GildstepThemeTokens.colors
     var purgeAll by rememberSaveable(holding.assetId) { mutableStateOf(false) }
     var step by rememberSaveable(holding.assetId) { mutableIntStateOf(1) }
+
+    if (LocalAppLocked.current) return
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -354,6 +358,8 @@ fun ClearAllLedgerHistoryDialog(
     var confirmInput by rememberSaveable { mutableStateOf("") }
     val phraseValid = confirmInput.trim().equals("清空", ignoreCase = true) ||
         confirmInput.trim().equals("CLEAR", ignoreCase = true)
+
+    if (LocalAppLocked.current) return
 
     AlertDialog(
         onDismissRequest = onDismiss,

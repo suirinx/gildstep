@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { normalizeLocale } from '@shared/i18n'
+import { normalizeLocale } from '@shared/i18n/runtime'
 import { localizeBenchmark } from '@shared/engine/analytics'
 import { AlertTriangle, Layers, Plus, Trash2, Upload } from 'lucide-react'
 import {

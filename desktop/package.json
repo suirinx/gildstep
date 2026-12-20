@@ -1,7 +1,7 @@
 {
   "name": "gildstep",
   "productName": "Gildstep",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "license": "MIT",
   "author": "Gildstep Contributors",
@@ -17,8 +17,8 @@
     "test:eval": "vitest run tests/v150-agent-stream-eval.test.ts",
     "icon:generate": "node scripts/generate-icon.mjs",
     "pack:dir": "npm run build && electron-builder --win --dir",
-    "dist:lab": "npm run build && electron-builder --win --config electron-builder.lab.yml",
-    "dist:win": "npm run build && electron-builder --win",
+    "dist:lab": "npm run build && electron-builder --win nsis --x64 --config electron-builder.lab.yml && electron-builder --win portable --x64 --config electron-builder.lab.yml --prepackaged release/win-unpacked -c.compression=normal",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 && electron-builder --win portable --x64 --prepackaged release/win-unpacked -c.compression=normal",
     "smoke:packaged": "node scripts/smoke-packaged-electron.mjs",
     "test:e2e:packaged": "node scripts/e2e-packaged-electron.mjs"
   },

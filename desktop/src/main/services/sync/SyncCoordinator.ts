@@ -18,8 +18,10 @@ import { OperationStore } from './OperationStore'
 import { RecoveryService } from './RecoveryService'
 import type {
   ConflictResolutionDecision,
+  DownloadedSyncObject,
   EncryptedSyncObject,
   ISyncCoordinator,
+  RemoteObjectRef,
   SyncConflictRecord,
   SyncCursorRecord,
   SyncRunSummary,
@@ -60,6 +62,11 @@ function isPrunableTransport(t: SyncTransport): t is PrunableSyncTransport {
   return typeof (t as Partial<PrunableSyncTransport>).deleteObjects === 'function'
 }
 
+const SEEN_REMOTE_OBJECTS_META_KEY = 'sync_seen_remote_objects_v1'
+const MAX_SEEN_REMOTE_OBJECTS_PER_SCOPE = 10_000
+const MAX_SEEN_REMOTE_SCOPES = 32
+const DEFAULT_REMOTE_DOWNLOAD_CHUNK_SIZE = 20
+
 export interface SyncCoordinatorDeps {
   engine: SqliteEngine
   deviceRegistry: DeviceRegistry
@@ -73,6 +80,7 @@ export interface SyncCoordinatorDeps {
   isLocked?: () => boolean
   nowProvider?: () => Date
   targetBatchBytes?: number
+  downloadChunkSize?: number
 }
 
 export class SyncCoordinator implements ISyncCoordinator {
@@ -89,6 +97,7 @@ export class SyncCoordinator implements ISyncCoordinator {
   private readonly isLocked: () => boolean
   private readonly nowProvider: () => Date
   private readonly targetBatchBytes: number
+  private readonly downloadChunkSize: number
   private readonly transports = new Map<SyncTransportId, SyncTransport>()
   private readonly seenRemoteObjectsByTransport = new Map<string, Set<string>>()
   private syncMutex: Promise<void> = Promise.resolve()
@@ -106,6 +115,96 @@ export class SyncCoordinator implements ISyncCoordinator {
     this.isLocked = deps.isLocked ?? (() => false)
     this.nowProvider = deps.nowProvider ?? (() => new Date())
     this.targetBatchBytes = Math.min(256 * 1024, Math.max(64 * 1024, deps.targetBatchBytes ?? 128 * 1024))
+    this.downloadChunkSize = Math.max(1, Math.min(100, deps.downloadChunkSize ?? DEFAULT_REMOTE_DOWNLOAD_CHUNK_SIZE))
+    this.loadSeenRemoteObjectsFromDb()
+  }
+
+  private loadSeenRemoteObjectsFromDb(): void {
+    try {
+      const row = this.engine.get<{ value_json: string }>(
+        'SELECT value_json FROM app_meta WHERE key = ?',
+        SEEN_REMOTE_OBJECTS_META_KEY
+      )
+      if (!row?.value_json) return
+      const parsed = JSON.parse(row.value_json) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+      for (const [scope, ids] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!Array.isArray(ids)) continue
+        const set = new Set<string>()
+        for (const item of ids) {
+          if (typeof item === 'string' && item.length > 0) {
+            set.add(item)
+          }
+        }
+        if (set.size > MAX_SEEN_REMOTE_OBJECTS_PER_SCOPE) {
+          const trimmed = Array.from(set).slice(-MAX_SEEN_REMOTE_OBJECTS_PER_SCOPE)
+          this.seenRemoteObjectsByTransport.set(scope, new Set(trimmed))
+        } else if (set.size > 0) {
+          this.seenRemoteObjectsByTransport.set(scope, set)
+        }
+      }
+    } catch {
+      // Non-fatal if DB metadata is unavailable or malformed
+    }
+  }
+
+  private markSeenRemoteObject(scope: string, seenSet: Set<string>, objectId: string): void {
+    // Refresh LRU position within this transport scope
+    if (seenSet.has(objectId)) {
+      seenSet.delete(objectId)
+    }
+    seenSet.add(objectId)
+    while (seenSet.size > MAX_SEEN_REMOTE_OBJECTS_PER_SCOPE) {
+      const oldest = seenSet.values().next().value
+      if (oldest === undefined) break
+      seenSet.delete(oldest)
+    }
+    // Refresh scope LRU order and cap total scopes persisted
+    this.seenRemoteObjectsByTransport.delete(scope)
+    this.seenRemoteObjectsByTransport.set(scope, seenSet)
+    while (this.seenRemoteObjectsByTransport.size > MAX_SEEN_REMOTE_SCOPES) {
+      const oldestScope = this.seenRemoteObjectsByTransport.keys().next().value
+      if (oldestScope === undefined) break
+      this.seenRemoteObjectsByTransport.delete(oldestScope)
+    }
+  }
+
+  private persistSeenRemoteObjectsToDb(): void {
+    if (this.engine.isFrozenReadOnly()) return
+    try {
+      const payload: Record<string, string[]> = {}
+      for (const [scope, set] of this.seenRemoteObjectsByTransport.entries()) {
+        if (set.size > 0) {
+          payload[scope] = Array.from(set).slice(-MAX_SEEN_REMOTE_OBJECTS_PER_SCOPE)
+        }
+      }
+      this.engine.run(
+        `INSERT INTO app_meta (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        SEEN_REMOTE_OBJECTS_META_KEY,
+        JSON.stringify(payload),
+        this.nowProvider().toISOString()
+      )
+    } catch {
+      // Non-fatal cache write; in-memory set remains consistent
+    }
+  }
+
+  private async downloadVerifiedChunk(
+    transport: SyncTransport,
+    chunkRefs: readonly RemoteObjectRef[]
+  ): Promise<DownloadedSyncObject[]> {
+    const downloaded = await transport.download(chunkRefs)
+    const outstanding = new Map(chunkRefs.map((ref) => [ref.objectId, ref.kind]))
+    for (const { ref } of downloaded) {
+      if (outstanding.get(ref.objectId) !== ref.kind || !outstanding.delete(ref.objectId)) {
+        throw new SyncTransportError('INTEGRITY_ERROR', 'Unexpected sync download')
+      }
+    }
+    if (outstanding.size > 0) {
+      throw new SyncTransportError('NETWORK_ERROR', 'Incomplete sync download', { retryable: true })
+    }
+    return downloaded
   }
 
   public registerTransport(transport: SyncTransport): void {
@@ -354,102 +453,137 @@ export class SyncCoordinator implements ISyncCoordinator {
       let quarantinedConflicts = 0
 
       if (toDownload.length > 0) {
-        const downloaded = await transport.download(toDownload)
-        const outstanding = new Map(toDownload.map((ref) => [ref.objectId, ref.kind]))
-        for (const { ref } of downloaded) {
-          if (outstanding.get(ref.objectId) !== ref.kind || !outstanding.delete(ref.objectId)) {
-            throw new SyncTransportError('INTEGRITY_ERROR', 'Unexpected sync download')
-          }
-        }
-        if (outstanding.size > 0) {
-          throw new SyncTransportError('NETWORK_ERROR', 'Incomplete sync download', { retryable: true })
-        }
+        const chunkSize = this.downloadChunkSize
+        const bootstrapRefs = toDownload.filter((ref) => ref.kind === 'bootstrap')
+        const checkpointRefs = toDownload.filter((ref) => ref.kind === 'checkpoint')
+        const opBatchRefs = toDownload.filter((ref) => ref.kind === 'op_batch')
+        const ackRefs = toDownload.filter((ref) => ref.kind === 'ack')
 
         // 1. Apply any newer bootstrap epoch rotation bundles FIRST so later epochs decrypt cleanly!
-        const bundles = downloaded
-          .filter((d) => d.ref.kind === 'bootstrap')
-          .map((b) => JSON.parse(Buffer.from(b.bytes).toString('utf8')) as EpochRotationBundle)
-          .filter((bundle) => bundle.payload?.ledgerId === identity.ledgerId)
-          .sort((a, b) => a.payload.keyEpoch - b.payload.keyEpoch)
-        for (const bundle of bundles) {
-          if (bundle.payload.keyEpoch > this.keyManager.activeKeyEpoch) {
-            this.deviceRegistry.applySignedEpochBundle({
-              bundle,
-              localDeviceId: identity.deviceId,
-              localX25519PrivateKeyRaw: identity.keys.x25519PrivateKeyRaw,
-              keyManager: this.keyManager
+        if (bootstrapRefs.length > 0) {
+          const bundles: EpochRotationBundle[] = []
+          for (let start = 0; start < bootstrapRefs.length; start += chunkSize) {
+            const downloadedChunk = await this.downloadVerifiedChunk(
+              transport,
+              bootstrapRefs.slice(start, start + chunkSize)
+            )
+            for (const b of downloadedChunk) {
+              const parsed = JSON.parse(Buffer.from(b.bytes).toString('utf8')) as EpochRotationBundle
+              if (parsed.payload?.ledgerId === identity.ledgerId) {
+                bundles.push(parsed)
+              }
+            }
+          }
+          bundles.sort((a, b) => a.payload.keyEpoch - b.payload.keyEpoch)
+          for (const bundle of bundles) {
+            if (bundle.payload.keyEpoch > this.keyManager.activeKeyEpoch) {
+              this.deviceRegistry.applySignedEpochBundle({
+                bundle,
+                localDeviceId: identity.deviceId,
+                localX25519PrivateKeyRaw: identity.keys.x25519PrivateKeyRaw,
+                keyManager: this.keyManager
+              })
+            }
+          }
+        }
+
+        // 2. Apply checkpoints in bounded chunks
+        for (let start = 0; start < checkpointRefs.length; start += chunkSize) {
+          if (this.isLocked() || this.engine.isFrozenReadOnly()) {
+            throw new SyncTransportError('LOCKED', 'Sync was paused')
+          }
+          const downloadedChunk = await this.downloadVerifiedChunk(
+            transport,
+            checkpointRefs.slice(start, start + chunkSize)
+          )
+          for (const cp of downloadedChunk) {
+            const applied = this.checkpointService.applyCheckpointPacket({
+              packetBytes: cp.bytes,
+              remoteObjectRef: cp.ref.objectId,
+              mergeEngine: this.mergeEngine,
+              transportId: transport.id,
+              localDeviceId: identity.deviceId
             })
+            downloadedOps += applied.payload.operations.length
+            appliedOps += applied.mergeOutcome.appliedOperationIds.length
+            pendingOps += applied.mergeOutcome.pendingOperationIds.length
+            quarantinedConflicts += applied.mergeOutcome.quarantinedConflictIds.length
+            this.markSeenRemoteObject(scope, seenSet, cp.ref.objectId)
           }
+          this.persistSeenRemoteObjectsToDb()
         }
 
-        // 2. Apply checkpoints
-        for (const cp of downloaded.filter((d) => d.ref.kind === 'checkpoint')) {
-          const applied = this.checkpointService.applyCheckpointPacket({
-            packetBytes: cp.bytes,
-            remoteObjectRef: cp.ref.objectId,
-            mergeEngine: this.mergeEngine,
-            transportId: transport.id,
-            localDeviceId: identity.deviceId
-          })
-          downloadedOps += applied.payload.operations.length
-          appliedOps += applied.mergeOutcome.appliedOperationIds.length
-          pendingOps += applied.mergeOutcome.pendingOperationIds.length
-          quarantinedConflicts += applied.mergeOutcome.quarantinedConflictIds.length
-          seenSet.add(cp.ref.objectId)
-        }
-
-        // 3. Decode & ingest op_batches
-        const incomingOps: ImmutableLedgerOperation[] = []
-        for (const obj of downloaded.filter((d) => d.ref.kind === 'op_batch')) {
-          const decoded = this.keyManager.decodePacket(obj.bytes)
-          if (decoded.header.kind !== 'op_batch') {
-            throw new SyncTransportError('INTEGRITY_ERROR', 'Operation batch expected')
+        // 3. Decode & ingest op_batches in bounded chunks so large remote histories never buffer unboundedly
+        for (let start = 0; start < opBatchRefs.length; start += chunkSize) {
+          if (this.isLocked() || this.engine.isFrozenReadOnly()) {
+            throw new SyncTransportError('LOCKED', 'Sync was paused')
           }
-          const parsed = JSON.parse(decoded.plaintext.toString('utf8')) as {
-            operations?: ImmutableLedgerOperation[]
-          }
-          if (!Array.isArray(parsed.operations) || parsed.operations.length === 0) {
-            throw new SyncTransportError('INTEGRITY_ERROR', 'Missing operations in batch')
-          }
-          for (const op of parsed.operations) incomingOps.push(op)
-          downloadedOps += parsed.operations.length
-        }
-
-        if (incomingOps.length > 0) {
-          const mergeOutcome = this.mergeEngine.ingestOperations(incomingOps, {
-            transportId: transport.id,
-            remoteObjectRefPrefix: `${transport.id}`
-          })
-          if (mergeOutcome.rejectedOperationIds.length > 0) {
-            throw new SyncTransportError('INTEGRITY_ERROR', 'Some operations could not be applied')
-          }
-          appliedOps += mergeOutcome.appliedOperationIds.length
-          pendingOps += mergeOutcome.pendingOperationIds.length
-          quarantinedConflicts += mergeOutcome.quarantinedConflictIds.length
-        }
-
-        // Advance only after the merge transaction commits. A failed download or
-        // projection must be replayable, including in the same application process.
-        for (const { ref } of downloaded) {
-          if (ref.kind === 'op_batch') seenSet.add(ref.objectId)
-        }
-
-        // 4. Decode peer acknowledgements to feed ACK-gated pruning!
-        for (const ackObj of downloaded.filter((d) => d.ref.kind === 'ack')) {
-          try {
-            const decoded = this.keyManager.decodePacket(ackObj.bytes)
-            if (decoded.header.kind !== 'ack') continue
-            const ackPayload = JSON.parse(decoded.plaintext.toString('utf8')) as {
-              deviceId?: string
-              ledgerId?: string
-              checkpointId?: string | null
+          const downloadedChunk = await this.downloadVerifiedChunk(
+            transport,
+            opBatchRefs.slice(start, start + chunkSize)
+          )
+          const chunkOps: ImmutableLedgerOperation[] = []
+          for (const obj of downloadedChunk) {
+            const decoded = this.keyManager.decodePacket(obj.bytes)
+            if (decoded.header.kind !== 'op_batch') {
+              throw new SyncTransportError('INTEGRITY_ERROR', 'Operation batch expected')
             }
-            if (ackPayload.deviceId && ackPayload.checkpointId &&
-                (ackPayload.ledgerId === undefined || ackPayload.ledgerId === identity.ledgerId)) {
-              this.operationStore.recordCheckpointAck(ackPayload.checkpointId, ackPayload.deviceId)
+            const parsed = JSON.parse(decoded.plaintext.toString('utf8')) as {
+              operations?: ImmutableLedgerOperation[]
             }
-          } catch {
-            // Ignore undecryptable/stale ack frames
+            if (!Array.isArray(parsed.operations) || parsed.operations.length === 0) {
+              throw new SyncTransportError('INTEGRITY_ERROR', 'Missing operations in batch')
+            }
+            for (const op of parsed.operations) chunkOps.push(op)
+            downloadedOps += parsed.operations.length
+          }
+
+          if (chunkOps.length > 0) {
+            const mergeOutcome = this.mergeEngine.ingestOperations(chunkOps, {
+              transportId: transport.id,
+              remoteObjectRefPrefix: `${transport.id}`
+            })
+            if (mergeOutcome.rejectedOperationIds.length > 0) {
+              throw new SyncTransportError('INTEGRITY_ERROR', 'Some operations could not be applied')
+            }
+            appliedOps += mergeOutcome.appliedOperationIds.length
+            pendingOps += mergeOutcome.pendingOperationIds.length
+            quarantinedConflicts += mergeOutcome.quarantinedConflictIds.length
+          }
+
+          // Advance only after this chunk's merge transaction commits. A failed download or
+          // projection must be replayable, including in the same application process.
+          for (const { ref } of downloadedChunk) {
+            this.markSeenRemoteObject(scope, seenSet, ref.objectId)
+          }
+          this.persistSeenRemoteObjectsToDb()
+        }
+
+        // 4. Decode peer acknowledgements in bounded chunks to feed ACK-gated pruning!
+        for (let start = 0; start < ackRefs.length; start += chunkSize) {
+          const downloadedChunk = await this.downloadVerifiedChunk(
+            transport,
+            ackRefs.slice(start, start + chunkSize)
+          )
+          for (const ackObj of downloadedChunk) {
+            try {
+              const decoded = this.keyManager.decodePacket(ackObj.bytes)
+              if (decoded.header.kind !== 'ack') continue
+              const ackPayload = JSON.parse(decoded.plaintext.toString('utf8')) as {
+                deviceId?: string
+                ledgerId?: string
+                checkpointId?: string | null
+              }
+              if (
+                ackPayload.deviceId &&
+                ackPayload.checkpointId &&
+                (ackPayload.ledgerId === undefined || ackPayload.ledgerId === identity.ledgerId)
+              ) {
+                this.operationStore.recordCheckpointAck(ackPayload.checkpointId, ackPayload.deviceId)
+              }
+            } catch {
+              // Ignore undecryptable/stale ack frames
+            }
           }
         }
       }
@@ -484,7 +618,10 @@ export class SyncCoordinator implements ISyncCoordinator {
         if (expected.size > 0) {
           throw new SyncTransportError('NETWORK_ERROR', 'Missing upload confirmation', { retryable: true })
         }
-        for (const objectId of uploaded) seenSet.add(objectId)
+        for (const objectId of uploaded) {
+          this.markSeenRemoteObject(scope, seenSet, objectId)
+        }
+        this.persistSeenRemoteObjectsToDb()
         this.operationStore.recordDelivery(scope, opsToUpload)
         uploadedOps += opsToUpload.length
       }

@@ -70,6 +70,7 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.ledger.HealthCheckId
 import io.github.suirinx.gildstep.domain.ledger.HealthCheckItem
 import io.github.suirinx.gildstep.domain.ledger.HealthSeverity
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -99,6 +100,7 @@ fun DataHealthScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isAppLocked = LocalAppLocked.current
     val report = state.healthReport
     val snackbarHostState = remember { SnackbarHostState() }
     var activeRepairSheet by rememberSaveable { mutableStateOf<HealthRepairSheetKind?>(null) }
@@ -264,7 +266,7 @@ fun DataHealthScreen(
     }
 
     // Actionable Repair BottomSheets for MISSING_PRICE, STALE_FX, MISSING_COST_BASIS, DATABASE_ANOMALY
-    activeRepairSheet?.let { kind ->
+    activeRepairSheet?.takeIf { !isAppLocked }?.let { kind ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { activeRepairSheet = null },

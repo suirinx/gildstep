@@ -3,7 +3,7 @@
 // holding-level lot rounding + fee bps, and post-rounding bill-reserve re-validation.
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { tShared, getAppLocale, formatMoney, formatPercent, formatQuantity, type AppLocale } from '../i18n'
+import { tShared, getAppLocale, formatMoney, formatPercent, formatQuantity, type AppLocale } from '../i18n/core'
 import type {
   AssetClass,
   AssetRecord,

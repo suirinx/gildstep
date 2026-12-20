@@ -600,6 +600,18 @@ export class SqliteEngine {
 
   public close(): void {
     if (this.db.isOpen) {
+      if (!this.readOnly && !this.frozenReadOnly && this.dbPath !== ':memory:') {
+        try {
+          this.db.exec('PRAGMA optimize;')
+        } catch {
+          // Best-effort planner statistics refresh before close
+        }
+        try {
+          this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+        } catch {
+          // Best-effort WAL truncate before close; never block handle cleanup
+        }
+      }
       this.db.close()
     }
   }

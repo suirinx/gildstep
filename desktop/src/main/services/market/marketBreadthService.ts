@@ -4,10 +4,10 @@
 // from confirmed cached OHLCV bars in MarketCacheDb, and overlays Gildstep personal direct &
 // look-through sector exposure.
 
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import { normalizeUnderlyingKey } from '../../../shared/engine/lookthrough'
 import { PRICE_SCALE } from '../../../shared/engine/money'
-import { findBuiltinL4SectorDefinition } from '../../../shared/engine/screeningFunnel'
+import { findBuiltinL4SectorDefinition } from '../../../shared/engine/screeningFunnelUniverse'
 import {
   isNonInvestmentAssetClass,
   type ComputedPosition,

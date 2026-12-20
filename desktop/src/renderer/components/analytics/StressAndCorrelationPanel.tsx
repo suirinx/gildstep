@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { normalizeLocale } from '@shared/i18n'
+import { normalizeLocale } from '@shared/i18n/runtime'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'
 import { Activity, AlertTriangle, Info, RefreshCw, ShieldAlert, SlidersHorizontal } from 'lucide-react'

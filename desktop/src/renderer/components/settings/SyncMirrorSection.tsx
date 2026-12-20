@@ -204,6 +204,9 @@ export function SyncMirrorSection() {
       webdavUsername.trim() !== (settings?.webdavUsername ?? '').trim() ||
       allowLocalHttpWebdav !== Boolean(settings?.allowLocalHttpWebdav))
 
+  const hasUnsavedWebdavEdits =
+    mode === 'webdav' && (formDirty || webdavPasswordDraft.length > 0)
+
   const handleResetUnsavedForm = () => {
     if (!settings) return
     setMode(settings.mode)
@@ -304,8 +307,12 @@ export function SyncMirrorSection() {
         pushToast({ tone: 'danger', title: t('sync.testFailed'), description: res.message })
         return
       }
-      if (!res.data.ok) {
-        pushToast({ tone: 'danger', title: t('sync.testFailed'), description: res.data.message })
+      if (!res.data || !res.data.ok) {
+        pushToast({
+          tone: 'danger',
+          title: t('sync.testFailed'),
+          description: res.data?.message
+        })
         return
       }
       pushToast({ tone: 'ok', title: t('sync.tested'), description: res.data.message })
@@ -728,13 +735,24 @@ export function SyncMirrorSection() {
           </button>
           <button
             type="button"
-            disabled={testing}
+            data-testid="sync-test-connection-btn"
+            disabled={testing || hasUnsavedWebdavEdits}
+            title={hasUnsavedWebdavEdits ? t('sync.saveBeforeTest') : undefined}
             onClick={() => void handleTest()}
             className="fv-btn"
           >
             <ShieldCheck size={14} strokeWidth={1.75} />
             <span>{testing ? t('sync.testing') : t('sync.test')}</span>
           </button>
+          {hasUnsavedWebdavEdits ? (
+            <span
+              data-testid="sync-test-save-first-hint"
+              className="text-[11.5px]"
+              style={{ color: 'var(--status-warn)' }}
+            >
+              {t('sync.saveBeforeTest')}
+            </span>
+          ) : null}
           {formDirty && settings ? (
             <button
               type="button"

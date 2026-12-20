@@ -354,4 +354,338 @@ describe('A20 / P0-17 Normal Desktop UI-to-Sync Business Loop & Android Wire Par
       desktop.engine.close()
     }
   })
+
+  it('materializes Android editHoldingPosition (REVERSAL + ADJUSTMENT + OPENING_POSITION) and signed negative DIVIDEND_TAX_ADJUSTMENT refunds accurately', () => {
+    const masterKey = crypto.randomBytes(32)
+    const desktop = setupDevice('Desktop-Parity', masterKey)
+    const ledgerId = desktop.sync.deviceRegistry.getLedgerId()
+
+    try {
+      const androidKeys = generateDeviceIdentityKeys()
+      const androidDeviceId = crypto
+        .createHash('sha256')
+        .update(androidKeys.ed25519PublicKeyRaw)
+        .digest('hex')
+
+      desktop.sync.deviceRegistry.registerTrustedDevice({
+        deviceId: androidDeviceId,
+        ledgerId,
+        displayName: 'Android-Parity',
+        platform: 'android',
+        ed25519PublicKeyB64: Buffer.from(androidKeys.ed25519PublicKeyRaw).toString('base64'),
+        x25519PublicKeyB64: Buffer.from(androidKeys.x25519PublicKeyRaw).toString('base64'),
+        currentActorEpoch: 1,
+        minKeyEpoch: 1,
+        maxKeyEpoch: 1,
+        status: 'active',
+        pairedAt: '2026-03-15T10:00:00.000Z',
+        lastSeenAt: null,
+        revokedAt: null,
+        revocationOpId: null,
+        revocationSignatureB64: null
+      })
+
+      const sha256Hex = (s: string) => crypto.createHash('sha256').update(s, 'utf8').digest('hex')
+      const sign = (h: string) => signOperationHash(h, androidKeys.ed25519SeedRaw)
+
+      // 1. Create USD broker account
+      const op1 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-1',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 1,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:01.000Z-0001-android2',
+        businessDate: '2026-03-01',
+        opType: 'ACCOUNT_CREATE',
+        entityType: 'account',
+        entityId: 'acc-and-usd',
+        payload: {
+          accountId: 'acc-and-usd',
+          name: 'Android US Broker',
+          accountType: 'broker',
+          defaultCurrency: 'USD',
+          defaultTrackingMode: 'transactions_full',
+          includeInInvestment: true,
+          isLiquidCash: true
+        },
+        recordedAtUtc: '2026-03-15T10:00:01.000Z',
+        previousHash: '0'.repeat(64),
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 2. Deposit $10,000.00
+      const op2 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-2',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 2,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:02.000Z-0001-android2',
+        businessDate: '2026-03-01',
+        opType: 'DEPOSIT',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-dep-1',
+        payload: {
+          accountId: 'acc-and-usd',
+          currency: 'USD',
+          grossAmount: '10000.00',
+          fee: '0.00',
+          tax: '0.00'
+        },
+        recordedAtUtc: '2026-03-15T10:00:02.000Z',
+        previousHash: op1.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 3. Initial BUY: 10 shares AAPL @ $200.00 = $2,000.00 cash outflow -> cash = $8,000.00
+      const op3 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-3',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 3,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:03.000Z-0001-android2',
+        businessDate: '2026-03-02',
+        opType: 'BUY',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-buy-aapl',
+        payload: {
+          accountId: 'acc-and-usd',
+          instrumentIdentityKey: 'US:stock:AAPL',
+          symbol: 'AAPL',
+          market: 'US',
+          assetName: 'Apple Inc.',
+          quantity: '10',
+          unitPrice: '200.00',
+          grossAmount: '2000.00',
+          fee: '0.00',
+          tax: '0.00',
+          currency: 'USD',
+          settleCashAutomatically: true
+        },
+        recordedAtUtc: '2026-03-15T10:00:03.000Z',
+        previousHash: op2.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 4. Android editHoldingPosition -> REVERSAL of BUY (restores +$2,000 cash -> $10,000)
+      const op4 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-4',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 4,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:04.000Z-0001-android2',
+        businessDate: '2026-03-05',
+        opType: 'REVERSAL',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-rev-buy-aapl',
+        payload: {
+          accountId: 'acc-and-usd',
+          reversesEventId: 'evt-and-buy-aapl',
+          reason: 'Edit holding position'
+        },
+        recordedAtUtc: '2026-03-15T10:00:04.000Z',
+        previousHash: op3.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 5. Android editHoldingPosition -> compensating ADJUSTMENT (-$2,000.00) to preserve broker cash at $8,000.00!
+      const op5 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-5',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 5,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:05.000Z-0001-android2',
+        businessDate: '2026-03-05',
+        opType: 'ADJUSTMENT',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-adj-cash',
+        payload: {
+          accountId: 'acc-and-usd',
+          currency: 'USD',
+          grossAmount: '-2000.00',
+          fee: '0.00',
+          tax: '0.00',
+          note: 'Preserve cash balance after holding edit'
+        },
+        recordedAtUtc: '2026-03-15T10:00:05.000Z',
+        previousHash: op4.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 6. Android editHoldingPosition -> new OPENING_POSITION (15 shares @ $190, settleCashAutomatically=false)
+      const op6 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-6',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 6,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:06.000Z-0001-android2',
+        businessDate: '2026-03-05',
+        opType: 'OPENING_POSITION',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-open-aapl-edited',
+        payload: {
+          accountId: 'acc-and-usd',
+          instrumentIdentityKey: 'US:stock:AAPL',
+          symbol: 'AAPL',
+          market: 'US',
+          assetName: 'Apple Inc.',
+          quantity: '15',
+          unitPrice: '190.00',
+          grossAmount: '2850.00',
+          fee: '0.00',
+          tax: '0.00',
+          currency: 'USD',
+          settleCashAutomatically: false
+        },
+        recordedAtUtc: '2026-03-15T10:00:06.000Z',
+        previousHash: op5.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 7. Signed negative DIVIDEND_TAX_ADJUSTMENT via negative `tax` (-$15.00 refund -> +$15.00 cash!)
+      const op7 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-7',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 7,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:07.000Z-0001-android2',
+        businessDate: '2026-03-08',
+        opType: 'DIVIDEND_TAX_ADJUSTMENT',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-tax-refund-1',
+        payload: {
+          accountId: 'acc-and-usd',
+          instrumentIdentityKey: 'US:stock:AAPL',
+          symbol: 'AAPL',
+          market: 'US',
+          assetName: 'Apple Inc.',
+          grossAmount: '0.00',
+          fee: '0.00',
+          tax: '-15.00',
+          currency: 'USD',
+          settleCashAutomatically: true,
+          note: 'Foreign dividend withholding tax refund'
+        },
+        recordedAtUtc: '2026-03-15T10:00:07.000Z',
+        previousHash: op6.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      // 8. Signed negative DIVIDEND_TAX_ADJUSTMENT via negative `grossAmount` (-$12.50 refund -> +$12.50 cash!)
+      const op8 = buildImmutableOperation({
+        ledgerId,
+        operationId: 'and-edit-op-8',
+        keyEpoch: 1,
+        actorId: androidDeviceId,
+        actorEpoch: 1,
+        actorSequence: 8,
+        dependencies: {},
+        hlc: '2026-03-15T10:00:08.000Z-0001-android2',
+        businessDate: '2026-03-09',
+        opType: 'DIVIDEND_TAX_ADJUSTMENT',
+        entityType: 'ledger_event',
+        entityId: 'evt-and-tax-refund-2',
+        payload: {
+          accountId: 'acc-and-usd',
+          instrumentIdentityKey: 'US:stock:AAPL',
+          symbol: 'AAPL',
+          market: 'US',
+          assetName: 'Apple Inc.',
+          grossAmount: '-12.50',
+          fee: '0.00',
+          tax: '0.00',
+          currency: 'USD',
+          settleCashAutomatically: true,
+          note: 'Android grossAmount-encoded tax refund'
+        },
+        recordedAtUtc: '2026-03-15T10:00:08.000Z',
+        previousHash: op7.operationHash,
+        sha256Hex,
+        signOperationHash: sign
+      })
+
+      const outcome = desktop.sync.mergeEngine.ingestOperations(
+        [op1, op2, op3, op4, op5, op6, op7, op8],
+        { transportId: 'lan' }
+      )
+      expect(outcome.rejectedOperationIds).toEqual([])
+      expect(outcome.quarantinedConflictIds).toEqual([])
+      expect(outcome.appliedOperationIds).toHaveLength(8)
+
+      // Evaluated cash bucket MUST match materialized SQLite cash:
+      // +1000000 - 200000 (buy) + 200000 (reversal) - 200000 (ADJUSTMENT) + 1500 (refund 1) + 1250 (refund 2) = 802750
+      const evaluated = desktop.sync.mergeEngine.rebuildStateAndPersist()
+      desktop.repo.invalidateReadCache()
+      expect(evaluated.cashByBucket.get('cash:acc-and-usd:USD')?.balanceMinor).toBe(802750n)
+
+      const cashBalances = desktop.repo.listCashBalances()
+      expect(cashBalances.find((c) => c.accountId === 'acc-and-usd' && c.currency === 'USD')?.totalMinor).toBe(
+        802750
+      )
+
+      // Position MUST reflect edited 15 shares (original 10 reversed, replaced by 15 OPENING_POSITION)
+      const aaplAsset = desktop.repo.listAssets().find((a) => a.symbol === 'AAPL')!
+      const aaplPos = desktop.repo.listPositions().find((p) => p.assetId === aaplAsset.id)!
+      expect(aaplPos.quantityScaled).toBe(15 * QTY_SCALE)
+
+      // Verify ADJUSTMENT cash row used entry_role = 'reconcile_adj' and exact signed delta -200000
+      const adjCashRow = desktop.engine.get<{ amount_delta_minor: number; entry_role: string }>(
+        'SELECT amount_delta_minor, entry_role FROM cash_entries WHERE event_id = ?',
+        'evt-and-adj-cash'
+      )
+      expect(adjCashRow).toEqual({ amount_delta_minor: -200000, entry_role: 'reconcile_adj' })
+
+      // Verify both negative DIVIDEND_TAX_ADJUSTMENT refunds preserved negative tax_minor and positive cash deltas
+      const refund1Cash = desktop.engine.get<{ amount_delta_minor: number; entry_role: string }>(
+        'SELECT amount_delta_minor, entry_role FROM cash_entries WHERE event_id = ?',
+        'evt-and-tax-refund-1'
+      )
+      const refund1Pos = desktop.engine.get<{ tax_minor: number; gross_amount_minor: number }>(
+        'SELECT tax_minor, gross_amount_minor FROM position_entries WHERE event_id = ?',
+        'evt-and-tax-refund-1'
+      )
+      expect(refund1Cash).toEqual({ amount_delta_minor: 1500, entry_role: 'fee_tax' })
+      expect(refund1Pos).toEqual({ tax_minor: -1500, gross_amount_minor: 0 })
+
+      const refund2Cash = desktop.engine.get<{ amount_delta_minor: number; entry_role: string }>(
+        'SELECT amount_delta_minor, entry_role FROM cash_entries WHERE event_id = ?',
+        'evt-and-tax-refund-2'
+      )
+      const refund2Pos = desktop.engine.get<{ tax_minor: number; gross_amount_minor: number }>(
+        'SELECT tax_minor, gross_amount_minor FROM position_entries WHERE event_id = ?',
+        'evt-and-tax-refund-2'
+      )
+      expect(refund2Cash).toEqual({ amount_delta_minor: 1250, entry_role: 'fee_tax' })
+      expect(refund2Pos).toEqual({ tax_minor: -1250, gross_amount_minor: 0 })
+    } finally {
+      desktop.engine.close()
+    }
+  })
 })

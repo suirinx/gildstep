@@ -67,10 +67,10 @@ Windows and Android each work on their own. No sign-up is required, and you can 
 | Package | Platform | Notes |
 | :--- | :--- | :--- |
 | **Windows Installer** | Windows 10 / 11 (x64) | Standard setup wizard on the [releases page](https://github.com/suirinx/gildstep/releases/latest) |
-| **Windows Portable** | Windows 10 / 11 (x64) | Single executable without installation; updates open the verified download folder |
-| **Android APK** | Android 8.0+ | Standalone offline app with optional encrypted sync |
+| **Windows Portable** | Windows 10 / 11 (x64) | Single executable tuned for fast launch without installation; updates open the verified download folder |
+| **Android 64-bit APK (Recommended)** | Android 8.0+ (`arm64-v8a`) | Compact ~18.2 MB build with full offline OCR and optional encrypted sync; 32-bit and universal APKs are also on the releases page |
 
-In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and choose when to download, verify and install updates.
+In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and automatically match, verify and install updates. Desktop also includes a built-in **Smart Steward** and optional guarded local MCP collaboration for historical ledger contradiction checks, beginner portfolio checkups, and one-click undo rollback.
 
 ## Connecting a broker
 

@@ -1,7 +1,7 @@
 // Pure deterministic Month-End Reconciliation Lock engine (v0.7).
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
 import type {
   LedgerEventRecord,
   LedgerEventType,

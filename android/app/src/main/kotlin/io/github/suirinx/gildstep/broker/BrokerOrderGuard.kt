@@ -154,6 +154,9 @@ internal class BrokerOrderGuard(private val prefs: SharedPreferences) {
                 "ORDER_NOT_FOUND", "ORDER_NOT_CANCELLABLE", "ORDER_VERIFY_FAILED", "DISABLED_BY_USER",
                 "OAUTH2_DIRECT_UNVERIFIED", "SESSION_ENDPOINT_CHANGED", "ORDER_CONID_MISSING",
                 "READ_ONLY_LOCKED", "LIVE_TRADING_BETA_DISABLED",
+                "ORDER_CONID_MISMATCH", "ORDER_AMBIGUOUS", "ORDER_ACCOUNT_MISMATCH",
+                "ORDER_NOT_SUPPORTED_EQUITY", "ORDER_SYMBOL_MISMATCH", "ORDER_SIDE_MISMATCH",
+                "INVALID_ACCOUNT_ID",
             )
             throw e
         } finally {

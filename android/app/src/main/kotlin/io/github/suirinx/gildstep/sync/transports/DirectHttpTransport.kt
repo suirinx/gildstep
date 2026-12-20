@@ -117,6 +117,12 @@ open class DirectHttpTransport(
         get() = baseUrl
     val pinnedServerEd25519PublicKeyB64: String?
         get() = peerServerEd25519PublicKeyB64?.trim()?.takeIf { it.isNotBlank() }
+    override val deliveryScope: String
+        get() = listOf(
+            baseUrl,
+            expectedServerDeviceId?.trim().orEmpty(),
+            pinnedServerEd25519PublicKeyB64.orEmpty(),
+        ).joinToString("|")
     private var session: DirectSessionState? = null
     private val json = Json {
         encodeDefaults = true
@@ -477,9 +483,7 @@ open class DirectHttpTransport(
     ): DirectSyncRunOutcome {
         connect()
         try {
-            if (session == null) {
-                openPermanentSession(ledgerId, localIdentity)
-            }
+            val activeSession = session ?: openPermanentSession(ledgerId, localIdentity)
 
             // 1. Exchange Summary
             val localVector = operationStore.computeContiguousVersionVector(onlyApplied = true)
@@ -519,7 +523,12 @@ open class DirectHttpTransport(
                 it.jsonPrimitive.intOrNull
             } ?: emptyList()
 
-            val directScope = directDeliveryScopeKey(ledgerId, id, baseUrl)
+            val directScope = directDeliveryScopeKey(
+                ledgerId = ledgerId,
+                transportId = id,
+                rawEndpointUrl = baseUrl,
+                serverDeviceId = activeSession.serverDeviceId,
+            )
 
             // 2. Push local operations missing on Desktop (strictly verify pushResp before ACKing outbox!)
             var uploadedOps = 0
@@ -815,10 +824,16 @@ open class DirectHttpTransport(
             ?: throw SyncTransportException(SyncTransportErrorCode.SERVER_ERROR, "Missing required response field '$key'", retryable = false)
 
     companion object {
-        fun directDeliveryScopeKey(ledgerId: String, transportId: String, rawEndpointUrl: String): String {
+        fun directDeliveryScopeKey(
+            ledgerId: String,
+            transportId: String,
+            rawEndpointUrl: String,
+            serverDeviceId: String = "",
+        ): String {
             val normalizedEndpoint = rawEndpointUrl.trim().trimEnd('/')
+            val normalizedServerDeviceId = serverDeviceId.trim()
             return "sync.delivery.direct." + SyncCrypto.sha256Hex(
-                "$ledgerId:$transportId:$normalizedEndpoint".toByteArray(Charsets.UTF_8),
+                "$ledgerId:$transportId:$normalizedEndpoint:$normalizedServerDeviceId".toByteArray(Charsets.UTF_8),
             )
         }
     }

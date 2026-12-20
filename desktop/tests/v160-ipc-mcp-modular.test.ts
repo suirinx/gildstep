@@ -445,9 +445,9 @@ describe('Gildstep v1.6.0 Modularization: MCP ApprovalManager, Privacy Helpers, 
   })
 
   it('3. MCP read/write/destructive handlers & McpService parity across all 35 tools and 3 access modes', async () => {
-    expect(MCP_SUPPORTED_TOOLS.length).toBe(46)
-    expect(MCP_READ_ONLY_TOOLS.length).toBe(32)
-    expect(MCP_WRITE_TOOLS.length).toBe(10)
+    expect(MCP_SUPPORTED_TOOLS.length).toBe(64)
+    expect(MCP_READ_ONLY_TOOLS.length).toBe(38)
+    expect(MCP_WRITE_TOOLS.length).toBe(22)
     expect(MCP_DESTRUCTIVE_TOOLS.length).toBe(2)
     for (const tool of MCP_SUPPORTED_TOOLS) {
       expect(getMcpToolCategory(tool)).toBe(MCP_TOOL_METADATA[tool].category)
@@ -579,7 +579,7 @@ describe('Gildstep v1.6.0 Modularization: MCP ApprovalManager, Privacy Helpers, 
       ...Object.values(ROUND5_IPC_CHANNELS)
     ]
     expect(h.duplicateChannels).toEqual([])
-    expect(expectedChannels.length).toBe(423)
+    expect(expectedChannels.length).toBe(435)
     expect(new Set(h.runtime.channels).size).toBe(expectedChannels.length)
     for (const ch of expectedChannels) {
       expect(h.handlers.has(ch), `Missing IPC handler for channel ${ch}`).toBe(true)

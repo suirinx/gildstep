@@ -20,7 +20,7 @@ import type {
   ViewScope
 } from '../../../shared/types/domain'
 import { ALL_GROUP_SCOPE_KEY } from '../../../shared/types/domain'
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import type {
   BuildAgentContextPackInput,
   BuildAgentContextPackResult,

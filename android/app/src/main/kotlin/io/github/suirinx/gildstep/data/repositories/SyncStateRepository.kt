@@ -9,13 +9,20 @@ import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.SyncCursorRecord
 import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
+import io.github.suirinx.gildstep.sync.DirectPeerTargetValidator
+import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.merge.keepsBoth
 import io.github.suirinx.gildstep.sync.operations.stringField
+import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Typed repository for Operation Log v1 sync tables:
@@ -204,6 +211,83 @@ class SyncStateRepository(
 
     companion object {
         private val VALID_CONFLICT_CHOICES = setOf("KEEP_LOCAL", "KEEP_REMOTE", "KEEP_BOTH", "RECONCILE_SNAPSHOT")
+        private val configJsonParser = Json { ignoreUnknownKeys = true }
+
+        private fun normalizeHttpEndpoint(raw: String): String {
+            val trimmed = DirectPeerTargetValidator.normalizeEndpoint(raw)
+            if (trimmed.isBlank()) return ""
+            return trimmed.toHttpUrlOrNull()?.toString()?.trimEnd('/') ?: trimmed
+        }
+
+        fun directTargetScopeKey(
+            transportId: String,
+            endpointUrl: String,
+            serverDeviceId: String?,
+            peerEd25519PubB64: String?,
+        ): String {
+            val ep = normalizeHttpEndpoint(endpointUrl)
+            val devId = serverDeviceId?.trim().orEmpty()
+            val pub = peerEd25519PubB64?.trim().orEmpty()
+            return "target.$transportId." + SyncCrypto.sha256Hex(
+                "$transportId|$ep|$devId|$pub".toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        fun webDavTargetScopeKey(credentialBindingKey: String): String =
+            "target.webdav." + SyncCrypto.sha256Hex(
+                "webdav|${credentialBindingKey.trim()}".toByteArray(Charsets.UTF_8),
+            )
+
+        fun safTargetScopeKey(treeUriOrPath: String): String =
+            "target.folder_saf." + SyncCrypto.sha256Hex(
+                "folder_saf|${treeUriOrPath.trim()}".toByteArray(Charsets.UTF_8),
+            )
+
+        fun genericTargetScopeKey(transportId: String, scope: String): String =
+            "target.$transportId." + SyncCrypto.sha256Hex(
+                "$transportId|${scope.trim()}".toByteArray(Charsets.UTF_8),
+            )
+
+        fun computeConfigTargetScopeKey(transportId: String, rawConfigJson: String): String? {
+            val obj = runCatching { configJsonParser.parseToJsonElement(rawConfigJson) as? JsonObject }.getOrNull()
+                ?: return null
+            when (transportId) {
+                "lan", "tailscale" -> {
+                    val ep = obj["endpointUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val devId = obj["serverDeviceId"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val pub = obj["peerEd25519PubB64"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    if (ep.isNotBlank() || devId.isNotBlank() || pub.isNotBlank()) {
+                        return directTargetScopeKey(transportId, ep, devId, pub)
+                    }
+                }
+                "webdav" -> {
+                    val explicitBinding = obj["credentialBindingKey"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    if (explicitBinding.isNotBlank()) {
+                        return webDavTargetScopeKey(explicitBinding)
+                    }
+                    val baseUrl = (obj["baseUrl"] ?: obj["url"])?.jsonPrimitive?.content?.trim().orEmpty()
+                    val username = obj["username"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    if (baseUrl.isNotBlank() && username.isNotBlank()) {
+                        val computed = runCatching {
+                            NetworkPolicies.computeWebDavCredentialBindingKey(baseUrl, username)
+                        }.getOrNull()
+                        if (!computed.isNullOrBlank()) return webDavTargetScopeKey(computed)
+                    }
+                }
+                "folder_saf" -> {
+                    val tree = (obj["treeUri"] ?: obj["localPath"])?.jsonPrimitive?.content?.trim().orEmpty()
+                    if (tree.isNotBlank()) return safTargetScopeKey(tree)
+                }
+            }
+            val explicitScope = obj["targetScopeKey"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (explicitScope.isNotBlank()) return explicitScope
+            if (transportId == "google_drive") {
+                val driveScope = (obj["vaultFolderId"] ?: obj["opaqueVaultId"] ?: obj["clientId"])
+                    ?.jsonPrimitive?.content?.trim().orEmpty()
+                if (driveScope.isNotBlank()) return genericTargetScopeKey(transportId, driveScope)
+            }
+            return null
+        }
     }
 
     suspend fun upsertTrustedDevice(device: TrustedDeviceRecord) = withContext(Dispatchers.IO) {
@@ -256,33 +340,90 @@ class SyncStateRepository(
 
     suspend fun upsertTransportConfig(config: SyncTransportConfigRecord) = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
-        val cv = ContentValues().apply {
-            put("transport_id", config.transportId)
-            put("enabled", if (config.enabled) 1 else 0)
-            put("config_json", config.configJson)
-            put("last_sync_at", config.lastSyncAt)
-            put("last_status", config.lastStatus)
-            put("last_error_code", config.lastErrorCode)
-            put("updated_at", config.updatedAt)
+        val db = dbHelper.writableDatabase
+        db.transaction {
+            var effectiveLastSyncAt = config.lastSyncAt
+            var effectiveLastStatus = config.lastStatus
+            var effectiveLastErrorCode = config.lastErrorCode
+
+            val newTargetScope = computeConfigTargetScopeKey(config.transportId, config.configJson)
+            if (newTargetScope != null) {
+                db.rawQuery(
+                    "SELECT config_json, last_sync_at, last_status, last_error_code FROM sync_transport_configs WHERE transport_id = ?",
+                    arrayOf(config.transportId),
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val oldConfigJson = if (c.isNull(0)) "" else c.getString(0)
+                        val oldLastSyncAt = if (c.isNull(1)) null else c.getString(1)
+                        val oldLastStatus = if (c.isNull(2)) null else c.getString(2)
+                        val oldLastErrorCode = if (c.isNull(3)) null else c.getString(3)
+                        val oldTargetScope = computeConfigTargetScopeKey(config.transportId, oldConfigJson)
+                        // P2 #12: When reconfiguring to a different target, never silently carry over
+                        // the previous target's stale status/error/sync timestamp.
+                        if (oldTargetScope != null && oldTargetScope != newTargetScope &&
+                            config.lastSyncAt == oldLastSyncAt &&
+                            config.lastStatus == oldLastStatus &&
+                            config.lastErrorCode == oldLastErrorCode &&
+                            (oldLastStatus == "error" || oldLastStatus == "ok" || oldLastErrorCode != null || oldLastSyncAt != null)
+                        ) {
+                            effectiveLastSyncAt = null
+                            effectiveLastStatus = "idle"
+                            effectiveLastErrorCode = null
+                        }
+                    }
+                }
+            }
+
+            val cv = ContentValues().apply {
+                put("transport_id", config.transportId)
+                put("enabled", if (config.enabled) 1 else 0)
+                put("config_json", config.configJson)
+                put("last_sync_at", effectiveLastSyncAt)
+                put("last_status", effectiveLastStatus)
+                put("last_error_code", effectiveLastErrorCode)
+                put("updated_at", config.updatedAt)
+            }
+            db.insertWithOnConflict("sync_transport_configs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
-        dbHelper.writableDatabase.insertWithOnConflict("sync_transport_configs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         onMutated()
     }
 
-    /** A late sync completion must not overwrite a newly changed endpoint or enable auto-sync. */
+    /**
+     * P2 #12: A late sync completion or queued failure must NEVER overwrite a newly changed endpoint/target
+     * or enable auto-sync. When [expectedTargetScopeKey] is supplied and the stored row's target fingerprint
+     * differs, the stale status update is safely discarded.
+     */
     suspend fun recordTransportStatus(
         transportId: String,
         success: Boolean,
         errorCode: String?,
         timestampUtc: String,
-    ) = withContext(Dispatchers.IO) {
+        expectedTargetScopeKey: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         val db = dbHelper.writableDatabase
+        var updated = false
         db.transaction {
-            val existingStatus = db.rawQuery(
-                "SELECT last_status FROM sync_transport_configs WHERE transport_id = ?",
+            var rowExists = false
+            var existingStatus: String? = null
+            var existingConfigJson: String? = null
+            db.rawQuery(
+                "SELECT last_status, config_json FROM sync_transport_configs WHERE transport_id = ?",
                 arrayOf(transportId),
-            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    rowExists = true
+                    existingStatus = if (c.isNull(0)) null else c.getString(0)
+                    existingConfigJson = if (c.isNull(1)) null else c.getString(1)
+                }
+            }
+
+            if (rowExists && expectedTargetScopeKey != null) {
+                val currentTargetScopeKey = computeConfigTargetScopeKey(transportId, existingConfigJson.orEmpty())
+                if (currentTargetScopeKey != null && currentTargetScopeKey != expectedTargetScopeKey) {
+                    return@transaction
+                }
+            }
 
             val values = ContentValues().apply {
                 if (success) {
@@ -296,12 +437,23 @@ class SyncStateRepository(
                 put("last_error_code", errorCode)
                 put("updated_at", timestampUtc)
             }
-            if (db.update("sync_transport_configs", values, "transport_id = ?", arrayOf(transportId)) == 0) {
+            if (rowExists) {
+                updated = db.update("sync_transport_configs", values, "transport_id = ?", arrayOf(transportId)) > 0
+            } else {
                 values.put("transport_id", transportId)
-                db.insertWithOnConflict("sync_transport_configs", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                if (expectedTargetScopeKey != null) {
+                    values.put(
+                        "config_json",
+                        buildJsonObject { put("targetScopeKey", JsonPrimitive(expectedTargetScopeKey)) }.toString(),
+                    )
+                }
+                updated = db.insertWithOnConflict("sync_transport_configs", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
             }
         }
-        onMutated()
+        if (updated) {
+            onMutated()
+        }
+        updated
     }
 
     suspend fun listTransportConfigs(): List<SyncTransportConfigRecord> = withContext(Dispatchers.IO) {

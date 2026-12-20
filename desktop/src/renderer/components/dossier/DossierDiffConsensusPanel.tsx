@@ -13,7 +13,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { getStrategyLenses } from '@shared/engine/agentContext'
 import { getDecisionSignalLabels } from '@shared/engine/decisionSignals'
-import { formatDate, formatPrice, type AppLocale } from '@shared/i18n'
+import { formatDate, formatPrice, type AppLocale } from '@shared/i18n/runtime'
 import { useSystemText } from '../../i18n'
 import { Badge } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'

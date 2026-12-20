@@ -745,7 +745,7 @@ fun FundDetailExtendedSections(
         }
     }
 
-    if (showShareDialog) {
+    if (showShareDialog && !LocalAppLocked.current) {
         val totalHoldingPnl = (holding.unrealizedPnlBaseMinor ?: 0L) +
             holding.realizedPricePnlBaseMinor +
             holding.realizedFxPnlBaseMinor +

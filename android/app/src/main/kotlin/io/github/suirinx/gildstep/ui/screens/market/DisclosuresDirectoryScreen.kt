@@ -73,6 +73,7 @@ import io.github.suirinx.gildstep.market.Form4ExecutiveGroup
 import io.github.suirinx.gildstep.market.HouseMemberPtrDirectoryItem
 import io.github.suirinx.gildstep.market.InstitutionStyle
 import io.github.suirinx.gildstep.market.PtrPoliticianTrade
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -108,6 +109,7 @@ fun DisclosuresDirectoryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val context = LocalContext.current
 
     var mainTab by rememberSaveable { mutableStateOf(DisclosureMainTab.INSTITUTIONAL_13F) }
@@ -557,7 +559,7 @@ fun DisclosuresDirectoryScreen(
     }
 
     // FULL 13F Quarterly Detail Bottom Sheet (NO 8-item cap, filterable by action, separate share % vs weight 个百分点!)
-    state.selected13FDetail?.let { detail ->
+    state.selected13FDetail?.takeIf { !isAppLocked }?.let { detail ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { viewModel.clearSelected13FDetail() },
@@ -719,7 +721,7 @@ fun DisclosuresDirectoryScreen(
     }
 
     // FULL Form 4 Executive Detail Bottom Sheet (Real XML Post-Trade Shareholdings + Buy/Sell/Exercise Changes!)
-    state.selectedForm4Detail?.let { grp: Form4ExecutiveGroup ->
+    state.selectedForm4Detail?.takeIf { !isAppLocked }?.let { grp: Form4ExecutiveGroup ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { viewModel.clearSelectedForm4Detail() },
@@ -863,7 +865,7 @@ fun DisclosuresDirectoryScreen(
     }
 
     // LIVE 2026 House Member PTR Detail Bottom Sheet (Electronic PDF Trades + Scanned PDF 1-Tap Offline ML Kit OCR!)
-    state.selectedHouseMember?.let { member ->
+    state.selectedHouseMember?.takeIf { !isAppLocked }?.let { member ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val memberParsedResults = member.filings.mapNotNull { state.parsedPtrByDocId[it.docId] }
         val aggregatedTickers = memberParsedResults.flatMap { it.activeDisclosedTickers }.distinct()
@@ -1100,7 +1102,7 @@ fun DisclosuresDirectoryScreen(
     }
 
     // FULL PTR Person Detail Bottom Sheet!
-    selectedPtrPerson?.let { person ->
+    selectedPtrPerson?.takeIf { !isAppLocked }?.let { person ->
         val personTrades: List<PtrPoliticianTrade> = state.ptrTrades.filter { it.personName == person }
         if (personTrades.isNotEmpty()) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1171,7 +1173,7 @@ fun DisclosuresDirectoryScreen(
         }
     }
 
-    if (showAddCikDialog) {
+    if (showAddCikDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showAddCikDialog = false },
             containerColor = colors.card,
@@ -1218,7 +1220,7 @@ fun DisclosuresDirectoryScreen(
         )
     }
 
-    if (showImportPtrDialog) {
+    if (showImportPtrDialog && !isAppLocked) {
         val importScope = rememberCoroutineScope()
         var isImportingPtr by remember { mutableStateOf(false) }
         var ptrDialogError by remember { mutableStateOf<String?>(null) }

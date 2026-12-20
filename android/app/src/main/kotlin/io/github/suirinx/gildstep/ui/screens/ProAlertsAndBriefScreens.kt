@@ -61,6 +61,7 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -101,6 +102,7 @@ fun ProAlertsAndBriefScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val context = LocalContext.current
 
     var activeTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
@@ -559,7 +561,7 @@ fun ProAlertsAndBriefScreen(
         }
     }
 
-    editingRuleSymbol?.let { sym ->
+    editingRuleSymbol?.takeIf { !isAppLocked }?.let { sym ->
         AlertDialog(
             onDismissRequest = { editingRuleSymbol = null },
             containerColor = colors.card,

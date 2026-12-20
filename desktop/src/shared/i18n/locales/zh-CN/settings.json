@@ -524,6 +524,7 @@
     "save": "保存同步设置",
     "testing": "校验中…",
     "test": "测试连接 / 目录权限",
+    "saveBeforeTest": "请先保存修改后再测试 WebDAV 连接",
     "undo": "还原未保存修改",
     "clear": "清除已存口令/密码",
     "identity": "设备：{{device}} · 本地修订版 #{{revision}}",

@@ -28,10 +28,13 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -106,6 +109,8 @@ class AndroidIbkrLiveClient(
     private val gatewayClientCache = ConcurrentHashMap<String, OkHttpClient>()
     private val gatewayConfigGeneration = java.util.concurrent.atomic.AtomicLong(1L)
     private val configLock = Any()
+    // P1-15: Single-flight lock held across OAuth 2.0 token acquisition so concurrent calls share one refresh.
+    private val oauthTokenRefreshLock = ReentrantLock()
 
     internal var beforeWhatIfDispatchHookForTest: (() -> Unit)? = null
 
@@ -1497,7 +1502,7 @@ class AndroidIbkrLiveClient(
             "CONFIRMATION_REQUIRED"
         } else {
             if (normalizeIbkrOrderStatus(statusValue.orEmpty()) !in setOf(
-                    "SUBMITTED", "PRESUBMITTED", "PENDING_SUBMIT", "ACCEPTED", "QUEUED", "WORKING", "FILLED",
+                    "SUBMITTED", "PRESUBMITTED", "PENDING_SUBMIT", "ACCEPTED", "QUEUED", "WORKING", "PARTIALLY_FILLED", "FILLED",
                 )
             ) unknownOrderOutcome()
             statusValue!!
@@ -1635,54 +1640,71 @@ class AndroidIbkrLiveClient(
     }
 
     private fun obtainOAuthAccessToken(cfg: IbkrLiveConfig): String {
-        val nowMs = System.currentTimeMillis()
-        val cached = cachedAccessToken
-        if (!cached.isNullOrBlank() && nowMs + 30_000L < cachedAccessTokenExpiresAtMs) {
-            return cached
+        val fastNowMs = System.currentTimeMillis()
+        val fastCached = cachedAccessToken
+        if (!fastCached.isNullOrBlank() && fastNowMs + 30_000L < cachedAccessTokenExpiresAtMs) {
+            return fastCached
         }
-        val clientId = cfg.oauthClientId.ifBlank { loadDecrypted(KEY_OAUTH_CLIENT_ID).orEmpty() }
-        val keyId = cfg.oauthKeyId.ifBlank { loadDecrypted(KEY_OAUTH_KEY_ID).orEmpty() }
-        val pem = loadDecrypted(KEY_OAUTH_PRIVATE_KEY_PEM).orEmpty()
-        if (clientId.isBlank() || keyId.isBlank() || pem.isBlank()) {
-            throw BrokerApiException("MISSING_CREDENTIALS", "IBKR OAuth 2.0 credentials not configured")
-        }
-
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.BROKER_API_POLICY, oauthTokenUrl, policyOptions)
-        val assertion = buildRs256ClientAssertion(
-            clientId = clientId,
-            keyId = keyId,
-            privateKeyPem = pem,
-            audienceUrl = DEFAULT_OAUTH_JWT_AUDIENCE,
-            nowEpochSec = nowMs / 1000L,
-        )
-        val form = FormBody.Builder()
-            .add("grant_type", "client_credentials")
-            .add("scope", "live")
-            .add("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
-            .add("client_assertion", assertion)
-            .build()
-        val req = Request.Builder()
-            .url(oauthTokenUrl)
-            .header("Accept", "application/json")
-            .post(form)
-            .build()
-        baseOkHttpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw BrokerApiException(
-                    "IBKR_OAUTH_TOKEN_FAILED",
-                    "IBKR OAuth token exchange failed (HTTP ${resp.code})",
-                    resp.code,
-                )
+        return oauthTokenRefreshLock.withLock {
+            assertKeystoreUnlocked()
+            val nowMs = System.currentTimeMillis()
+            val cached = cachedAccessToken
+            if (!cached.isNullOrBlank() && nowMs + 30_000L < cachedAccessTokenExpiresAtMs) {
+                return@withLock cached
             }
-            val obj = parseJsonElement(raw, "oauth_token") as? JsonObject
-                ?: throw BrokerApiException("IBKR_OAUTH_TOKEN_FAILED", "Malformed IBKR OAuth token response")
-            val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: throw BrokerApiException("IBKR_OAUTH_TOKEN_FAILED", "Missing access_token in IBKR OAuth response")
-            val expiresIn = obj["expires_in"]?.jsonPrimitive?.longOrNull?.coerceIn(60L, 86_400L) ?: 300L
-            cachedAccessToken = accessToken
-            cachedAccessTokenExpiresAtMs = nowMs + expiresIn * 1000L
-            return accessToken
+            val startGen = synchronized(configLock) { gatewayConfigGeneration.get() }
+            val clientId = cfg.oauthClientId.ifBlank { loadDecrypted(KEY_OAUTH_CLIENT_ID).orEmpty() }
+            val keyId = cfg.oauthKeyId.ifBlank { loadDecrypted(KEY_OAUTH_KEY_ID).orEmpty() }
+            val pem = loadDecrypted(KEY_OAUTH_PRIVATE_KEY_PEM).orEmpty()
+            if (clientId.isBlank() || keyId.isBlank() || pem.isBlank()) {
+                throw BrokerApiException("MISSING_CREDENTIALS", "IBKR OAuth 2.0 credentials not configured")
+            }
+
+            NetworkPolicies.assertOutboundUrl(NetworkPolicyId.BROKER_API_POLICY, oauthTokenUrl, policyOptions)
+            val assertion = buildRs256ClientAssertion(
+                clientId = clientId,
+                keyId = keyId,
+                privateKeyPem = pem,
+                audienceUrl = DEFAULT_OAUTH_JWT_AUDIENCE,
+                nowEpochSec = nowMs / 1000L,
+            )
+            val form = FormBody.Builder()
+                .add("grant_type", "client_credentials")
+                .add("scope", "live")
+                .add("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+                .add("client_assertion", assertion)
+                .build()
+            val req = Request.Builder()
+                .url(oauthTokenUrl)
+                .header("Accept", "application/json")
+                .post(form)
+                .build()
+            baseOkHttpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw BrokerApiException(
+                        "IBKR_OAUTH_TOKEN_FAILED",
+                        "IBKR OAuth token exchange failed (HTTP ${resp.code})",
+                        resp.code,
+                    )
+                }
+                val obj = parseJsonElement(raw, "oauth_token") as? JsonObject
+                    ?: throw BrokerApiException("IBKR_OAUTH_TOKEN_FAILED", "Malformed IBKR OAuth token response")
+                val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: throw BrokerApiException("IBKR_OAUTH_TOKEN_FAILED", "Missing access_token in IBKR OAuth response")
+                val expiresIn = obj["expires_in"]?.jsonPrimitive?.longOrNull?.coerceIn(60L, 86_400L) ?: 300L
+                synchronized(configLock) {
+                    if (gatewayConfigGeneration.get() != startGen) {
+                        throw BrokerApiException(
+                            "SESSION_ENDPOINT_CHANGED",
+                            "IBKR credentials changed or disconnected while OAuth token exchange was in flight",
+                        )
+                    }
+                    cachedAccessToken = accessToken
+                    cachedAccessTokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L
+                }
+                accessToken
+            }
         }
     }
 
@@ -1726,10 +1748,16 @@ class AndroidIbkrLiveClient(
                 val sslCtx = SSLContext.getInstance("TLS")
                 sslCtx.init(null, arrayOf<TrustManager>(pinnedTm), SecureRandom())
                 builder.sslSocketFactory(sslCtx.socketFactory, pinnedTm)
-                // Enforce BOTH expected host match AND real X.509 certificate SAN verification!
+                // P1-17: Enforce expected host match AND either standard SAN verification OR exact
+                // pinned leaf cert SHA-256 verification (so IBKR Gateway's default self-signed
+                // `CN=localhost` cert works on LAN/Tailscale IPs when explicitly pinned!).
                 builder.hostnameVerifier { hostname, session ->
-                    hostname.equals(expectedHost, ignoreCase = true) &&
-                        OkHostnameVerifier.verify(hostname, session)
+                    verifyPinnedGatewayHostname(
+                        hostname = hostname,
+                        expectedHost = expectedHost,
+                        session = session,
+                        expectedSha256Digest = expectedDigest,
+                    )
                 }
             }
             builder.build()
@@ -1834,6 +1862,7 @@ class AndroidIbkrLiveClient(
                 "PRESUBMITTED", "PRE_SUBMITTED" -> "PRESUBMITTED"
                 "PENDINGSUBMIT", "PENDING_SUBMIT" -> "PENDING_SUBMIT"
                 "PENDINGCANCEL", "PENDING_CANCEL" -> "PENDING_CANCEL"
+                "PARTIALLYFILLED", "PARTIALLY_FILLED", "PARTIAL_FILL", "PARTIALLY FILLED" -> "PARTIALLY_FILLED"
                 "FILLED" -> "FILLED"
                 "CANCELLED", "CANCELED" -> "CANCELLED"
                 "INACTIVE" -> "INACTIVE"
@@ -1842,6 +1871,23 @@ class AndroidIbkrLiveClient(
                 "ACCEPTED" -> "ACCEPTED"
                 else -> "UNKNOWN"
             }
+        }
+
+        internal fun verifyPinnedGatewayHostname(
+            hostname: String,
+            expectedHost: String,
+            session: SSLSession,
+            expectedSha256Digest: ByteArray,
+        ): Boolean {
+            if (!hostname.equals(expectedHost, ignoreCase = true)) return false
+            if (OkHostnameVerifier.verify(hostname, session)) return true
+            val leaf = runCatching {
+                session.peerCertificates.firstOrNull() as? X509Certificate
+            }.getOrNull() ?: return false
+            val actualDigest = runCatching {
+                MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+            }.getOrNull() ?: return false
+            return MessageDigest.isEqual(actualDigest, expectedSha256Digest)
         }
 
         internal fun normalizeVerifiedUsPrimaryExchange(raw: String?): String? {

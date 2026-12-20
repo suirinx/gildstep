@@ -10,7 +10,7 @@ import {
   TrendingUp
 } from 'lucide-react'
 import { BEHAVIOR_HORIZONS, type ViewScope } from '@shared/types/domain'
-import { formatMoney, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatMoney, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'

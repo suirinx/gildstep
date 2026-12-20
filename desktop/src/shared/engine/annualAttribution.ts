@@ -12,7 +12,7 @@ import type {
   PortfolioSnapshotRecord,
   ViewScope
 } from '../types/domain'
-import { exportRowsToSafeCsv } from './csv'
+import { exportRowsToSafeCsv } from './csvFingerprint'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import { currencyMinorFactor, formatMoney, fromMinorUnits } from './money'
 import {

@@ -1,4 +1,4 @@
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 // Pure deterministic Decision Signal normalization, risk guardrails, lifecycle transitions,
 // and 3d/7d/30d outcome evaluation engine (v0.7).
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.

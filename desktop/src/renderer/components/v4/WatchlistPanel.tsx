@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLedgerText, useSystemText } from '@renderer/i18n'
-import { normalizeLocale } from '@shared/i18n'
+import { normalizeLocale } from '@shared/i18n/runtime'
 import {
   getAssetClassLabels,
   getMarketLabels,

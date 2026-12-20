@@ -102,6 +102,7 @@ import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.MonthlyReturnsMatrixCard
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.PublicQuoteKlineCard
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -151,6 +152,7 @@ fun MarketHubScreen(
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     var showHotQdiiLeaderboard by rememberSaveable { mutableStateOf(false) }
     var expandedBasketFundCode by rememberSaveable { mutableStateOf<String?>(null) }
     var editingDisclosure by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1893,7 +1895,7 @@ fun MarketHubScreen(
     }
 
     // Round 4 G8: Manual Top-10 Quarterly Fund Disclosure Calibration Dialog
-    editingDisclosure?.let { targetFundCode ->
+    editingDisclosure?.takeIf { !isAppLocked }?.let { targetFundCode ->
         val baseDisc = state.fundDisclosures.firstOrNull { it.fundCode == targetFundCode }
         AlertDialog(
             onDismissRequest = { editingDisclosure = null },

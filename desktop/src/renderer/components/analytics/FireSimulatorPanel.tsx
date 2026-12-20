@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { formatNumber, normalizeLocale } from '@shared/i18n'
+import { formatNumber, normalizeLocale } from '@shared/i18n/runtime'
 import { formatMoney } from '@renderer/i18n'
 import { Flame, Info, RefreshCw, RotateCcw } from 'lucide-react'
 import {

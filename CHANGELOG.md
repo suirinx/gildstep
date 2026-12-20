@@ -1,5 +1,17 @@
 # 更新记录 · What’s new
 
+## [1.2.0] · 2026-12-20
+
+- 桌面端新增「智能管家」与增强的本地 MCP 双向协同：支持 12 项历史账单矛盾自动纠察与预览修复、通俗易懂的持仓体检与实时行情提醒、运行状态监控与切源建议，以及全权托管 / 逐批确认切换与一键撤销回滚；高危操作与券商实盘委托依然保留人工弹窗确认。
+- Android 推出按架构拆分的 64 位精简安装包（约 18.2 MB，减重约 28%），完整保留离线中英文识别，同时保留 32 位与通用包，应用内更新自动匹配对应架构。
+- 双端启动速度、内存占用与大账本读写全面优化：桌面端拆离闲置语种包与冷路径模块、消除全账本读缓存深拷贝，双端加密备份均改为流式读写。
+- 修复多项账本与极端边界问题：包括桌面端撤销或编辑卖出后的重启校验、同日多笔交易排序与历史买入编辑、Android 锁屏防弹窗穿透与选文件/旋转状态保留、后台定时 WebDAV 同步、双端跨市场标的识别与基金穿透隔离，以及券商令牌并发刷新稳定性。
+
+- Added the desktop **Smart Steward** and upgraded local MCP collaboration: 12-rule historical ledger contradiction checks with dry-run & one-click reversible repairs, plain-language portfolio checkups and live market guidance, runtime health monitoring, and a switchable full-delegation / confirm-each-batch policy with a top takeover bar and one-click undo (destructive actions and live broker intents always require explicit confirmation).
+- Introduced split-ABI Android packages (`arm64-v8a` ~18.2 MB, ~28% smaller while retaining full offline Chinese/English OCR, alongside `armeabi-v7a` and universal fallback APKs) with automatic ABI selection in Software Updates.
+- Improved cold-start speed and memory usage across both platforms: lazy locale & cold-path module loading on desktop, zero-clone ledger read cache, Android baseline startup profile, and streaming encrypted backups on both platforms.
+- Fixed edge cases across accounting, sync, lock security, and brokers: desktop reversal verification and intraday trade ordering, historical BUY editing, Android lock-screen dialog isolation and state retention across rotation/file pickers, background WebDAV sync, cross-market symbol & fund look-through isolation, and concurrent broker token refresh stability.
+
 ## [1.1.0] · 2026-12-20
 
 - 设置新增独立的「软件更新与关于」页面，Windows 与 Android 均可随时查看版本说明、校验并安装更新；便携版会在校验完成后打开文件所在位置。

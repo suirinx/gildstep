@@ -609,8 +609,11 @@ class MergeEngine(
                 ?: op.payload.stringField("instrumentId")
                 ?: op.payload.stringField("symbol")
             val currency = op.payload.stringField("currency") ?: "CNY"
-            val qtyScaled = op.payload.stringField("quantity")?.let {
-                (MoneyMath.parseScaledQty(it) as? MoneyParseResult.Ok)?.value
+            val qtyScaled = (op.payload.stringField("quantity") ?: op.payload.stringField("quantityDelta"))?.let {
+                (MoneyMath.parseScaledQty(
+                    it,
+                    allowNegative = op.opType in setOf("CALIBRATION", "CALIBRATE_SHARES", "TRANSFER_INTERNAL"),
+                ) as? MoneyParseResult.Ok)?.value
             } ?: 0L
             val grossMinor = (op.payload.stringField("grossAmount") ?: op.payload.stringField("amount"))?.let {
                 (MoneyMath.parseMinorUnits(it, currency, allowNegative = true) as? MoneyParseResult.Ok)?.value
@@ -619,7 +622,7 @@ class MergeEngine(
                 (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value
             } ?: 0L
             val taxMinor = op.payload.stringField("tax")?.let {
-                (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value
+                (MoneyMath.parseMinorUnits(it, currency, allowNegative = op.opType == "DIVIDEND_TAX_ADJUSTMENT") as? MoneyParseResult.Ok)?.value
             } ?: 0L
 
             if (accId != null && !instKey.isNullOrBlank() && op.opType !in setOf("FEE", "DIVIDEND_TAX_ADJUSTMENT", "DIVIDEND")) {
@@ -630,12 +633,55 @@ class MergeEngine(
                 }
 
                 when (op.opType) {
-                    "BUY", "OPENING_POSITION", "OPENING_SNAPSHOT", "LEGACY_MATCHED", "TRANSFER_EXTERNAL", "DRIP" -> {
+                    "BUY", "OPENING_POSITION", "OPENING_SNAPSHOT", "LEGACY_MATCHED", "TRANSFER_EXTERNAL" -> {
                         val updated = curPos.copy(
                             quantityScaled = curPos.quantityScaled + qtyScaled,
                             costBasisMinor = curPos.costBasisMinor + grossMinor + feeMinor + taxMinor,
                         )
                         positions[bucketKey] = updated
+                        opsPerPositionBucket.getOrPut(bucketKey) { mutableListOf() }.add(op.operationId)
+                        appliedOps += op.operationId
+                    }
+
+                    "DRIP" -> {
+                        val dripCost = (grossMinor - taxMinor).coerceAtLeast(0L)
+                        val updated = curPos.copy(
+                            quantityScaled = curPos.quantityScaled + qtyScaled,
+                            costBasisMinor = curPos.costBasisMinor + dripCost,
+                        )
+                        positions[bucketKey] = updated
+                        opsPerPositionBucket.getOrPut(bucketKey) { mutableListOf() }.add(op.operationId)
+                        appliedOps += op.operationId
+                    }
+
+                    "CALIBRATION", "CALIBRATE_SHARES", "TRANSFER_INTERNAL" -> {
+                        val dir = (
+                            op.payload.stringField("transferDirection")
+                                ?: op.payload.stringField("direction")
+                                ?: op.payload.stringField("leg")
+                            )?.trim()?.lowercase()
+                        val signedDelta = if (op.opType == "TRANSFER_INTERNAL" && qtyScaled > 0L && dir in setOf("out", "outgoing")) {
+                            -qtyScaled
+                        } else {
+                            qtyScaled
+                        }
+                        if (signedDelta > 0L) {
+                            positions[bucketKey] = curPos.copy(
+                                quantityScaled = curPos.quantityScaled + signedDelta,
+                                costBasisMinor = curPos.costBasisMinor + kotlin.math.abs(grossMinor),
+                            )
+                        } else if (signedDelta < 0L) {
+                            val reduceQty = -signedDelta
+                            val nextQty = (curPos.quantityScaled - reduceQty).coerceAtLeast(0L)
+                            val nextCost = when {
+                                nextQty == 0L || curPos.quantityScaled <= 0L -> 0L
+                                else -> MoneyMath.mulDivHalfEven(curPos.costBasisMinor, nextQty, curPos.quantityScaled)
+                            }
+                            positions[bucketKey] = curPos.copy(
+                                quantityScaled = nextQty,
+                                costBasisMinor = nextCost,
+                            )
+                        }
                         opsPerPositionBucket.getOrPut(bucketKey) { mutableListOf() }.add(op.operationId)
                         appliedOps += op.operationId
                     }
@@ -713,7 +759,7 @@ class MergeEngine(
                         -(gross + feeMinor + taxMinor)
                     }
                     "WITHDRAW", "REDEMPTION", "REPAYMENT" -> -(grossMinor + feeMinor + taxMinor)
-                    "TRANSFER_INTERNAL" -> grossMinor
+                    "TRANSFER_INTERNAL", "ADJUSTMENT" -> grossMinor
                     else -> 0L
                 }
                 cashBuckets[cashKey] = curCash.copy(balanceMinor = curCash.balanceMinor + delta)

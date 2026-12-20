@@ -26,7 +26,7 @@ import {
   formatPrice,
   formatQuantity,
   type AppLocale
-} from '@shared/i18n'
+} from '@shared/i18n/runtime'
 import { useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

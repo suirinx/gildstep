@@ -81,6 +81,23 @@ export const RESEARCH_SLICE_ACTION_KEYS = [
   'setAgentFeatureConfig',
   'markAgentOnboardingPrompted',
   'setMarketDataSourcePreferenceLocal',
+  'handleLedgerMutated',
+  'handleAgentUiCommand',
+  'handleAgentTakeoverState',
+  'handleRuntimeHealthEvent',
+  'loadAgentTakeoverState',
+  'setAgentAutonomyMode',
+  'pauseAgentTakeover',
+  'resumeAgentTakeover',
+  'dismissTakeoverUndoBanner',
+  'loadAgentUndoJournal',
+  'undoAgentAction',
+  'runLedgerContradictionAudit',
+  'loadBeginnerPortfolioBrief',
+  'applySafeLedgerRepair',
+  'loadRuntimeHealthEvents',
+  'clearHighlightedEventIds',
+  'setAiDrawerInitialMode',
   'updateAgentConfig',
   'pickCustomAgentCli',
   'clearCustomAgentCli',
@@ -957,6 +974,362 @@ export function createResearchSlice(ctx: StoreSliceContext): ResearchSliceAction
       }),
 
     setMarketDataSourcePreferenceLocal: (pref) => set({ marketDataSourcePreference: pref }),
+
+    handleLedgerMutated: async (event) => {
+      const state = get()
+      if (isSecurityBlocked(state.security)) return
+      const nextGen =
+        event.ledgerGeneration > state.ledgerGeneration
+          ? event.ledgerGeneration
+          : state.ledgerGeneration
+      const genChanged = nextGen !== state.ledgerGeneration
+      set((s) => {
+        const nextTakeover =
+          s.agentTakeoverState && event.undoEntryId !== undefined
+            ? {
+                ...s.agentTakeoverState,
+                lastUndoEntryId: event.undoEntryId
+              }
+            : s.agentTakeoverState
+        const nextDismissed =
+          event.undoEntryId && s.dismissedTakeoverUndoId === event.undoEntryId
+            ? null
+            : event.undoEntryId
+              ? null
+              : s.dismissedTakeoverUndoId
+        return {
+          ...(genChanged ? { ledgerGeneration: nextGen } : {}),
+          ledgerRevision: s.ledgerRevision + 1,
+          snapshotRevision: s.snapshotRevision + 1,
+          ...(event.affectedEventIds && event.affectedEventIds.length > 0
+            ? { highlightedEventIds: event.affectedEventIds.slice(0, 50) }
+            : {}),
+          ...(nextTakeover !== s.agentTakeoverState ? { agentTakeoverState: nextTakeover } : {}),
+          ...(nextDismissed !== s.dismissedTakeoverUndoId
+            ? { dismissedTakeoverUndoId: nextDismissed }
+            : {})
+        }
+      })
+      if (genChanged) {
+        ctx.syncClientContext(state.activeProfile, nextGen)
+      }
+      const latest = get()
+      if (isSecurityBlocked(latest.security)) return
+      const refreshTasks: Array<Promise<unknown>> = [
+        latest.loadOverview(),
+        latest.loadHoldingsData(),
+        latest.activeView === 'overview' ||
+        latest.activeView === 'obligations' ||
+        latest.activeView === 'plan' ||
+        latest.activeView === 'rebalance'
+          ? latest.loadObligationsData()
+          : Promise.resolve(),
+        latest.activeView === 'journal' ? latest.loadJournalsData() : Promise.resolve(),
+        latest.activeView === 'alerts' ? latest.loadAlertsData() : Promise.resolve(),
+        latest.healthCenter ? latest.loadHealthCenter() : Promise.resolve()
+      ]
+      if (
+        event.undoEntryId !== undefined ||
+        event.source === 'mcp' ||
+        event.source === 'copilot' ||
+        event.source === 'undo'
+      ) {
+        refreshTasks.push(
+          latest.loadAgentTakeoverState(),
+          latest.loadAgentUndoJournal({ limit: 15, includeUndone: true })
+        )
+      }
+      await Promise.allSettled(refreshTasks)
+    },
+
+    handleAgentUiCommand: (command) => {
+      const state = get()
+      if (isSecurityBlocked(state.security)) return
+      const allowedViews = new Set([
+        'overview',
+        'holdings',
+        'journal',
+        'returns',
+        'plan',
+        'market',
+        'tools',
+        'rebalance',
+        'obligations',
+        'alerts',
+        'intel',
+        'short_term',
+        'settings'
+      ])
+      const allowedModals = new Set([
+        'command_palette',
+        'quick_transaction',
+        'calibration',
+        'quick_checkin',
+        'credit_card',
+        'repayment',
+        'csv_import',
+        'backup',
+        'share_card',
+        'transfer_review',
+        'health_center',
+        'conflict_center',
+        'find_fund'
+      ])
+      switch (command.action) {
+        case 'navigate':
+          if (command.view && allowedViews.has(command.view)) {
+            state.setActiveView(command.view as Parameters<typeof state.setActiveView>[0])
+          }
+          break
+        case 'open_modal':
+          if (command.modal && allowedModals.has(command.modal)) {
+            state.openModal(command.modal as Parameters<typeof state.openModal>[0])
+          }
+          break
+        case 'focus_symbol':
+          if (command.symbol && command.symbol.trim().length > 0) {
+            void state.openInstrumentDossier({
+              symbol: command.symbol.trim().toUpperCase(),
+              market: command.market ?? null
+            })
+          }
+          break
+        case 'highlight_events':
+          if (command.eventIds && command.eventIds.length > 0) {
+            set({ highlightedEventIds: command.eventIds.slice(0, 50) })
+            state.setActiveView('journal')
+          }
+          break
+        case 'refresh_data':
+          set((s) => ({
+            ledgerRevision: s.ledgerRevision + 1,
+            snapshotRevision: s.snapshotRevision + 1
+          }))
+          void Promise.allSettled([
+            state.loadOverview(),
+            state.loadHoldingsData(),
+            state.loadObligationsData(),
+            state.healthCenter ? state.loadHealthCenter() : Promise.resolve()
+          ])
+          break
+      }
+    },
+
+    handleAgentTakeoverState: (takeoverState) => {
+      if (isSecurityBlocked(get().security)) return
+      set((s) => ({
+        agentTakeoverState: takeoverState,
+        dismissedTakeoverUndoId:
+          !takeoverState.lastUndoEntryId ||
+          (s.dismissedTakeoverUndoId &&
+            s.dismissedTakeoverUndoId !== takeoverState.lastUndoEntryId)
+            ? null
+            : s.dismissedTakeoverUndoId
+      }))
+    },
+
+    handleRuntimeHealthEvent: (event) => {
+      if (isSecurityBlocked(get().security)) return
+      set((s) => ({
+        runtimeHealthEvents: [
+          event,
+          ...s.runtimeHealthEvents.filter((item) => item.id !== event.id)
+        ].slice(0, 200)
+      }))
+    },
+
+    loadAgentTakeoverState: async () =>
+      runApi({
+        method: 'getAgentTakeoverState',
+        invoke: (a) => a.getAgentTakeoverState(),
+        onSuccess: (agentTakeoverState) =>
+          set((s) => ({
+            agentTakeoverState,
+            dismissedTakeoverUndoId:
+              !agentTakeoverState.lastUndoEntryId ||
+              (s.dismissedTakeoverUndoId &&
+                s.dismissedTakeoverUndoId !== agentTakeoverState.lastUndoEntryId)
+                ? null
+                : s.dismissedTakeoverUndoId
+          }))
+      }),
+
+    setAgentAutonomyMode: async (autonomyMode) =>
+      runApi({
+        method: 'setAgentAutonomyMode',
+        invoke: (a) => a.setAgentAutonomyMode({ autonomyMode }),
+        onSuccess: (agentTakeoverState) => set({ agentTakeoverState })
+      }),
+
+    pauseAgentTakeover: async () =>
+      runApi({
+        method: 'pauseAgentTakeover',
+        invoke: (a) => a.pauseAgentTakeover(),
+        onSuccess: (agentTakeoverState) => set({ agentTakeoverState })
+      }),
+
+    resumeAgentTakeover: async () =>
+      runApi({
+        method: 'resumeAgentTakeover',
+        invoke: (a) => a.resumeAgentTakeover(),
+        onSuccess: (agentTakeoverState) => set({ agentTakeoverState })
+      }),
+
+    dismissTakeoverUndoBanner: (undoEntryId) => set({ dismissedTakeoverUndoId: undoEntryId }),
+
+    loadAgentUndoJournal: async (input) =>
+      runApi({
+        method: 'listAgentUndoJournal',
+        invoke: (a) => a.listAgentUndoJournal(input ?? { limit: 15, includeUndone: true }),
+        onSuccess: (agentUndoJournal) => set({ agentUndoJournal })
+      }),
+
+    undoAgentAction: async (entryId) => {
+      const api = apiProvider()
+      if (!api || typeof api.undoAgentAction !== 'function' || isSecurityBlocked(get().security)) {
+        return null
+      }
+      const startEpoch = get().security.sessionEpoch
+      const startLockPurge = ctx.getLockPurgeSeq()
+      const endBusy = beginBusyFlag('undoingAgentAction')
+      try {
+        const res = await api.undoAgentAction(entryId ? { entryId } : undefined)
+        if (!res.ok) {
+          if (res.error === 'LOCKED') {
+            ctx.handleLockedIpcError(startEpoch)
+          }
+          return res
+        }
+        const latest = get()
+        if (
+          isSecurityBlocked(latest.security) ||
+          latest.security.sessionEpoch !== startEpoch ||
+          ctx.getLockPurgeSeq() !== startLockPurge
+        ) {
+          return null
+        }
+        const nextGen =
+          typeof res.data.ledgerGeneration === 'number' &&
+          res.data.ledgerGeneration > latest.ledgerGeneration
+            ? res.data.ledgerGeneration
+            : latest.ledgerGeneration
+        if (nextGen !== latest.ledgerGeneration) {
+          ctx.syncClientContext(latest.activeProfile, nextGen)
+        }
+        set((s) => ({
+          ledgerGeneration: nextGen,
+          ledgerRevision: s.ledgerRevision + 1,
+          snapshotRevision: s.snapshotRevision + 1,
+          agentUndoJournal: s.agentUndoJournal.map((item) =>
+            item.entryId === res.data.entry.entryId ? res.data.entry : item
+          ),
+          agentTakeoverState:
+            s.agentTakeoverState && s.agentTakeoverState.lastUndoEntryId === res.data.entry.entryId
+              ? {
+                  ...s.agentTakeoverState,
+                  lastUndoEntryId: null,
+                  lastUndoSummaryZh: null,
+                  lastUndoSummaryEn: null
+                }
+              : s.agentTakeoverState,
+          dismissedTakeoverUndoId: null
+        }))
+        void Promise.allSettled([
+          get().loadAgentTakeoverState(),
+          get().loadAgentUndoJournal({ limit: 15, includeUndone: true }),
+          get().loadOverview(),
+          get().loadHoldingsData(),
+          get().loadObligationsData(),
+          get().activeView === 'journal' ? get().loadJournalsData() : Promise.resolve()
+        ])
+        return res
+      } catch {
+        return null
+      } finally {
+        endBusy()
+      }
+    },
+
+    runLedgerContradictionAudit: async (input) =>
+      runApi({
+        method: 'auditLedgerContradictions',
+        busyFlag: 'auditingLedgerContradictions',
+        invoke: (a) =>
+          a.auditLedgerContradictions({
+            ...input,
+            privacyRatioOnly: input?.privacyRatioOnly ?? get().security.privacyBlur
+          }),
+        onSuccess: (latestContradictionAudit) => set({ latestContradictionAudit })
+      }),
+
+    loadBeginnerPortfolioBrief: async (input) => {
+      const { viewScope, groupScopeKey, security } = get()
+      return runApi({
+        method: 'getBeginnerPortfolioBrief',
+        busyFlag: 'loadingBeginnerBrief',
+        invoke: (a) =>
+          a.getBeginnerPortfolioBrief({
+            ...input,
+            scope: input?.scope ?? viewScope,
+            groupScopeKey: input?.groupScopeKey ?? groupScopeKey,
+            privacyRatioOnly: input?.privacyRatioOnly ?? security.privacyBlur
+          }),
+        onSuccess: (latestBeginnerBrief) => set({ latestBeginnerBrief })
+      })
+    },
+
+    applySafeLedgerRepair: async (input) => {
+      const startPurge = ctx.getLocalPurgeSeq()
+      const res = await runApi({
+        method: 'applySafeLedgerRepair',
+        busyFlag: 'applyingSafeRepair',
+        invoke: (a) => a.applySafeLedgerRepair(input)
+      })
+      if (
+        res &&
+        res.ok &&
+        !input.dryRun &&
+        res.data.appliedCount > 0 &&
+        ctx.getLocalPurgeSeq() === startPurge &&
+        !isSecurityBlocked(get().security)
+      ) {
+        set((s) => ({
+          ledgerRevision: s.ledgerRevision + 1,
+          snapshotRevision: s.snapshotRevision + 1
+        }))
+        void Promise.allSettled([
+          get().loadAgentTakeoverState(),
+          get().loadAgentUndoJournal({ limit: 15, includeUndone: true }),
+          get().loadOverview(),
+          get().loadHoldingsData(),
+          get().loadObligationsData()
+        ])
+      }
+      return res
+    },
+
+    loadRuntimeHealthEvents: async (input) =>
+      runApi({
+        method: 'listRuntimeHealthEvents',
+        busyFlag: 'loadingRuntimeHealthEvents',
+        invoke: (a) => a.listRuntimeHealthEvents(input ?? { limit: 100 }),
+        onSuccess: (feed) =>
+          set((s) => {
+            const merged = new Map<string, (typeof feed.events)[number]>()
+            for (const ev of feed.events) merged.set(ev.id, ev)
+            for (const ev of s.runtimeHealthEvents) {
+              if (!merged.has(ev.id)) merged.set(ev.id, ev)
+            }
+            const sorted = Array.from(merged.values()).sort((a, b) =>
+              b.timestamp.localeCompare(a.timestamp)
+            )
+            return { runtimeHealthEvents: sorted.slice(0, 200) }
+          })
+      }),
+
+    clearHighlightedEventIds: () => set({ highlightedEventIds: [] }),
+
+    setAiDrawerInitialMode: (mode) => set({ aiDrawerInitialMode: mode }),
 
     updateAgentConfig: async (input) => {
       const api = apiProvider()

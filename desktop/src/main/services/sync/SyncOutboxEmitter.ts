@@ -134,8 +134,7 @@ export function emitSyncedDividendTaxAdjustmentOp(params: {
     brokerAliases
   } = params
   registeredSyncOutboxWritersByEngine.set(engine, writer)
-  const absTaxMinor = Math.abs(taxAmountMinor)
-  const taxStr = fromMinorUnits(absTaxMinor, currency)
+  const taxStr = fromMinorUnits(taxAmountMinor, currency)
   const payload: Record<string, unknown> = {
     accountId: account.id,
     accountName: account.name,
@@ -510,7 +509,9 @@ export function emitSyncedWritePlan(params: {
       const amtStr = fromMinorUnits(absAmt, primaryCash.currency)
       payload.currency = primaryCash.currency
       payload.grossAmount = ev.eventType === 'DIVIDEND_TAX_ADJUSTMENT' ? '0' : amtStr
-      if (ev.eventType === 'DIVIDEND_TAX_ADJUSTMENT') payload.tax = amtStr
+      if (ev.eventType === 'DIVIDEND_TAX_ADJUSTMENT') {
+        payload.tax = fromMinorUnits(-primaryCash.amountDeltaMinor, primaryCash.currency)
+      }
       payload.amount = amtStr
       payload.txFxRate = fromFxMicros(primaryCash.txFxRateMicros)
       payload.linkCashAccount = true

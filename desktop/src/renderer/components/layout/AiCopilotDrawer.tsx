@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   FileText,
   Globe,
+  HeartPulse,
   ImagePlus,
   MessageSquare,
   Plus,
@@ -32,6 +33,7 @@ import {
   Trash2,
   TrendingUp,
   Wallet,
+  Wrench,
   X
 } from 'lucide-react'
 import type {
@@ -51,6 +53,10 @@ import { useAppStore, type NavViewId } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 import { NlActionDraftCards } from '../v19/NlActionDraftCards'
+import {
+  AgentBeginnerWorkbenchPanel,
+  type StewardWorkflowTabId
+} from '../agent/AgentBeginnerWorkbenchPanel'
 import {
   looksLikeDelimitedCsvText,
   parsePastedCsvToNlDrafts
@@ -446,11 +452,17 @@ export interface AiCopilotDrawerProps {
   initialCsvPasteBanner?: CsvPasteBannerState | null
   /** Optional initial pending drafts for deterministic SSR/unit tests */
   initialPendingDrafts?: ParsedNlActionDraft[]
+  /** Optional initial top-level drawer mode for deterministic SSR/unit tests */
+  initialDrawerMode?: 'chat' | 'steward'
+  /** Optional initial Smart Steward tab for deterministic SSR/unit tests */
+  initialStewardTab?: StewardWorkflowTabId
 }
 
 export function AiCopilotDrawer({
   initialCsvPasteBanner = null,
-  initialPendingDrafts = []
+  initialPendingDrafts = [],
+  initialDrawerMode,
+  initialStewardTab = 'audit'
 }: AiCopilotDrawerProps) {
   const { t } = useTranslation('shell')
   const ledgerText = useLedgerText()
@@ -492,6 +504,8 @@ export function AiCopilotDrawer({
   const loadingCopilot = useAppStore((s) => s.loadingCopilot)
 
   const setAiDrawerOpen = useAppStore((s) => s.setAiDrawerOpen)
+  const aiDrawerInitialMode = useAppStore((s) => s.aiDrawerInitialMode)
+  const setAiDrawerInitialMode = useAppStore((s) => s.setAiDrawerInitialMode)
   const openMarketIntelTab = useAppStore((s) => s.openMarketIntelTab)
   const openSettingsSection = useAppStore((s) => s.openSettingsSection)
   const openModal = useAppStore((s) => s.openModal)
@@ -548,6 +562,24 @@ export function AiCopilotDrawer({
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false)
   const [briefExpandedOverride, setBriefExpandedOverride] = useState<boolean | null>(null)
   const [healthExpandedOverride, setHealthExpandedOverride] = useState<boolean | null>(null)
+  const [drawerMode, setDrawerMode] = useState<'chat' | 'steward'>(
+    () => initialDrawerMode ?? aiDrawerInitialMode ?? 'chat'
+  )
+  const [stewardTab, setStewardTab] = useState<StewardWorkflowTabId>(initialStewardTab)
+  const [autoRunStewardTab, setAutoRunStewardTab] = useState(false)
+
+  useEffect(() => {
+    if (aiDrawerInitialMode) {
+      setDrawerMode(aiDrawerInitialMode)
+      setAiDrawerInitialMode(null)
+    }
+  }, [aiDrawerInitialMode, setAiDrawerInitialMode])
+
+  const openStewardWorkflow = (tab: StewardWorkflowTabId, autoRun = true) => {
+    setStewardTab(tab)
+    setAutoRunStewardTab(autoRun)
+    setDrawerMode('steward')
+  }
 
   const initFetchedRef = useRef(false)
   const suppressNextThreadFetchRef = useRef(false)
@@ -1742,6 +1774,61 @@ export function AiCopilotDrawer({
         </button>
       </div>
 
+      {/* Top-Level Drawer Mode Switcher: Chat vs Smart Steward */}
+      <div
+        role="tablist"
+        aria-label={t('aiDrawer.title', { defaultValue: 'Local AI Copilot' })}
+        data-testid="ai-drawer-mode-tabs"
+        className="grid shrink-0 grid-cols-2 gap-1 border-b px-2.5 py-1.5"
+        style={{
+          borderColor: 'var(--border-hairline)',
+          backgroundColor: 'var(--bg-chrome)'
+        }}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={drawerMode === 'chat'}
+          data-testid="ai-drawer-mode-chat"
+          onClick={() => setDrawerMode('chat')}
+          className="flex items-center justify-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition-colors"
+          style={{
+            backgroundColor: drawerMode === 'chat' ? 'var(--bg-surface)' : 'transparent',
+            borderColor: drawerMode === 'chat' ? 'var(--border-strong)' : 'transparent',
+            color: drawerMode === 'chat' ? 'var(--ink-primary)' : 'var(--ink-secondary)'
+          }}
+        >
+          <MessageSquare size={11.5} strokeWidth={1.9} />
+          <span>{t('agent:workbench.tabChat')}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={drawerMode === 'steward'}
+          data-testid="ai-drawer-mode-steward"
+          onClick={() => {
+            setAutoRunStewardTab(false)
+            setDrawerMode('steward')
+          }}
+          className="flex items-center justify-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition-colors"
+          style={{
+            backgroundColor: drawerMode === 'steward' ? 'var(--accent-soft)' : 'transparent',
+            borderColor: drawerMode === 'steward' ? 'var(--accent-border)' : 'transparent',
+            color: drawerMode === 'steward' ? 'var(--accent)' : 'var(--ink-secondary)'
+          }}
+        >
+          <ShieldCheck size={11.5} strokeWidth={1.9} />
+          <span>{t('agent:workbench.tabSteward')}</span>
+        </button>
+      </div>
+
+      {drawerMode === 'steward' ? (
+        <AgentBeginnerWorkbenchPanel
+          initialTab={stewardTab}
+          autoRunActiveTab={autoRunStewardTab}
+        />
+      ) : (
+        <>
       {/* Row 2: Compact Context Pill + Provider Select + Permission Pill + Model Settings Toggle */}
       <div
         data-testid="ai-drawer-model-perm-bar"
@@ -2615,6 +2702,41 @@ export function AiCopilotDrawer({
           backgroundColor: 'var(--bg-chrome)'
         }}
       >
+        {/* Smart Steward 1-Click Workflow Chips (Audit & Repair / Beginner Checkup) */}
+        <div
+          data-testid="ai-drawer-steward-chips"
+          className="grid grid-cols-2 gap-1.5"
+        >
+          <button
+            type="button"
+            data-testid="ai-chip-audit-repair"
+            onClick={() => openStewardWorkflow('audit', true)}
+            className="flex items-center justify-center gap-1 rounded-[7px] border px-2 py-1 text-center text-[11px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--accent-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <Wrench size={11} strokeWidth={1.9} className="shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="truncate">{t('agent:workbench.chipAuditRepair')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="ai-chip-beginner-checkup"
+            onClick={() => openStewardWorkflow('coach', true)}
+            className="flex items-center justify-center gap-1 rounded-[7px] border px-2 py-1 text-center text-[11px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--status-ok-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <HeartPulse size={11} strokeWidth={1.9} className="shrink-0" style={{ color: 'var(--status-ok)' }} />
+            <span className="truncate">{t('agent:workbench.chipBeginnerCheckup')}</span>
+          </button>
+        </div>
+
         {/* 3 Crisp 1-Click Quick Prompt Chips */}
         <div
           data-testid="ai-drawer-quick-chips"
@@ -3057,6 +3179,8 @@ export function AiCopilotDrawer({
           </div>
         </div>
       </div>
+        </>
+      )}
     </aside>
   )
 }

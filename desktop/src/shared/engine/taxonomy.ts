@@ -1,4 +1,4 @@
-import { getAppLocale, tShared, type AppLocale } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n/core'
 // Pure Multi-Dimensional Taxonomy, Free Tags & Single-Dimension Rebalance Engine (Gildstep v0.4, Schema v5).
 // Guarantees exact BigInt largest-remainder conservation (conservationDeltaMinor === 0) and strict parent rollups.
 // Zero Electron / DOM / Node-FS dependencies.

@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class VaultReadOnlyRecoveryException(
@@ -97,6 +99,9 @@ class CorruptionRecoveryGuard(
 
     val quarantineBackupDir: File
         get() = File(appFilesDir, "backups/quarantine")
+
+    /** Shared DB-swap lock serializing backups and verified restores against concurrent file replacement. */
+    val dbSwapMutex: Mutex = Mutex()
 
     private val _bootState = MutableStateFlow<VaultBootState?>(null)
     val bootState: StateFlow<VaultBootState?> = _bootState.asStateFlow()
@@ -233,85 +238,115 @@ class CorruptionRecoveryGuard(
 
     /**
      * Verifies a staged SQLite database file in isolation (`SQLite format 3\0` + `PRAGMA integrity_check`
-     * + `PRAGMA foreign_key_check`), archives existing files into quarantine, and atomically swaps it in.
+     * + `PRAGMA foreign_key_check`), invokes [beforeReplace] (closing live DB handles cleanly) under
+     * [dbSwapMutex], archives existing files into quarantine, and atomically swaps it in.
      */
-    suspend fun restoreFromVerifiedStagingFile(stagedDbFile: File): VaultBootState = withContext(Dispatchers.IO) {
-        require(stagedDbFile.isFile) { "Staged restore file does not exist" }
-        require(hasValidSqliteHeader(stagedDbFile)) { "Staged restore file is not a valid SQLite 3 database" }
+    suspend fun restoreFromVerifiedStagingFile(
+        stagedDbFile: File,
+        beforeReplace: (() -> Unit)? = null,
+    ): VaultBootState = withContext(Dispatchers.IO) {
+        dbSwapMutex.withLock {
+            require(stagedDbFile.isFile) { "Staged restore file does not exist" }
+            require(hasValidSqliteHeader(stagedDbFile)) { "Staged restore file is not a valid SQLite 3 database" }
 
-        val verification = verifyIsolatedDatabaseFile(stagedDbFile, listOf(stagedDbFile.name))
-        if (verification is VaultBootState.CorruptedReadOnly) {
-            throw IllegalArgumentException("Staged backup failed verification: ${verification.detailMessage}")
-        }
+            val verification = verifyIsolatedDatabaseFile(stagedDbFile, listOf(stagedDbFile.name))
+            if (verification is VaultBootState.CorruptedReadOnly) {
+                throw IllegalArgumentException("Staged backup failed verification: ${verification.detailMessage}")
+            }
 
-        // Preserve any previous corrupted files in quarantine before swapping
-        val existingTraces = detectLedgerFileTraces()
-        if (existingTraces.isNotEmpty()) {
-            val stamp = BACKUP_TS_FMT.format(Instant.now())
-            val qDir = File(quarantineBackupDir, "pre-restore-$stamp")
-            qDir.mkdirs()
-            for (f in existingTraces) {
-                if (f.isFile) {
-                    copyFileExact(f, File(qDir, f.name))
+            // Close open DB handles cleanly BEFORE replacing files on disk (P1-9).
+            beforeReplace?.invoke()
+
+            // Preserve any previous corrupted files in quarantine before swapping
+            val existingTraces = detectLedgerFileTraces()
+            if (existingTraces.isNotEmpty()) {
+                val stamp = BACKUP_TS_FMT.format(Instant.now())
+                val qDir = File(quarantineBackupDir, "pre-restore-$stamp")
+                qDir.mkdirs()
+                for (f in existingTraces) {
+                    if (f.isFile) {
+                        copyFileExact(f, File(qDir, f.name))
+                    }
+                }
+                for (f in existingTraces) {
+                    if (f.isFile) f.delete()
                 }
             }
-            for (f in existingTraces) {
-                if (f.isFile) f.delete()
-            }
+
+            if (!dbDir.exists()) dbDir.mkdirs()
+            val tmpTarget = File(dbDir, "$dbName.restore.tmp")
+            copyFileExact(stagedDbFile, tmpTarget)
+            atomicMove(tmpTarget, mainDbFile)
+
+            inspectAtStartupBlocking()
         }
-
-        if (!dbDir.exists()) dbDir.mkdirs()
-        val tmpTarget = File(dbDir, "$dbName.restore.tmp")
-        copyFileExact(stagedDbFile, tmpTarget)
-        atomicMove(tmpTarget, mainDbFile)
-
-        inspectAtStartupBlocking()
     }
 
     /**
-     * P0-18: Decrypts a passphrase-protected portable `.gsbackup` archive into an isolated temp SQLite file,
+     * P0-18 + P2-7: Authenticates, decrypts, and streams a passphrase-protected portable `.gsbackup`
+     * archive directly into an isolated temp SQLite file (avoiding redundant full-file copies in heap),
      * verifies `SQLite format 3\0` + `PRAGMA integrity_check` + `PRAGMA foreign_key_check`,
      * quarantines existing files, and atomically restores it.
      */
     suspend fun restoreFromGsbackupBytes(
         archiveBytes: ByteArray,
         passphrase: String,
+        beforeReplace: (() -> Unit)? = null,
     ): VaultBootState = withContext(Dispatchers.IO) {
         require(passphrase.isNotEmpty()) { "Passphrase is required to decrypt a .gsbackup archive." }
-        val decoded = SyncCrypto.decodeGsbackupArchive(archiveBytes, passphrase)
         if (!cacheDir.exists()) cacheDir.mkdirs()
         val stagedFile = File(cacheDir, "gsb-restore-${UUID.randomUUID().toString().take(8)}.db")
         try {
-            FileOutputStream(stagedFile).use { fos ->
-                fos.write(decoded.plaintext)
-                fos.flush()
-                fos.fd.sync()
-            }
-            restoreFromVerifiedStagingFile(stagedFile)
+            SyncCrypto.decodeGsbackupToFile(archiveBytes, stagedFile, passphrase)
+            restoreFromVerifiedStagingFile(stagedFile, beforeReplace = beforeReplace)
         } finally {
-            decoded.plaintext.fill(0)
             stagedFile.delete()
         }
     }
 
     /**
-     * P0-18: Creates a portable passphrase-encrypted `.gsbackup` archive (`scrypt + HKDF + AES-256-GCM`)
-     * distinct from local `.sqlite.bak` snapshots.
+     * P2-7: File-backed streaming `.gsbackup` restore avoiding even the initial in-memory archive copy.
+     */
+    suspend fun restoreFromGsbackupFile(
+        archiveFile: File,
+        passphrase: String,
+        beforeReplace: (() -> Unit)? = null,
+    ): VaultBootState = withContext(Dispatchers.IO) {
+        require(passphrase.isNotEmpty()) { "Passphrase is required to decrypt a .gsbackup archive." }
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        val stagedFile = File(cacheDir, "gsb-restore-${UUID.randomUUID().toString().take(8)}.db")
+        try {
+            SyncCrypto.decodeGsbackupFileToFile(archiveFile, stagedFile, passphrase)
+            restoreFromVerifiedStagingFile(stagedFile, beforeReplace = beforeReplace)
+        } finally {
+            stagedFile.delete()
+        }
+    }
+
+    /**
+     * P0-18 + P2-7: Streams a portable passphrase-encrypted `.gsbackup` archive (`scrypt + HKDF + AES-256-GCM`)
+     * directly from the verified SQLite staging snapshot to disk without materializing uncompressed +
+     * compressed + encrypted byte arrays simultaneously in heap.
      */
     suspend fun createPassphraseEncryptedGsbackup(
         dbHelper: GildstepLedgerDbHelper,
         passphrase: String,
-    ): LocalBackupReceipt = createAutomaticLocalBackup(
+        trigger: AutoBackupTrigger = AutoBackupTrigger.DAILY,
+        maxRetainedBackups: Int = 12,
+    ): LocalBackupReceipt = createAutomaticLocalBackupInternal(
         dbHelper = dbHelper,
-        trigger = AutoBackupTrigger.DAILY,
-        encryptTransform = { rawSqliteBytes ->
-            SyncCrypto.encodeGsbackupArchive(
-                plaintextBytes = rawSqliteBytes,
-                passphrase = passphrase,
-                compression = "gzip",
-            ).frame
-        },
-    )
+        trigger = trigger,
+        encrypted = true,
+        maxRetainedBackups = maxRetainedBackups,
+    ) { stageFile, tmpFinal ->
+        val res = SyncCrypto.encodeGsbackupFile(
+            sourceFile = stageFile,
+            destFile = tmpFinal,
+            passphrase = passphrase,
+            compression = "gzip",
+        )
+        res.sha256 to res.byteLength
+    }
 
     /**
      * Explicitly archives corrupted files into quarantine and resets the active DB slot ONLY after
@@ -350,58 +385,121 @@ class CorruptionRecoveryGuard(
         trigger: AutoBackupTrigger,
         encryptTransform: ((ByteArray) -> ByteArray)? = null,
         maxRetainedBackups: Int = 12,
-    ): LocalBackupReceipt = withContext(Dispatchers.IO) {
-        ensureWritable()
-        if (!autoBackupDir.exists()) autoBackupDir.mkdirs()
-
-        // Flush WAL into main DB before snapshot copy
-        dbHelper.runWalCheckpointFull()
-
-        val now = Instant.now()
-        val stamp = BACKUP_TS_FMT.format(now)
-        if (!cacheDir.exists()) cacheDir.mkdirs()
-        val stageFile = File(cacheDir, "b-${UUID.randomUUID().toString().take(8)}.db")
-        try {
-            // Copy checkpointed SQLite DB + verify snapshot integrity in isolation
-            copyFileExact(mainDbFile, stageFile)
-            val check = verifyIsolatedDatabaseFile(stageFile, listOf(stageFile.name))
-            if (check is VaultBootState.CorruptedReadOnly) {
-                throw IllegalStateException("Automatic backup snapshot failed integrity check: ${check.detailMessage}")
+    ): LocalBackupReceipt = createAutomaticLocalBackupInternal(
+        dbHelper = dbHelper,
+        trigger = trigger,
+        encrypted = encryptTransform != null,
+        maxRetainedBackups = maxRetainedBackups,
+    ) { stageFile, tmpFinal ->
+        if (encryptTransform != null) {
+            val raw = stageFile.readBytes()
+            val encryptedBytes = try {
+                encryptTransform(raw)
+            } finally {
+                raw.fill(0)
             }
+            try {
+                FileOutputStream(tmpFinal).use { fos ->
+                    fos.write(encryptedBytes)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+                sha256Hex(encryptedBytes) to encryptedBytes.size.toLong()
+            } finally {
+                encryptedBytes.fill(0)
+            }
+        } else {
+            copyFileWithSha256(stageFile, tmpFinal)
+        }
+    }
 
-            val ext = if (encryptTransform != null) "gsbackup" else "sqlite.bak"
+    private suspend fun createAutomaticLocalBackupInternal(
+        dbHelper: GildstepLedgerDbHelper,
+        trigger: AutoBackupTrigger,
+        encrypted: Boolean,
+        maxRetainedBackups: Int,
+        writeAndHash: (stageFile: File, tmpFinal: File) -> Pair<String, Long>,
+    ): LocalBackupReceipt = withContext(Dispatchers.IO) {
+        dbSwapMutex.withLock {
+            ensureWritable()
+            if (!autoBackupDir.exists()) autoBackupDir.mkdirs()
+
+            val now = Instant.now()
+            val stamp = BACKUP_TS_FMT.format(now)
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+            val stageFile = File(cacheDir, "b-${UUID.randomUUID().toString().take(8)}.db")
+            val ext = if (encrypted) "gsbackup" else "sqlite.bak"
             val finalFile = File(autoBackupDir, "gildstep-${trigger.code}-$stamp.$ext")
             val tmpFinal = File(autoBackupDir, "${finalFile.name}.tmp")
+            try {
+                // P1-13: Prefer SQLite `VACUUM INTO` for a transactionally consistent standalone snapshot
+                // including all committed WAL frames even under concurrent reads; fall back cleanly on
+                // SQLite < 3.27 to verified `PRAGMA wal_checkpoint(TRUNCATE)` + WAL-safe isolated copy!
+                val vacuumConsistent = runCatching {
+                    if (stageFile.exists()) stageFile.delete()
+                    val escapedPath = stageFile.absolutePath.replace("'", "''")
+                    dbHelper.writableDatabase.execSQL("VACUUM INTO '$escapedPath'")
+                    stageFile.isFile && stageFile.length() > 0L
+                }.getOrDefault(false)
 
-            val finalBytes = if (encryptTransform != null) {
-                val raw = stageFile.readBytes()
-                try {
-                    encryptTransform(raw)
-                } finally {
-                    raw.fill(0)
+                if (!vacuumConsistent) {
+                    if (stageFile.exists()) stageFile.delete()
+                    var ckpt = dbHelper.runWalCheckpointFull()
+                    var attempts = 1
+                    while (!ckpt.isFullyCheckpointed && attempts < 3) {
+                        Thread.sleep(25L)
+                        ckpt = dbHelper.runWalCheckpointFull()
+                        attempts += 1
+                    }
+                    if (ckpt.isFullyCheckpointed) {
+                        copyFileExact(mainDbFile, stageFile)
+                    } else {
+                        // WAL still had active readers: copy main + companion -wal/-shm into isolated staging dir
+                        // and checkpoint the isolated copy so zero committed WAL frames are ever lost!
+                        val walStageDir = File(cacheDir, "wal-bak-${UUID.randomUUID().toString().take(8)}")
+                        walStageDir.mkdirs()
+                        try {
+                            val copiedMain = copyFileExact(mainDbFile, File(walStageDir, dbName))
+                            if (walFile.isFile) copyFileExact(walFile, File(walStageDir, walFile.name))
+                            if (shmFile.isFile) copyFileExact(shmFile, File(walStageDir, shmFile.name))
+                            val isolatedDb = SQLiteDatabase.openDatabase(
+                                copiedMain.absolutePath,
+                                null,
+                                SQLiteDatabase.OPEN_READWRITE,
+                            )
+                            try {
+                                isolatedDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                            } finally {
+                                isolatedDb.close()
+                            }
+                            copyFileExact(copiedMain, stageFile)
+                        } finally {
+                            walStageDir.deleteRecursively()
+                        }
+                    }
                 }
-            } else {
-                stageFile.readBytes()
-            }
 
-            FileOutputStream(tmpFinal).use { fos ->
-                fos.write(finalBytes)
-                fos.flush()
-                fos.fd.sync()
-            }
-            atomicMove(tmpFinal, finalFile)
-            pruneOldAutoBackups(maxRetainedBackups)
+                val check = verifyIsolatedDatabaseFile(stageFile, listOf(stageFile.name))
+                if (check is VaultBootState.CorruptedReadOnly) {
+                    throw IllegalStateException("Automatic backup snapshot failed integrity check: ${check.detailMessage}")
+                }
 
-            LocalBackupReceipt(
-                trigger = trigger,
-                file = finalFile,
-                sha256Hex = sha256Hex(finalBytes),
-                byteLength = finalBytes.size.toLong(),
-                encrypted = encryptTransform != null,
-                createdAtUtc = now.toString(),
-            )
-        } finally {
-            stageFile.delete()
+                val (sha256, byteLength) = writeAndHash(stageFile, tmpFinal)
+                atomicMove(tmpFinal, finalFile)
+                pruneOldAutoBackups(maxRetainedBackups)
+
+                LocalBackupReceipt(
+                    trigger = trigger,
+                    file = finalFile,
+                    sha256Hex = sha256,
+                    byteLength = byteLength,
+                    encrypted = encrypted,
+                    createdAtUtc = now.toString(),
+                )
+            } finally {
+                tmpFinal.delete()
+                stageFile.delete()
+            }
         }
     }
 
@@ -575,6 +673,28 @@ class CorruptionRecoveryGuard(
         if (backups.size > maxRetained) {
             backups.drop(maxRetained).forEach { it.delete() }
         }
+    }
+
+    private fun copyFileWithSha256(src: File, dst: File): Pair<String, Long> {
+        dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        FileInputStream(src).use { input ->
+            FileOutputStream(dst).use { output ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    digest.update(buf, 0, n)
+                    total += n.toLong()
+                }
+                output.flush()
+                output.fd.sync()
+            }
+        }
+        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+        return hex to total
     }
 
     private fun copyFileExact(src: File, dst: File): File {

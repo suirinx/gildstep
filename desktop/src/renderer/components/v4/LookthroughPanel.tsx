@@ -11,7 +11,7 @@ import {
   Upload
 } from 'lucide-react'
 import type { FundWeightDenominator } from '@shared/types/domain'
-import { formatPercent, formatDate } from '@shared/i18n'
+import { formatPercent, formatDate } from '@shared/i18n/runtime'
 import { Badge } from '../common/Badge'
 import { Dialog } from '../common/Dialog'
 import { EmptyState } from '../common/EmptyState'

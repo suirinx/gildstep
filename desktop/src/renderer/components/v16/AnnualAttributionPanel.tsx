@@ -39,7 +39,7 @@ import {
   formatAnnualAttributionMarkdown
 } from '@shared/engine/annualAttribution'
 import { currencyMinorFactor } from '@shared/engine/money'
-import { formatMoney, formatNumber, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatMoney, formatNumber, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { EmptyState } from '../common/EmptyState'

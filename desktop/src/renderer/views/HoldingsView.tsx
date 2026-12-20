@@ -61,7 +61,7 @@ import {
   aggregateFundHoldingsAcrossAccounts
 } from '@shared/engine/valuationCalibrationEngine'
 import { getAssetClassLabels, getMarketLabels } from '@shared/engine/riskExposure'
-import { formatDate, formatPercent, formatPrice, resources, tShared } from '@shared/i18n'
+import { coreResources, formatDate, formatPercent, formatPrice, tShared } from '@shared/i18n/core'
 import type { ViewSlotProps } from '../App'
 import { Badge } from '../components/common/Badge'
 import { formatQuoteFreshnessLabel } from '@shared/engine/quoteFreshness'
@@ -1619,7 +1619,7 @@ export function HoldingsView({
   const displayEventNote = ({ note, source, eventType, reversesEventId }: LedgerEventWithEntries['event']) => {
     if (note == null) return '--'
     if (source === 'manual') {
-      const defaults = resources['zh-CN'].holdings.activity
+      const defaults = coreResources['zh-CN'].ledger.legacyNotes
       if (eventType === 'CALIBRATION' && note === defaults.checkin) return t('activity.checkin')
       if (eventType === 'DIVIDEND' && note === defaults.checkinInterest) return t('activity.checkinInterest')
       if (
@@ -1629,7 +1629,7 @@ export function HoldingsView({
     }
     if (
       eventType === 'REVERSAL' && reversesEventId &&
-      note === tShared('en', 'holdings:activity.reversalOf', { id: reversesEventId })
+      note === tShared('en', 'ledger:legacyNotes.reversalOf', { id: reversesEventId })
     ) return t('activity.reversalOf', { id: reversesEventId })
     return ledgerText(note)
   }

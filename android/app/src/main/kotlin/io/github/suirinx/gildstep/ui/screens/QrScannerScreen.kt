@@ -61,12 +61,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -83,6 +82,7 @@ fun QrScannerScreen(
     onBack: () -> Unit,
     onUriCaptured: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onBeforeExternalActivity: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val colors = GildstepThemeTokens.colors
@@ -200,7 +200,10 @@ fun QrScannerScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        onClick = {
+                            onBeforeExternalActivity()
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -349,14 +352,10 @@ private class ZxingQrAnalyzer(
     private val onQrFound: (String) -> Unit,
 ) : ImageAnalysis.Analyzer {
 
-    private val reader = MultiFormatReader().apply {
-        setHints(
-            mapOf(
-                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                DecodeHintType.TRY_HARDER to true,
-            ),
-        )
-    }
+    private val reader = QRCodeReader()
+    private val decodeHints = mapOf(
+        DecodeHintType.TRY_HARDER to true,
+    )
 
     override fun analyze(imageProxy: ImageProxy) {
         try {
@@ -391,7 +390,7 @@ private class ZxingQrAnalyzer(
                 false,
             )
             val bitmap = BinaryBitmap(HybridBinarizer(source))
-            val text = reader.decodeWithState(bitmap).text
+            val text = reader.decode(bitmap, decodeHints).text
             if (!text.isNullOrBlank()) {
                 onQrFound(text.trim())
             }

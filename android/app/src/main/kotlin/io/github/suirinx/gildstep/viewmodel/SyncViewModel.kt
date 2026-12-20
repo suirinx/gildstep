@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+@Immutable
 data class SyncDestinationProgress(
     val transportId: String,
     val targetName: String,
@@ -436,19 +438,15 @@ class SyncViewModel(
         }
     }
 
-    /** P0-18: Restores a portable `.gsbackup` archive using its passphrase. */
+    /** P0-18 + P1-9: Restores a portable `.gsbackup` archive using its passphrase under the centralized DB-swap lock. */
     fun restorePassphraseEncryptedGsbackup(archiveBytes: ByteArray, passphrase: String) {
         viewModelScope.launch {
             if (_uiState.value.isBackupBusy) return@launch
             _uiState.update { it.copy(isBackupBusy = true, statusNotice = null) }
             runCatching {
-                runCatching { container.ledgerDbHelper.close() }
                 withContext(Dispatchers.Default) {
-                    container.recoveryGuard.restoreFromGsbackupBytes(archiveBytes, passphrase)
+                    container.restoreLedgerFromGsbackupBytes(archiveBytes, passphrase)
                 }
-                container.preferencesRepo.load()
-                container.ledgerRepo.notifyChanged()
-                container.refreshSafeWidgetStatusSuspending()
             }.onSuccess {
                 _uiState.update {
                     it.copy(
@@ -514,8 +512,16 @@ class SyncViewModel(
                 val isTailscale = cfg.transportId == "tailscale"
 
                 // Direct LAN/Tailscale per-peer delivery scope (null/unknown until first confirmed direct sync!)
-                val perTargetPending: Int? = if (canSync && ledgerId.isNotBlank() && !localDeviceId.isNullOrBlank()) {
-                    val scope = DirectHttpTransport.directDeliveryScopeKey(ledgerId, cfg.transportId, endpoint)
+                val perTargetPending: Int? = if (eligibility is DirectPeerEligibility.Eligible &&
+                    ledgerId.isNotBlank() &&
+                    !localDeviceId.isNullOrBlank()
+                ) {
+                    val scope = DirectHttpTransport.directDeliveryScopeKey(
+                        ledgerId = ledgerId,
+                        transportId = cfg.transportId,
+                        rawEndpointUrl = endpoint,
+                        serverDeviceId = eligibility.target.serverDeviceId,
+                    )
                     runCatching {
                         if (container.operationStore.hasDeliveryScope(scope)) {
                             container.operationStore.listUndelivered(scope, ledgerId, localDeviceId).size

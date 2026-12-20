@@ -71,12 +71,6 @@ import {
 } from '../../shared/schemas/ipc'
 import { resolveFxRateMicros } from '../../shared/engine/accounting'
 import { convertMinorCurrency } from '../../shared/engine/money'
-import {
-  computeAssetCorrelationMatrix,
-  getBuiltinStressScenarios,
-  getStressScenarioById,
-  runPortfolioStressTest
-} from '../../shared/engine/stressTest'
 import { getTodayIsoInTimezone } from '../../shared/engine/obligations'
 import type { ProfileManager } from '../db/profiles'
 import { seedBuiltinIntelFeeds } from '../db/migrations'
@@ -84,28 +78,17 @@ import type { DomainRepositories } from '../db/repositories'
 import { GuardIpcError, type SecurityGuard } from '../security/guard'
 import type { QuoteSessionClient } from '../services/quotes/sessionClient'
 import type { QuoteService } from '../services/quotes/quoteService'
-import {
-  fetchPublicKline,
-  lookupCachedFxToBaseMicros,
-  PUBLIC_KLINE_INTERVALS,
-  resolveDefaultMarketCurrency,
-  type PublicKlineInterval
-} from '../services/quotes/publicKlineService'
-import {
-  MarketRadarPublicService,
-  saveManualFundDisclosureToCache
-} from '../services/quotes/marketRadarPublicService'
-import { fetchPublicMarketCalendar } from '../services/quotes/marketCalendarPublicService'
-import {
-  fetchRealDcaHistoricalSeries,
-  type RealDcaFrequency,
-  type RealDcaPresetId,
-  type RealDcaWindowYears
+import type { PublicKlineInterval } from '../services/quotes/publicKlineService'
+import type { MarketRadarPublicService } from '../services/quotes/marketRadarPublicService'
+import type {
+  RealDcaFrequency,
+  RealDcaPresetId,
+  RealDcaWindowYears
 } from '../services/quotes/dcaHistoricalSeriesService'
 import type { IntelService } from '../services/intel/intelService'
 import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { OcrService } from '../services/ocr/ocrService'
-import type { AppLocale } from '../../shared/i18n'
+import type { AppLocale } from '../../shared/i18n/core'
 import { GILDSTEP_MARKET_CHANNELS, type DesktopDialogsLike, type IpcRegisterFn } from './registerIpc'
 
 export interface RegisterQuotesMarketIpcDeps {
@@ -174,11 +157,20 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
       ? quoteSessionClient.createIntelPolicyClient()
       : quoteSessionClient
 
-  const marketRadarService = new MarketRadarPublicService({
-    sessionClient: quoteSessionClient,
-    intelSessionClient: marketIntelClient,
-    nowProvider
-  })
+  let marketRadarService: MarketRadarPublicService | null = null
+  const getMarketRadarService = async (): Promise<MarketRadarPublicService> => {
+    if (!marketRadarService) {
+      const { MarketRadarPublicService } = await import(
+        '../services/quotes/marketRadarPublicService'
+      )
+      marketRadarService = new MarketRadarPublicService({
+        sessionClient: quoteSessionClient,
+        intelSessionClient: marketIntelClient,
+        nowProvider
+      })
+    }
+    return marketRadarService
+  }
 
   // -------------------------------------------------------------------------
   // Quotes & FX
@@ -1081,7 +1073,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
   register(
     IPC_CHANNELS.ANALYTICS_GET_STRESS_AND_CORRELATION,
     {},
-    (payload): StressAndCorrelationBundle => {
+    async (payload): Promise<StressAndCorrelationBundle> => {
       const parsed = getStressAndCorrelationSchema.parse(payload ?? {}) ?? {}
       const repos = requireRepos()
       const scope = parsed.scope ?? 'net_worth'
@@ -1172,6 +1164,13 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         scopedMandatoryReservedBaseMinor = reservedSum
       }
 
+      const {
+        computeAssetCorrelationMatrix,
+        getBuiltinStressScenarios,
+        getStressScenarioById,
+        runPortfolioStressTest
+      } = await import('../../shared/engine/stressTest')
+
       const scenario =
         parsed.customScenario ?? getStressScenarioById(parsed.scenarioId ?? 'cn_hk_selloff')
 
@@ -1249,6 +1248,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const market: Market = (MARKETS as readonly string[]).includes(rawMarket)
       ? (rawMarket as Market)
       : 'US'
+    const { lookupCachedFxToBaseMicros, resolveDefaultMarketCurrency } = await import(
+      '../services/quotes/publicKlineService'
+    )
     const rawCurrency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : ''
     const currency: CurrencyCode = (CURRENCIES as readonly string[]).includes(rawCurrency)
       ? (rawCurrency as CurrencyCode)
@@ -1345,6 +1347,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const market: Market = (MARKETS as readonly string[]).includes(rawMarket)
       ? (rawMarket as Market)
       : 'US'
+    const { fetchPublicKline, PUBLIC_KLINE_INTERVALS, resolveDefaultMarketCurrency } = await import(
+      '../services/quotes/publicKlineService'
+    )
     const rawInterval = typeof body.interval === 'string' ? body.interval.trim() : '1d'
     const interval: PublicKlineInterval = (PUBLIC_KLINE_INTERVALS as readonly string[]).includes(rawInterval)
       ? (rawInterval as PublicKlineInterval)
@@ -1433,6 +1438,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const parsed = getMarketRadarSnapshotSchema.parse(payload) ?? {}
     const reqLocale = parsed.locale ?? locale?.() ?? 'zh-CN'
     if (isProxyOutageBlocked?.()) {
+      const { MarketRadarPublicService } = await import(
+        '../services/quotes/marketRadarPublicService'
+      )
       const offlineService = new MarketRadarPublicService({
         sessionClient: {
           fetch: async () => {
@@ -1448,7 +1456,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         locale: reqLocale
       })
     }
-    return marketRadarService.getSnapshot({
+    return (await getMarketRadarService()).getSnapshot({
       sessionMode: parsed.sessionMode,
       monthlyMatrixSymbol: parsed.monthlyMatrixSymbol,
       forceRefresh: parsed.forceRefresh,
@@ -1456,9 +1464,12 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     })
   })
 
-  register(GILDSTEP_MARKET_CHANNELS.MARKET_SAVE_MANUAL_FUND_DISCLOSURE, {}, (payload) => {
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_SAVE_MANUAL_FUND_DISCLOSURE, {}, async (payload) => {
     const parsed = saveManualFundDisclosureSchema.parse(payload)
     const targetCacheDir = cacheDir ?? path.join(os.tmpdir(), 'gildstep-cache')
+    const { saveManualFundDisclosureToCache } = await import(
+      '../services/quotes/marketRadarPublicService'
+    )
     return saveManualFundDisclosureToCache(targetCacheDir, parsed, nowProvider().toISOString())
   })
 
@@ -1483,6 +1494,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         fetchedAt: nowProvider().toISOString()
       }
     }
+    const { fetchPublicMarketCalendar } = await import(
+      '../services/quotes/marketCalendarPublicService'
+    )
     return fetchPublicMarketCalendar({
       intelSessionClient: marketIntelClient,
       nowProvider,
@@ -1541,6 +1555,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
       }
     }
 
+    const { fetchRealDcaHistoricalSeries } = await import(
+      '../services/quotes/dcaHistoricalSeriesService'
+    )
     return fetchRealDcaHistoricalSeries({
       sessionClient: quoteSessionClient,
       presetId,

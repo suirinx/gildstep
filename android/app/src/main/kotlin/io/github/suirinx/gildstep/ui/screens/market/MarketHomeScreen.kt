@@ -70,6 +70,7 @@ import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.ExtendedSessionState
 import io.github.suirinx.gildstep.market.TranslationStatus
 import io.github.suirinx.gildstep.model.MarketDataSourcePreference
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -137,6 +138,7 @@ fun MarketHomeScreen(
     val proState by proVm.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
 
     var activeTopTab by rememberSaveable { mutableStateOf(MarketHomeTopTab.OVERVIEW) }
     var watchlistSort by rememberSaveable { mutableStateOf(WatchlistSortMode.CUSTOM) }
@@ -769,7 +771,7 @@ fun MarketHomeScreen(
     }
 
     // Type-to-Match Live Stock & Fund Search Dialog (ZERO bare pre-listed recommendations before typing!)
-    if (showAddWatchDialog) {
+    if (showAddWatchDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = {
                 showAddWatchDialog = false
@@ -890,7 +892,7 @@ fun MarketHomeScreen(
         )
     }
     // Quick Data Source Switcher + Live 6-Source Connectivity Probe Dialog
-    if (showDataSourceDialog) {
+    if (showDataSourceDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showDataSourceDialog = false },
             containerColor = colors.card,

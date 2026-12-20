@@ -30,7 +30,7 @@ import {
   formatPercent,
   formatPrice,
   formatQuantity
-} from '@shared/i18n'
+} from '@shared/i18n/runtime'
 import { useLedgerText, useSystemText } from '../../i18n'
 import { symbolCatalystKey, useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'

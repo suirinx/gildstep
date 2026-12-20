@@ -1,4 +1,4 @@
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
   getLatestClosedTradeDate,

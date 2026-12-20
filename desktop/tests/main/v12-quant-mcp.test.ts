@@ -923,7 +923,7 @@ describe('v0.12.0 OhlcvService.syncBatchOhlcv & QuantService Integration', () =>
 
 describe('v0.12.0 Guarded Read-Only MCP Server (18 Tools, Privacy Canary 8362517 & Lock Revocation)', () => {
   it('registers all 18 read-only tools, enforces privacy canary 8362517 zero-leakage, allowlists behavior tags, enforces lock/mid-flight revocation, and degrades gracefully', async () => {
-    expect(MCP_SUPPORTED_TOOLS).toHaveLength(46)
+    expect(MCP_SUPPORTED_TOOLS).toHaveLength(64)
     const v12Tools = [
       'simulate_pretrade_impact',
       'get_quant_signals_snapshot',
@@ -1302,6 +1302,12 @@ describe('v0.12.0 Guarded Read-Only MCP Server (18 Tools, Privacy Canary 8362517
         limitPrice: 185
       },
       trigger_broker_sync_preview: {},
+      list_ledger_events: {},
+      audit_ledger_contradictions: {},
+      get_beginner_portfolio_brief: {},
+      get_runtime_health_feed: {},
+      get_ui_runtime_state: {},
+      run_system_doctor: {},
       ...v12ArgsMap
     }
 
@@ -1491,7 +1497,7 @@ describe('v0.12.0 Guarded Read-Only MCP Server (18 Tools, Privacy Canary 8362517
     const parsedList = JSON.parse(okList.text) as {
       result?: { tools?: Array<{ name: string; inputSchema?: { type?: string } }> }
     }
-    expect(parsedList.result?.tools).toHaveLength(46)
+    expect(parsedList.result?.tools).toHaveLength(64)
     for (const def of parsedList.result?.tools ?? []) {
       expect(def.inputSchema?.type).toBe('object')
     }

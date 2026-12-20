@@ -901,6 +901,14 @@ export class RealCalendarService {
     }
   }
 
+  public getCachedUsTop50Earnings(): UsTop50EarningsResponseDto | null {
+    if (!this.top50Cache) return null
+    return {
+      ...this.top50Cache.data,
+      rows: this.top50Cache.data.rows.map((r) => ({ ...r }))
+    }
+  }
+
   /**
    * US Top 50 Next Earnings Dates (`MarketIntelPolicy`, concurrency=5, 24h in-memory cache):
    * - Queries `https://api.nasdaq.com/api/analyst/{SYMBOL}/earnings-date`

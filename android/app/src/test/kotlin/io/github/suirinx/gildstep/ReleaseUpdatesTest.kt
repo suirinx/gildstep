@@ -54,4 +54,56 @@ class ReleaseUpdatesTest {
             assertTrue(runCatching { ReleaseUpdates.verify(file, asset) }.isFailure)
         } finally { file.delete(); dir.delete() }
     }
+
+    @Test fun selectsPreferredAbiAssetAndFallsBackToUniversal() {
+        val arm64Bytes = byteArrayOf(11, 22, 33, 44, 55)
+        val arm32Bytes = byteArrayOf(66, 77, 88)
+        val arm64Hash = MessageDigest.getInstance("SHA-256").digest(arm64Bytes).joinToString("") { "%02x".format(it) }
+        val arm32Hash = MessageDigest.getInstance("SHA-256").digest(arm32Bytes).joinToString("") { "%02x".format(it) }
+        val arm64Name = "Gildstep-Android-1.10.0-arm64-v8a.apk"
+        val arm32Name = "Gildstep-Android-1.10.0-armeabi-v7a.apk"
+        val arm64Url = "https://github.com/suirinx/gildstep/releases/download/v1.10.0/$arm64Name"
+        val arm32Url = "https://github.com/suirinx/gildstep/releases/download/v1.10.0/$arm32Name"
+
+        val multiAbiDoc = """{"tag_name":"v1.10.0","draft":false,"prerelease":false,"body":"ABI Splits",
+            "assets":[
+                {"name":"$name","browser_download_url":"$url","size":4,"digest":"sha256:$hash"},
+                {"name":"$arm32Name","browser_download_url":"$arm32Url","size":3,"digest":"sha256:$arm32Hash"},
+                {"name":"$arm64Name","browser_download_url":"$arm64Url","size":5,"digest":"sha256:$arm64Hash"}
+            ]}"""
+
+        // (a) arm64-v8a picks -arm64-v8a.apk when present
+        val arm64Info = ReleaseUpdates.parse(multiAbiDoc, "1.1.0", lab = false, supportedAbis = listOf("arm64-v8a", "armeabi-v7a"))
+        assertTrue(arm64Info.newer)
+        assertEquals(arm64Url, arm64Info.apk?.url)
+        assertEquals(arm64Hash, arm64Info.apk?.digest)
+        assertEquals(5L, arm64Info.apk?.size)
+
+        // (b) armeabi-v7a picks -armeabi-v7a.apk when present
+        val arm32Info = ReleaseUpdates.parse(multiAbiDoc, "1.1.0", lab = false, supportedAbis = listOf("armeabi-v7a"))
+        assertEquals(arm32Url, arm32Info.apk?.url)
+        assertEquals(arm32Hash, arm32Info.apk?.digest)
+        assertEquals(3L, arm32Info.apk?.size)
+
+        // (c) falls back to universal when ABI-specific asset is absent (older release or x86_64)
+        val fallbackArm64 = ReleaseUpdates.parse(doc, "1.1.0", lab = false, supportedAbis = listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals(url, fallbackArm64.apk?.url)
+        assertEquals(hash, fallbackArm64.apk?.digest)
+        val fallbackX86 = ReleaseUpdates.parse(multiAbiDoc, "1.1.0", lab = false, supportedAbis = listOf("x86_64"))
+        assertEquals(url, fallbackX86.apk?.url)
+
+        // Lab edition resolves ABI-specific GildstepLab asset and never mixes with release prefix
+        val labMultiAbiDoc = multiAbiDoc.replace("Gildstep-", "GildstepLab-")
+        val labArm64 = ReleaseUpdates.parse(labMultiAbiDoc, "1.1.0", lab = true, supportedAbis = listOf("arm64-v8a"))
+        assertEquals(arm64Url.replace("Gildstep-", "GildstepLab-"), labArm64.apk?.url)
+        assertNull(ReleaseUpdates.parse(multiAbiDoc, "1.1.0", lab = true, supportedAbis = listOf("arm64-v8a")).apk)
+
+        // (d) mismatched digest, mismatched URL, or invalid size on matching ABI asset fails closed (never falls back!)
+        val badDigestDoc = multiAbiDoc.replace(arm64Hash, "deadbeef")
+        assertNull(ReleaseUpdates.parse(badDigestDoc, "1.1.0", lab = false, supportedAbis = listOf("arm64-v8a")).apk)
+        val badUrlDoc = multiAbiDoc.replace(arm64Url, "https://evil.example.com/$arm64Name")
+        assertNull(ReleaseUpdates.parse(badUrlDoc, "1.1.0", lab = false, supportedAbis = listOf("arm64-v8a")).apk)
+        val badSizeDoc = multiAbiDoc.replace("\"size\":5", "\"size\":0")
+        assertNull(ReleaseUpdates.parse(badSizeDoc, "1.1.0", lab = false, supportedAbis = listOf("arm64-v8a")).apk)
+    }
 }

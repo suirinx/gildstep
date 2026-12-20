@@ -11,7 +11,7 @@ import {
   type SchwabMoverIndex,
   type SchwabReadableScopes
 } from '@shared/types/domain'
-import { formatNumber } from '@shared/i18n'
+import { formatNumber } from '@shared/i18n/runtime'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { DEFAULT_MASKED_PLACEHOLDER, MaskedValue } from '../common/MaskedValue'

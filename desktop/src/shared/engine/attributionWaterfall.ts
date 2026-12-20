@@ -2,7 +2,7 @@
 // and Four-Bucket Liquidity/Purpose View engine (v0.7).
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { tShared } from '../i18n'
+import { tShared } from '../i18n/core'
 import { getAppLocale } from '../i18n/locale'
 import type { AppLocale } from '../i18n/types'
 import type {

@@ -14,11 +14,13 @@ import type { AppLocale } from '../../../shared/i18n/types'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import {
   runCostAwareBacktestPure,
+  type RunCostAwareBacktestInput
+} from '../../../shared/engine/quantLabBacktest'
+import {
   runCustomStrategyBacktestPure,
   type CustomStrategyBacktestInput,
-  type CustomStrategyBacktestResult,
-  type RunCostAwareBacktestInput
-} from '../../../shared/engine/quantLab'
+  type CustomStrategyBacktestResult
+} from '../../../shared/engine/quantLabCustomBacktest'
 import type {
   OhlcvBarRecord,
   QuantBacktestRequest,

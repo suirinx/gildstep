@@ -17,7 +17,7 @@ import type {
   SectorBoardRankingItem
 } from '@shared/types/domain'
 import { getMarketLabels } from '@shared/engine/riskExposure'
-import { formatNumber, formatPercent, type AppLocale } from '@shared/i18n'
+import { formatNumber, formatPercent, type AppLocale } from '@shared/i18n/runtime'
 import { useLedgerText, useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'

@@ -54,13 +54,8 @@ import {
   createSymbolCatalystService,
   type SymbolCatalystService
 } from './services/intel/symbolCatalystService'
-import {
-  createCustomStrategyStore,
-  type CustomStrategyStore
-} from './services/quant/customStrategyStore'
 import { BYOK_AI_SESSION_PARTITION, OcrService } from './services/ocr/ocrService'
 import { McpService } from './services/mcp/mcpService'
-import { EmergencyKitService } from './services/emergency/emergencyKitService'
 import {
   DesktopSyncRuntime,
   SYNC_GDRIVE_SESSION_PARTITION,
@@ -71,16 +66,13 @@ import {
   BrokerSyncService
 } from './services/broker/brokerSyncService'
 import { BrokerLiveHubService } from './services/broker/brokerLiveHubService'
-import { createBackupDrillService } from './services/backup/backupDrillService'
-import { createUpdateCheckService } from './services/updateCheckService'
-import {
-  createAppUpdaterService,
-  createElectronSessionFetchAsset
-} from './services/appUpdaterService'
+import { readLastBackupDrillFromDisk } from './services/backup/backupDrillReader'
 import { shouldFireMarketCloseReminder } from './services/agent/localAgentService'
+import { RuntimeTelemetryHub } from './services/agent/runtimeTelemetryHub'
+import { UiControlBridge } from './services/agent/uiControlBridge'
 import { PrivacyNotifier } from './services/notifier'
 import { LocaleService } from './services/localeService'
-import { getAppLocale, setAppLocale, tShared } from '../shared/i18n'
+import { getAppLocale, setAppLocale, tShared } from '../shared/i18n/core'
 import {
   BackgroundScheduler,
   isAnyTrackedMarketOpen,
@@ -356,6 +348,44 @@ function appendSafeMainLog(logsDir: string, event: string, code = 'OK'): void {
   }
 }
 
+/**
+ * Classifies an unexpected main-process error into a strictly allowlisted privacy-safe code.
+ * NEVER reads raw error messages, stack traces, file paths, symbols, or monetary amounts.
+ */
+function classifySafeProcessErrorCode(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; name?: unknown }
+    const rawCode = typeof rec.code === 'string' ? rec.code.toUpperCase() : ''
+    if (/^(?:E[A-Z0-9_]{2,24}|SQLITE_[A-Z0-9_]{1,24}|ERR_[A-Z0-9_]{1,24})$/.test(rawCode)) {
+      return rawCode
+    }
+    const rawName = typeof rec.name === 'string' ? rec.name : ''
+    switch (rawName) {
+      case 'TypeError':
+        return 'TYPE_ERROR'
+      case 'RangeError':
+        return 'RANGE_ERROR'
+      case 'ReferenceError':
+        return 'REFERENCE_ERROR'
+      case 'SyntaxError':
+        return 'SYNTAX_ERROR'
+      case 'URIError':
+        return 'URI_ERROR'
+      case 'AbortError':
+        return 'ABORT_ERROR'
+      case 'DbEngineError':
+        return 'DB_ENGINE_ERROR'
+      case 'SyncTransportError':
+        return 'SYNC_TRANSPORT_ERROR'
+      case 'BrokerSyncError':
+        return 'BROKER_SYNC_ERROR'
+      case 'QuoteFetchError':
+        return 'QUOTE_FETCH_ERROR'
+    }
+  }
+  return 'UNHANDLED_ERR'
+}
+
 // ---------------------------------------------------------------------------
 // Due Obligation Catch-Up Scanner (Zero Monetary Figures)
 // ---------------------------------------------------------------------------
@@ -415,6 +445,29 @@ if (isStep0Probe) {
     // 1. Default Windows pure-2D workbench to Skia software compositing (immune to virtual display
     //    adapter D3D11/Dawn `GPU_crashed` stalls) with explicit `--enable-gpu` opt-in and crash marker fallback.
     const userDataBeforeReady = app.getPath('userData')
+    const earlyLogsDir = resolveStoragePaths(userDataBeforeReady).logsDir
+    const runtimeTelemetryHub = new RuntimeTelemetryHub()
+    const uiControlBridge = new UiControlBridge()
+    process.on('uncaughtException', (err) => {
+      const safeCode = classifySafeProcessErrorCode(err)
+      appendSafeMainLog(earlyLogsDir, 'process_uncaught_exception', safeCode)
+      runtimeTelemetryHub.emit({
+        kind: 'uncaught_exception',
+        severity: 'critical',
+        code: safeCode,
+        source: 'main'
+      })
+    })
+    process.on('unhandledRejection', (reason) => {
+      const safeCode = classifySafeProcessErrorCode(reason)
+      appendSafeMainLog(earlyLogsDir, 'process_unhandled_rejection', safeCode)
+      runtimeTelemetryHub.emit({
+        kind: 'unhandled_rejection',
+        severity: 'error',
+        code: safeCode,
+        source: 'main'
+      })
+    })
     const gpuPolicy = resolveGpuAccelerationPolicy({
       userDataDir: userDataBeforeReady,
       argv: process.argv,
@@ -441,13 +494,13 @@ if (isStep0Probe) {
     let quoteSessionClient: QuoteSessionClient | null = null
     let intelService: IntelService | null = null
     let symbolCatalystService: SymbolCatalystService | null = null
-    let customStrategyStore: CustomStrategyStore | null = null
     let ocrService: OcrService | null = null
     let mcpService: McpService | null = null
     let syncRuntime: DesktopSyncRuntime | null = null
     let brokerSyncService: BrokerSyncService | null = null
     let brokerLiveHubService: BrokerLiveHubService | null = null
-    let didFinishGracefulStop = false
+    let cleanShutdownStarted = false
+    let cleanShutdownCompleted = false
     let isQuitting = false
     let shouldKeepRunningInTray = (): boolean => false
 
@@ -464,28 +517,36 @@ if (isStep0Probe) {
 
     app.on('before-quit', (event) => {
       isQuitting = true
+      if (cleanShutdownCompleted) {
+        return
+      }
+      event.preventDefault()
+      if (cleanShutdownStarted) {
+        return
+      }
+      cleanShutdownStarted = true
       scheduler?.stop()
       disposePowerLock?.()
       quoteSessionClient?.abortAllInFlight()
       intelService?.abortAllInFlight()
       symbolCatalystService?.abortAllInFlight()
-      void syncRuntime?.dispose()
       brokerSyncService?.dispose()
       brokerLiveHubService?.dispose()
       mcpService?.revokeAllInFlight('app_quit')
       ipcRuntime?.dispose()
       trayHandle?.destroy()
-      profileManager?.close()
-      if (mcpService && !didFinishGracefulStop) {
-        event.preventDefault()
-        didFinishGracefulStop = true
-        void mcpService
-          .stop()
-          .catch(() => undefined)
-          .finally(() => {
-            app.quit()
-          })
-      }
+      void Promise.allSettled([
+        Promise.resolve(mcpService?.stop()),
+        Promise.resolve(syncRuntime?.dispose())
+      ]).finally(() => {
+        try {
+          profileManager?.close()
+        } catch {
+          // Best-effort close on quit
+        }
+        cleanShutdownCompleted = true
+        app.quit()
+      })
     })
 
     app.whenReady().then(async () => {
@@ -512,6 +573,12 @@ if (isStep0Probe) {
 
       app.on('child-process-gone', (_event, details) => {
         safeLog('child_process_gone', `${details.type}_${details.reason}`)
+        runtimeTelemetryHub.emit({
+          kind: 'child_process_gone',
+          severity: details.type === 'GPU' ? 'warn' : 'error',
+          code: `${details.type}_${details.reason}`,
+          source: 'electron'
+        })
         if (details.type === 'GPU' && !isQuitting) {
           recordGpuCrashSafeMode(storagePaths.userDataDir, details.reason)
           if (mainWin && !mainWin.isDestroyed() && gpuCrashReloads < 1) {
@@ -582,9 +649,6 @@ if (isStep0Probe) {
         session: intelElectronSession,
         initialProxyConfig: DEFAULT_APP_SETTINGS.proxy
       })
-      customStrategyStore = createCustomStrategyStore({
-        storageDir: storagePaths.securityDir
-      })
 
       const byokElectronSession = createIsolatedLazyPartition(BYOK_AI_SESSION_PARTITION)
       ocrService = new OcrService({
@@ -619,6 +683,8 @@ if (isStep0Probe) {
         securityDir: storagePaths.securityDir,
         appVersion: APP_VERSION,
         guard,
+        runtimeTelemetryHub,
+        uiControlBridge,
         onApprovalRequested: (approval) => {
           sendMcpApproval?.(approval)
         },
@@ -629,6 +695,8 @@ if (isStep0Probe) {
           }
           const mcpRepos = {
             ...repos,
+            engine: profileManager?.getCurrentEngine() ?? null,
+            maintenanceRepo: ipcRuntime?.createMaintenanceRepo() ?? null,
             ohlcvService: ipcRuntime?.getOhlcvService() ?? null,
             diagnosticsService: ipcRuntime?.getDiagnosticsService() ?? null,
             healthCenterService: ipcRuntime?.getHealthCenterService() ?? null,
@@ -642,6 +710,34 @@ if (isStep0Probe) {
             brokerSyncService: ipcRuntime?.getBrokerSyncService() ?? brokerSyncService ?? null,
             brokerLiveHubService:
               ipcRuntime?.getBrokerLiveHubService() ?? brokerLiveHubService ?? null,
+            agentUndoJournal: ipcRuntime?.getAgentUndoJournal() ?? null,
+            uiControlBridge,
+            runtimeTelemetryHub,
+            setMarketDataSourcePreference: (pref: Parameters<ReturnType<NonNullable<typeof ipcRuntime>['getRound5Runtime']>['setMarketDataSourcePreference']>[0]) =>
+              ipcRuntime!.getRound5Runtime().setMarketDataSourcePreference(pref),
+            getUpcomingEarnings: () =>
+              ipcRuntime?.getRound5Runtime().getCachedUsTop50Earnings() ?? [],
+            onLedgerMutated: (info: {
+              reason: string
+              source: 'mcp' | 'undo'
+              undoEntryId?: string | null
+              affectedEventIds?: string[]
+            }) => {
+              ipcRuntime?.markLedgerMutated()
+              uiControlBridge.notifyLedgerMutated({
+                reason: info.reason,
+                source: info.source,
+                ledgerGeneration: guard.getLedgerGeneration(),
+                undoEntryId: info.undoEntryId,
+                affectedEventIds: info.affectedEventIds
+              })
+            },
+            resetDemoProfile: (input?: { reason?: string }) =>
+              ipcRuntime!.resetDemoProfileForMcp(input),
+            restoreVerifiedBackup: (input: { backupPath: string; reason?: string }) =>
+              ipcRuntime!.restoreVerifiedBackupForMcp(input),
+            undoAgentAction: (input?: { entryId?: string }) =>
+              ipcRuntime!.undoAgentActionForMcp(input),
             createVerifiedBackup: () => runMcpVerifiedBackup(),
             createPreWriteBackup: () => runMcpVerifiedBackup(),
             refreshQuotes: async () => {
@@ -659,8 +755,6 @@ if (isStep0Probe) {
           return fn(mcpRepos)
         }
       })
-
-      const emergencyKitService = new EmergencyKitService()
 
       const syncGdriveElectronSession = createIsolatedLazyPartition(SYNC_GDRIVE_SESSION_PARTITION)
       const syncWebdavElectronSession = createIsolatedLazyPartition(SYNC_WEBDAV_SESSION_PARTITION)
@@ -746,53 +840,73 @@ if (isStep0Probe) {
         }
       })
 
-      // 3c. v0.7 Sandbox Backup Restore Drill & Manual Read-Only GitHub Update Check
-      const backupDrillService = createBackupDrillService({
-        getPaths: () => storagePaths,
-        getProfile: () => profileManager?.getActiveProfile() ?? 'real',
-        securityDir: storagePaths.securityDir,
-        getSecuritySnapshot: () => ({
-          sessionEpoch: guard.getEpoch(),
-          ledgerGeneration: guard.getLedgerGeneration(),
-          isLocked: guard.isLocked()
+      // 3c. v0.7 Sandbox Backup Restore Drill & Manual Read-Only GitHub Update Check (lazy-loaded cold paths)
+      setBackupDrillReader(() =>
+        readLastBackupDrillFromDisk(
+          storagePaths.securityDir,
+          profileManager?.getActiveProfile() ?? 'real'
+        )
+      )
+
+      const getEmergencyKitService = async () => {
+        const { EmergencyKitService } = await import('./services/emergency/emergencyKitService')
+        return new EmergencyKitService()
+      }
+
+      const getBackupDrillService = async () => {
+        const { createBackupDrillService } = await import('./services/backup/backupDrillService')
+        return createBackupDrillService({
+          getPaths: () => storagePaths,
+          getProfile: () => profileManager?.getActiveProfile() ?? 'real',
+          securityDir: storagePaths.securityDir,
+          getSecuritySnapshot: () => ({
+            sessionEpoch: guard.getEpoch(),
+            ledgerGeneration: guard.getLedgerGeneration(),
+            isLocked: guard.isLocked()
+          })
         })
-      })
-      setBackupDrillReader(() => backupDrillService.getLastDrill())
+      }
 
-      const updateCheckService = createUpdateCheckService({
-        labBuild,
-        getCurrentVersion: () => APP_VERSION,
-        getSession: () => intelElectronSession
-      })
-
-      const appUpdaterService = createAppUpdaterService({
-        labBuild,
-        securityDir: storagePaths.securityDir,
-        updatesDir: path.join(storagePaths.userDataDir, 'updates'),
-        isPortableRuntime: () =>
-          Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR),
-        checkForUpdate: (input) => updateCheckService.checkForUpdate(input),
-        fetchAsset: createElectronSessionFetchAsset(() => intelElectronSession),
-        createPreUpgradeBackup: async () => {
-          const currentEngine = profileManager?.getCurrentEngine()
-          if (
-            !currentEngine ||
-            !currentEngine.isOpen() ||
-            guard.getDbHealth() !== 'healthy'
-          ) {
-            return null
+      const getAppUpdaterService = async () => {
+        const [{ createUpdateCheckService }, { createAppUpdaterService, createElectronSessionFetchAsset }] =
+          await Promise.all([
+            import('./services/updateCheckService'),
+            import('./services/appUpdaterService')
+          ])
+        const updateCheckService = createUpdateCheckService({
+          labBuild,
+          getCurrentVersion: () => APP_VERSION,
+          getSession: () => intelElectronSession
+        })
+        return createAppUpdaterService({
+          labBuild,
+          securityDir: storagePaths.securityDir,
+          updatesDir: path.join(storagePaths.userDataDir, 'updates'),
+          isPortableRuntime: () =>
+            Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR),
+          checkForUpdate: (input) => updateCheckService.checkForUpdate(input),
+          fetchAsset: createElectronSessionFetchAsset(() => intelElectronSession),
+          createPreUpgradeBackup: async () => {
+            const currentEngine = profileManager?.getCurrentEngine()
+            if (
+              !currentEngine ||
+              !currentEngine.isOpen() ||
+              guard.getDbHealth() !== 'healthy'
+            ) {
+              return null
+            }
+            const entry = await guard.runWrite(() =>
+              createTriggeredAutoBackup(currentEngine, storagePaths, 'pre_db_upgrade')
+            )
+            return entry.fullPath
+          },
+          openFolder: (dirPath) => shell.openPath(dirPath),
+          requestQuit: () => {
+            isQuitting = true
+            app.quit()
           }
-          const entry = await guard.runWrite(() =>
-            createTriggeredAutoBackup(currentEngine, storagePaths, 'pre_db_upgrade')
-          )
-          return entry.fullPath
-        },
-        openFolder: (dirPath) => shell.openPath(dirPath),
-        requestQuit: () => {
-          isQuitting = true
-          app.quit()
-        }
-      })
+        })
+      }
 
       // 4. Privacy-safe Windows OS Notifier (ZERO monetary figures; suppressed in 'demo' profile)
       const notifier = new PrivacyNotifier({
@@ -953,7 +1067,19 @@ if (isStep0Probe) {
         quoteIntervalSeconds: 30,
         isWindowVisible: () =>
           Boolean(mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized()),
-        isAnyMarketOpen: (now) => isAnyTrackedMarketOpen(now)
+        isAnyMarketOpen: (now) => {
+          try {
+            const assets = ipcRuntime?.getRepositories()?.portfolio.listAssets({
+              includeArchived: false
+            })
+            const tracked = assets
+              ?.filter((a) => a.quoteMode === 'auto')
+              .map((a) => a.market)
+            return isAnyTrackedMarketOpen(now, tracked && tracked.length > 0 ? tracked : undefined)
+          } catch {
+            return isAnyTrackedMarketOpen(now)
+          }
+        }
       })
 
       // 8. Register ALL guarded IPC channels BEFORE creating or loading the renderer window
@@ -982,16 +1108,16 @@ if (isStep0Probe) {
         quoteService,
         intelService,
         symbolCatalystService,
-        customStrategyStore,
         ocrService,
         mcpService,
-        emergencyKitService,
+        getEmergencyKitService,
         syncRuntime,
         brokerSyncService,
         brokerLiveHubService,
-        backupDrillService,
-        updateCheckService,
-        appUpdaterService,
+        getBackupDrillService,
+        getAppUpdaterService,
+        runtimeTelemetryHub,
+        uiControlBridge,
         notifier,
         scheduler,
         dialogs: {
@@ -1115,6 +1241,25 @@ if (isStep0Probe) {
       // 9b. Create mainWin and assign BEFORE calling loadMainWindowContent so
       //     `SecurityGuard.getTrustedMainFrame()` always sees the bound mainWin immediately.
       mainWin = createWindowInstance(initialSettings.theme)
+      mainWin.webContents.on('render-process-gone', (_event, details) => {
+        safeLog('renderer_process_gone', details.reason)
+        runtimeTelemetryHub.emit({
+          kind: 'renderer_process_gone',
+          severity: 'critical',
+          code: `RENDERER_${details.reason}`,
+          source: 'renderer'
+        })
+      })
+      mainWin.webContents.on('console-message', (_event, level) => {
+        if (level >= 3) {
+          runtimeTelemetryHub.emit({
+            kind: 'renderer_console_error',
+            severity: 'error',
+            code: 'RENDERER_CONSOLE_ERROR',
+            source: 'renderer'
+          })
+        }
+      })
       // Gently trim idle renderer & SQLite memory when minimized/hidden to Windows system tray
       mainWin.on('hide', () => {
         try {

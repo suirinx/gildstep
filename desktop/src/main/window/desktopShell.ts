@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { getAppLocale, tShared, type AppLocale } from '../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../shared/i18n/core'
 import path from 'node:path'
 import * as electron from 'electron'
 import {
@@ -696,10 +696,10 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
       if (!screenApi || typeof win.getBounds !== 'function') return
       const currentBounds = win.getBounds()
       const display =
-        typeof screenApi.getDisplayMatching === 'function'
+        (typeof screenApi.getDisplayMatching === 'function'
           ? screenApi.getDisplayMatching(currentBounds)
-          : screenApi.getPrimaryDisplay()
-      const workArea = display?.workArea
+          : null) ?? screenApi.getPrimaryDisplay()
+      const workArea = display?.workArea ?? screenApi.getPrimaryDisplay()?.workArea
       if (!workArea) return
       const updatedResponsive = computeResponsiveWindowBounds(workArea)
       if (typeof win.setMinimumSize === 'function') {
@@ -716,6 +716,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
 
   try {
     electronScreen?.on?.('display-metrics-changed', handleDisplayMetricsChanged)
+    electronScreen?.on?.('display-removed', handleDisplayMetricsChanged)
   } catch {
     // Guarded for mocked electron.screen
   }
@@ -798,6 +799,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
     clearShowFallbackTimer()
     try {
       electronScreen?.removeListener?.('display-metrics-changed', handleDisplayMetricsChanged)
+      electronScreen?.removeListener?.('display-removed', handleDisplayMetricsChanged)
     } catch {
       // Ignore cleanup errors on mocked screen
     }

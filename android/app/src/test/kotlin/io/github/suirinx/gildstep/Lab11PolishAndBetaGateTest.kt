@@ -374,7 +374,7 @@ class Lab11PolishAndBetaGateTest {
         assertFalse("Revoked peer must have retry/sync disabled", revokedLan.canSync)
 
         // Simulate confirmed direct sync recording delivery for this exact peer scope -> pending drops to 0!
-        val directScope = DirectHttpTransport.directDeliveryScopeKey(ledgerId, "tailscale", endpoint)
+        val directScope = DirectHttpTransport.directDeliveryScopeKey(ledgerId, "tailscale", endpoint, peerDevId)
         container.operationStore.recordDelivery(directScope, queuedOps)
         container.syncStateRepo.recordTransportStatus("tailscale", success = true, errorCode = null, timestampUtc = "2026-12-20T02:05:00Z")
         syncVm.refresh()

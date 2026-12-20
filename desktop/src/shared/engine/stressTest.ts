@@ -1,4 +1,4 @@
-import { tShared, getAppLocale, type AppLocale } from '../i18n'
+import { tShared, getAppLocale, type AppLocale } from '../i18n/core'
 import type {
   AssetClass,
   AssetCorrelationMatrixResult,

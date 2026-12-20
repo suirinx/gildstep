@@ -5,7 +5,7 @@
 // modular repositories (ZERO edits to `portfolioRepo.ts`).
 
 import { z } from 'zod'
-import { getAppLocale } from '../../shared/i18n'
+import { getAppLocale } from '../../shared/i18n/core'
 import {
   CURRENCIES,
   MARKETS,
@@ -18,12 +18,6 @@ import {
   createCredibilityMetadata,
   createUnavailableCredibility
 } from '../../shared/engine/dataCredibility'
-import {
-  buildDiscoveryCatalogFromQdii,
-  computeTenFundOverlapComparison,
-  findFundsByCompanies,
-  findFundsByDirection
-} from '../../shared/engine/fundDiscoveryEngine'
 import { EXPANDED_QDII_FUND_CATALOG } from '../../shared/engine/marketIntelligencePack'
 import {
   MIN_CALIBRATION_CONFIRMED_SAMPLES,
@@ -50,29 +44,19 @@ import { PortfolioRiskRepository } from '../db/repositories/portfolioRiskRepo'
 import { RecurringInvestmentRepository } from '../db/repositories/recurringInvestmentRepo'
 import { ValuationHistoryRepository } from '../db/repositories/valuationHistoryRepo'
 import { GuardIpcError, type SecurityGuard } from '../security/guard'
-import {
-  CURATED_FORM4_EXECUTIVES,
-  CURATED_PTR_POLITICIANS,
+import type {
   DisclosureDirectoryService,
-  FLAGSHIP_13F_INSTITUTIONS,
-  addCustomInstitutionCik,
-  importOfficialPtrDisclosures,
-  type Flagship13fInstitutionEntry,
-  type ObservedFilingNotice
+  Flagship13fInstitutionEntry,
+  ObservedFilingNotice
 } from '../services/intel/disclosureDirectoryService'
-import { PredictionMarketService } from '../services/intel/predictionMarketService'
-import {
-  RealCalendarService,
-  sortCalendarEventsByPriority,
-  type CalendarFundOwnershipInput
+import type { PredictionMarketService } from '../services/intel/predictionMarketService'
+import type {
+  CalendarFundOwnershipInput,
+  RealCalendarService
 } from '../services/intel/realCalendarService'
 import type { SafeStorageLike } from '../services/ocr/ocrService'
 import { Round5MarketFeedService } from '../services/quotes/round5MarketFeedService'
 import type { DueReminderCandidate } from '../services/scheduler'
-import {
-  buildActualTwrSeriesFromSnapshots,
-  runPortfolioRiskBacktest
-} from '../services/wealth/portfolioRiskBacktestService'
 import {
   DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS,
   detectQdiiQuotaChanges,
@@ -809,6 +793,13 @@ export interface Round5IpcRuntimeHandle {
   cleanupLegacySocialKeys: () => { removed: boolean }
   getDailyBriefPrefs: () => DailyBriefSchedulePreferences
   getMarketDataSourcePreference: () => MarketDataSourcePreference
+  setMarketDataSourcePreference: (preference: MarketDataSourcePreference) => MarketDataSourcePreference
+  getCachedUsTop50Earnings: () => Array<{
+    symbol: string
+    companyName?: string | null
+    earningsDate: string
+    timing?: string | null
+  }>
   runBackgroundDrawdownAlerts: (nowIso: string) => Promise<DueReminderCandidate[]>
   runBackgroundDisclosureCheck: (nowIso: string) => Promise<DueReminderCandidate[]>
   runBackgroundMorningBrief: (nowIso: string) => Promise<DueReminderCandidate | null>
@@ -827,11 +818,33 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
       : 'auto'
   }
 
-  const predictionService =
-    deps.predictionMarketService ?? new PredictionMarketService({ nowProvider })
-  const disclosureService =
-    deps.disclosureDirectoryService ?? new DisclosureDirectoryService({ nowProvider })
-  const calendarService = deps.realCalendarService ?? new RealCalendarService({ nowProvider })
+  let predictionService: PredictionMarketService | null = deps.predictionMarketService ?? null
+  let disclosureService: DisclosureDirectoryService | null = deps.disclosureDirectoryService ?? null
+  let calendarService: RealCalendarService | null = deps.realCalendarService ?? null
+
+  const getPredictionService = async (): Promise<PredictionMarketService> => {
+    if (!predictionService) {
+      const { PredictionMarketService } = await import('../services/intel/predictionMarketService')
+      predictionService = new PredictionMarketService({ nowProvider })
+    }
+    return predictionService
+  }
+  const getDisclosureService = async (): Promise<DisclosureDirectoryService> => {
+    if (!disclosureService) {
+      const { DisclosureDirectoryService } = await import(
+        '../services/intel/disclosureDirectoryService'
+      )
+      disclosureService = new DisclosureDirectoryService({ nowProvider })
+    }
+    return disclosureService
+  }
+  const getCalendarService = async (): Promise<RealCalendarService> => {
+    if (!calendarService) {
+      const { RealCalendarService } = await import('../services/intel/realCalendarService')
+      calendarService = new RealCalendarService({ nowProvider })
+    }
+    return calendarService
+  }
   const feedService =
     deps.marketFeedService ??
     new Round5MarketFeedService({ nowProvider, getMarketDataSourcePreference })
@@ -851,11 +864,12 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
 
   register(ROUND5_IPC_CHANNELS.PREDICTION_FETCH_LIST, { allowStaleContext: true }, async (payload) => {
     const parsed = predictionFetchListSchema.parse(payload ?? {})
+    const svc = await getPredictionService()
     const savedBookmarks = readLocalPrefJson<string[]>(getEngine(), PREF_KEY_BOOKMARKS, [])
     for (const id of savedBookmarks) {
-      if (!predictionService.isBookmarked(id)) predictionService.toggleBookmark(id)
+      if (!svc.isBookmarked(id)) svc.toggleBookmark(id)
     }
-    return predictionService.fetchEventsByCategory(parsed.category, {
+    return svc.fetchEventsByCategory(parsed.category, {
       limit: parsed.limit,
       bookmarkedOnly: parsed.bookmarkedOnly
     })
@@ -863,7 +877,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
 
   register(ROUND5_IPC_CHANNELS.PREDICTION_FETCH_HISTORY, { allowStaleContext: true }, async (payload) => {
     const parsed = predictionFetchHistorySchema.parse(payload)
-    return predictionService.fetchEventPriceHistory(parsed)
+    return (await getPredictionService()).fetchEventPriceHistory(parsed)
   })
 
   register(ROUND5_IPC_CHANNELS.PREDICTION_TOGGLE_BOOKMARK, { mutatesDb: true }, (payload) => {
@@ -878,7 +892,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
       saved.add(parsed.eventId)
       bookmarked = true
     }
-    if (predictionService.isBookmarked(parsed.eventId) !== bookmarked) {
+    if (predictionService && predictionService.isBookmarked(parsed.eventId) !== bookmarked) {
       predictionService.toggleBookmark(parsed.eventId)
     }
     const bookmarks = Array.from(saved).sort()
@@ -907,7 +921,10 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
   // 3. Disclosures (13F / Form 4 / PTR / Subscriptions / Inbox)
   // -------------------------------------------------------------------------
 
-  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_13F_DIRECTORY, { allowStaleContext: true }, () => {
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_13F_DIRECTORY, { allowStaleContext: true }, async () => {
+    const { FLAGSHIP_13F_INSTITUTIONS } = await import(
+      '../services/intel/disclosureDirectoryService'
+    )
     const custom = readLocalPrefJson<Flagship13fInstitutionEntry[]>(getEngine(), PREF_KEY_CUSTOM_CIKS, [])
     const combined = [...FLAGSHIP_13F_INSTITUTIONS]
     for (const c of custom) {
@@ -918,13 +935,16 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
 
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_13F_DETAIL, { allowStaleContext: true }, async (payload) => {
     const parsed = fetch13fDetailSchema.parse(payload)
-    return disclosureService.fetch13fInstitutionQuarterlyDiff(parsed.cik, {
+    return (await getDisclosureService()).fetch13fInstitutionQuarterlyDiff(parsed.cik, {
       filerNameOverride: parsed.filerNameOverride
     })
   })
 
-  register(ROUND5_IPC_CHANNELS.DISCLOSURE_ADD_CUSTOM_CIK, { mutatesDb: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_ADD_CUSTOM_CIK, { mutatesDb: true }, async (payload) => {
     const parsed = addCustomCikSchema.parse(payload)
+    const { FLAGSHIP_13F_INSTITUTIONS, addCustomInstitutionCik } = await import(
+      '../services/intel/disclosureDirectoryService'
+    )
     const engine = requireEngine()
     const existingCustom = readLocalPrefJson<Flagship13fInstitutionEntry[]>(engine, PREF_KEY_CUSTOM_CIKS, [])
     const merged = addCustomInstitutionCik([...FLAGSHIP_13F_INSTITUTIONS, ...existingCustom], parsed)
@@ -933,13 +953,16 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     return { institutions: merged }
   })
 
-  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_DIRECTORY, { allowStaleContext: true }, () => ({
-    executives: [...CURATED_FORM4_EXECUTIVES]
-  }))
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_DIRECTORY, { allowStaleContext: true }, async () => {
+    const { CURATED_FORM4_EXECUTIVES } = await import(
+      '../services/intel/disclosureDirectoryService'
+    )
+    return { executives: [...CURATED_FORM4_EXECUTIVES] }
+  })
 
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_ACTIVITY, { allowStaleContext: true }, async (payload) => {
     const parsed = fetchForm4ActivitySchema.parse(payload)
-    return disclosureService.fetchForm4ExecutiveActivity(parsed.companyCik, {
+    return (await getDisclosureService()).fetchForm4ExecutiveActivity(parsed.companyCik, {
       symbol: parsed.symbol,
       personName: parsed.personName,
       includeAllInsiders: parsed.includeAllInsiders,
@@ -947,18 +970,24 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     })
   })
 
-  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_PTR_DIRECTORY, { allowStaleContext: true }, () => ({
-    politicians: [...CURATED_PTR_POLITICIANS]
-  }))
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_PTR_DIRECTORY, { allowStaleContext: true }, async () => {
+    const { CURATED_PTR_POLITICIANS } = await import(
+      '../services/intel/disclosureDirectoryService'
+    )
+    return { politicians: [...CURATED_PTR_POLITICIANS] }
+  })
 
-  register(ROUND5_IPC_CHANNELS.DISCLOSURE_IMPORT_PTR_FILE, { allowStaleContext: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_IMPORT_PTR_FILE, { allowStaleContext: true }, async (payload) => {
     const parsed = importPtrFileSchema.parse(payload)
+    const { importOfficialPtrDisclosures } = await import(
+      '../services/intel/disclosureDirectoryService'
+    )
     return importOfficialPtrDisclosures(parsed.rawJsonText)
   })
 
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_CONGRESS_MEMBER_DETAIL, { allowStaleContext: true }, async (payload) => {
     const parsed = fetchCongressMemberDetailSchema.parse(payload ?? {})
-    return disclosureService.fetchCongressMemberDetail(parsed)
+    return (await getDisclosureService()).fetchCongressMemberDetail(parsed)
   })
 
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_TOGGLE_SUBSCRIPTION, { mutatesDb: true }, (payload) => {
@@ -999,7 +1028,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     return { updated: repo.markInboxRead(parsed.id, parsed.isRead ?? true) }
   })
 
-  register(ROUND5_IPC_CHANNELS.DISCLOSURE_CHECK_UPDATES_NOW, { mutatesDb: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_CHECK_UPDATES_NOW, { mutatesDb: true }, async (payload) => {
     const parsed = checkDisclosureUpdatesSchema.parse(payload)
     const repo = new FundDisclosureRepository(requireEngine(), {
       writeGate: writeGateBridge,
@@ -1008,9 +1037,13 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     const heldDirectSymbols = (getRepositories()?.portfolio.listAssets({ includeArchived: false }) ?? []).map(
       (a) => a.symbol
     )
-    return disclosureService.checkDisclosureSubscriptionUpdates(repo, parsed?.observedFilings ?? [], {
-      heldDirectSymbols
-    })
+    return (await getDisclosureService()).checkDisclosureSubscriptionUpdates(
+      repo,
+      parsed?.observedFilings ?? [],
+      {
+        heldDirectSymbols
+      }
+    )
   })
 
   // -------------------------------------------------------------------------
@@ -1063,12 +1096,16 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
       comparisonFunds: mapExtraFunds(parsed?.comparisonFundCodes)
     }
 
+    const [calSvc, { sortCalendarEventsByPriority }] = await Promise.all([
+      getCalendarService(),
+      import('../services/intel/realCalendarService')
+    ])
     const fetchMultiDayEarnings = async () => {
-      if (typeof calendarService.fetchPublicEarningsCalendarRange === 'function') {
-        return calendarService.fetchPublicEarningsCalendarRange(earningsDates, earningsScope)
+      if (typeof calSvc.fetchPublicEarningsCalendarRange === 'function') {
+        return calSvc.fetchPublicEarningsCalendarRange(earningsDates, earningsScope)
       }
       const slices = await Promise.all(
-        earningsDates.map((d) => calendarService.fetchPublicEarningsCalendar(d, earningsScope))
+        earningsDates.map((d) => calSvc.fetchPublicEarningsCalendar(d, earningsScope))
       )
       const byId = new Map<string, (typeof slices)[number]['events'][number]>()
       for (const s of slices) {
@@ -1084,7 +1121,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     }
 
     const [macro, earnings] = await Promise.all([
-      calendarService.fetchPublicMacroCalendar({
+      calSvc.fetchPublicMacroCalendar({
         fromDateIso: defaultFromDateIso,
         toDateIso: defaultToDateIso
       }),
@@ -1120,7 +1157,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
 
   register(ROUND5_IPC_CHANNELS.CALENDAR_FETCH_US_TOP50_EARNINGS, { allowStaleContext: true }, async (payload) => {
     const parsed = fetchUsTop50EarningsSchema.parse(payload)
-    return calendarService.fetchUsTop50NextEarnings({ forceRefresh: parsed?.forceRefresh })
+    return (await getCalendarService()).fetchUsTop50NextEarnings({ forceRefresh: parsed?.forceRefresh })
   })
 
   // -------------------------------------------------------------------------
@@ -1190,20 +1227,29 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     return feedService.fetchFundQuarterlyHistory(parsed.fundCode, { years: parsed.years })
   })
 
-  register(ROUND5_IPC_CHANNELS.FUND_FIND_BY_DIRECTION, { allowStaleContext: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.FUND_FIND_BY_DIRECTION, { allowStaleContext: true }, async (payload) => {
     const parsed = findByDirectionSchema.parse(payload)
+    const { buildDiscoveryCatalogFromQdii, findFundsByDirection } = await import(
+      '../../shared/engine/fundDiscoveryEngine'
+    )
     const catalog = buildDiscoveryCatalogFromQdii(EXPANDED_QDII_FUND_CATALOG)
     return findFundsByDirection(catalog, parsed)
   })
 
-  register(ROUND5_IPC_CHANNELS.FUND_FIND_BY_COMPANIES, { allowStaleContext: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.FUND_FIND_BY_COMPANIES, { allowStaleContext: true }, async (payload) => {
     const parsed = findByCompaniesSchema.parse(payload)
+    const { buildDiscoveryCatalogFromQdii, findFundsByCompanies } = await import(
+      '../../shared/engine/fundDiscoveryEngine'
+    )
     const catalog = buildDiscoveryCatalogFromQdii(EXPANDED_QDII_FUND_CATALOG)
     return findFundsByCompanies(catalog, parsed)
   })
 
-  register(ROUND5_IPC_CHANNELS.FUND_COMPARE_UP_TO_TEN, { allowStaleContext: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.FUND_COMPARE_UP_TO_TEN, { allowStaleContext: true }, async (payload) => {
     const parsed = compareTenFundsSchema.parse(payload)
+    const { computeTenFundOverlapComparison } = await import(
+      '../../shared/engine/fundDiscoveryEngine'
+    )
     const allDisclosures = EXPANDED_QDII_FUND_CATALOG.map((c) => ({
       fundCode: c.fundCode,
       fundName: c.fundNameEn,
@@ -1436,6 +1482,9 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
 
   register(ROUND5_IPC_CHANNELS.RISK_RUN_BACKTEST, { allowStaleContext: true }, async (payload) => {
     const parsed = runRiskBacktestSchema.parse(payload)
+    const { buildActualTwrSeriesFromSnapshots, runPortfolioRiskBacktest } = await import(
+      '../services/wealth/portfolioRiskBacktestService'
+    )
     const repos = getRepositories()
 
     let actualPortfolioSeries = parsed.actualPortfolioSeries
@@ -1766,12 +1815,13 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     })
     const subs = repo.listSubscriptions('institution_13f').filter((s) => s.notifyOnNewFiling).slice(0, 5)
     if (subs.length === 0) return []
+    const discSvc = await getDisclosureService()
     const observed: ObservedFilingNotice[] = []
     for (const sub of subs) {
       const cik = (sub.externalIdentifier ?? sub.entityId).trim()
       if (!cik) continue
       try {
-        const diff = await disclosureService.fetch13fInstitutionQuarterlyDiff(cik)
+        const diff = await discSvc.fetch13fInstitutionQuarterlyDiff(cik)
         if (diff.credibility.dataQuality !== 'UNAVAILABLE' && diff.accessionNo) {
           observed.push({
             entityKind: 'institution_13f',
@@ -1795,7 +1845,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     const heldDirectSymbols = (getRepositories()?.portfolio.listAssets({ includeArchived: false }) ?? []).map(
       (a) => a.symbol
     )
-    const outcome = disclosureService.checkDisclosureSubscriptionUpdates(repo, observed, {
+    const outcome = discSvc.checkDisclosureSubscriptionUpdates(repo, observed, {
       heldDirectSymbols
     })
     if (outcome.newInboxItemsWritten <= 0) return []
@@ -1852,6 +1902,30 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     cleanupLegacySocialKeys: () => cleanupLegacySocialProviderKeys(getEngine(), writeGateBridge),
     getDailyBriefPrefs,
     getMarketDataSourcePreference,
+    setMarketDataSourcePreference: (preference: MarketDataSourcePreference) => {
+      const parsed = setMarketDataSourcePreferenceSchema.parse({ preference })
+      const engine = requireEngine()
+      writeLocalPrefJson(
+        engine,
+        writeGateBridge,
+        PREF_KEY_MARKET_DATA_SOURCE,
+        parsed.preference,
+        nowProvider().toISOString()
+      )
+      return parsed.preference
+    },
+    getCachedUsTop50Earnings: () => {
+      const cached = calendarService?.getCachedUsTop50Earnings()
+      if (!cached) return []
+      return cached.rows
+        .filter((r) => typeof r.nextEarningsDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.nextEarningsDate))
+        .map((r) => ({
+          symbol: r.symbol,
+          companyName: r.name || null,
+          earningsDate: r.nextEarningsDate!,
+          timing: null
+        }))
+    },
     runBackgroundDrawdownAlerts,
     runBackgroundDisclosureCheck,
     runBackgroundMorningBrief,

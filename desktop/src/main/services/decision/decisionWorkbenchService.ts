@@ -3,7 +3,7 @@
 // - getTradingBehaviorReview: strictly read-only personal trading behavior analytics
 // Never writes to user SQLite databases or market-cache.db.
 
-import { getAppLocale, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, type AppLocale } from '../../../shared/i18n/core'
 import { resolveFxRateMicros } from '../../../shared/engine/accounting'
 import { normalizeInstrumentSymbol } from '../../../shared/engine/checkin'
 import {

@@ -42,11 +42,23 @@ object InstrumentIdentityResolver {
         "OKB" to "okb",
     )
 
-    private val CRYPTO_QUOTE_SUFFIXES = listOf(
-        "-USDT", "/USDT", "_USDT", "USDT",
-        "-USDC", "/USDC", "_USDC", "USDC",
-        "-USD", "/USD", "_USD", "USD",
+    private val PROTECTED_STABLECOIN_SYMBOLS: Set<String> = setOf(
+        "USDT", "USDC", "BUSD", "TUSD", "FDUSD", "PYUSD", "USDD", "USDP", "GUSD", "EURC",
     )
+
+    private val DELIMITED_CRYPTO_QUOTE_SUFFIXES = listOf(
+        "-USDT", "/USDT", "_USDT",
+        "-USDC", "/USDC", "_USDC",
+        "-USD", "/USD", "_USD",
+    )
+
+    private val COMPACT_CRYPTO_QUOTE_SUFFIXES = listOf(
+        "USDT", "USDC", "USD",
+    )
+
+    private val CN_PREFIX_RE = Regex("^(SH|SZ|BJ)[:.]?(\\d{6})$")
+    private val CN_SUFFIX_RE = Regex("^(\\d{6})\\.(SH|SZ|SS|BJ)$")
+    private val US_CLASS_SHARE_RE = Regex("^([A-Z]{1,4})[\\s-]+([A-Z])$")
 
     fun resolve(
         symbol: String,
@@ -57,15 +69,16 @@ object InstrumentIdentityResolver {
     ): InstrumentIdentity {
         val raw = symbol.trim()
         val normMarket = market.trim().uppercase()
+        val effectiveIsIndex = isIndex || assetType.equals("index", ignoreCase = true) || raw.startsWith("^")
 
         return when (normMarket) {
-            "CN_A" -> resolveCnA(raw, assetType, isIndex)
+            "CN_A" -> resolveCnA(raw, assetType, effectiveIsIndex)
             "CN_ETF" -> resolveCnEtf(raw, assetType)
             "CN_OTC_FUND" -> resolveCnOtcFund(raw)
-            "HK" -> resolveHk(raw, assetType)
-            "US" -> resolveUs(raw, assetType)
-            "JP" -> resolveJp(raw, assetType)
-            "KR" -> resolveKr(raw, assetType)
+            "HK" -> resolveHk(raw, assetType, effectiveIsIndex)
+            "US" -> resolveUs(raw, assetType, effectiveIsIndex)
+            "JP" -> resolveJp(raw, assetType, effectiveIsIndex)
+            "KR" -> resolveKr(raw, assetType, effectiveIsIndex)
             "GOLD_CN" -> resolveGoldCn(raw)
             "GOLD_INTL" -> resolveGoldIntl(raw)
             "CRYPTO" -> resolveCrypto(raw)
@@ -79,8 +92,8 @@ object InstrumentIdentityResolver {
         var explicitEx: String? = null
         var code = upper
 
-        val prefixMatch = Regex("^(SH|SZ|BJ)\\.?(\\d{6})$").matchEntire(upper)
-        val suffixMatch = Regex("^(\\d{6})\\.(SH|SZ|SS|BJ)$").matchEntire(upper)
+        val prefixMatch = CN_PREFIX_RE.matchEntire(upper)
+        val suffixMatch = CN_SUFFIX_RE.matchEntire(upper)
         if (prefixMatch != null) {
             explicitEx = prefixMatch.groupValues[1]
             code = prefixMatch.groupValues[2]
@@ -135,12 +148,13 @@ object InstrumentIdentityResolver {
     }
 
     /**
-     * Classifies 6-digit China A/B/BSE stock codes.
-     * CRITICAL: `920xxx`, `8xxxxx`, and `43xxxx` map strictly to `BJ` (Beijing Stock Exchange),
-     * while SSE B-shares `900xxx` and Shanghai `6xxxxx`/`5xxxxx` remain `SH`.
+     * Classifies 6-digit China A/B/BSE stock codes (aligned with Desktop `inferCnExchange`).
+     * CRITICAL: `920xxx`/`921xxx` (`92xxxx`), `8xxxxx`, and `4xxxxx` (`40xxxx`/`42xxxx`/`43xxxx`)
+     * map strictly to `BJ` (Beijing Stock Exchange / NEEQ), while SSE B-shares `900xxx` and
+     * Shanghai `6xxxxx`/`5xxxxx` remain `SH`.
      */
     fun classifyCnStockExchange(code: String): String = when {
-        code.startsWith("920") || code.startsWith("8") || code.startsWith("43") -> "BJ"
+        code.startsWith("92") || code.startsWith("8") || code.startsWith("4") -> "BJ"
         code.startsWith("6") || code.startsWith("900") || code.startsWith("5") -> "SH"
         else -> "SZ"
     }
@@ -150,8 +164,8 @@ object InstrumentIdentityResolver {
         var explicitEx: String? = null
         var code = upper
 
-        val prefixMatch = Regex("^(SH|SZ|BJ)\\.?(\\d{6})$").matchEntire(upper)
-        val suffixMatch = Regex("^(\\d{6})\\.(SH|SZ|SS|BJ)$").matchEntire(upper)
+        val prefixMatch = CN_PREFIX_RE.matchEntire(upper)
+        val suffixMatch = CN_SUFFIX_RE.matchEntire(upper)
         if (prefixMatch != null) {
             explicitEx = prefixMatch.groupValues[1]
             code = prefixMatch.groupValues[2]
@@ -210,8 +224,24 @@ object InstrumentIdentityResolver {
         )
     }
 
-    private fun resolveHk(raw: String, assetTypeArg: String?): InstrumentIdentity {
-        var core = raw.uppercase()
+    private fun resolveHk(raw: String, assetTypeArg: String?, isIndex: Boolean): InstrumentIdentity {
+        val upper = raw.uppercase()
+        if (isIndex) {
+            return InstrumentIdentity(
+                market = "HK",
+                exchange = "HKEX",
+                standardSymbol = upper,
+                assetType = "index",
+                currency = "HKD",
+                quoteUnit = "share",
+                tradingTimezone = "Asia/Hong_Kong",
+                providerSymbolMap = if (upper.isNotEmpty()) linkedMapOf("yahoo" to upper) else emptyMap(),
+                displaySymbol = upper,
+                identityKey = "HK:HKEX:index:$upper",
+                defaultAssetClass = "equity_hk",
+            )
+        }
+        var core = upper
             .removePrefix("HK.")
             .removePrefix("HK:")
             .removeSuffix(".HK")
@@ -249,13 +279,35 @@ object InstrumentIdentityResolver {
         )
     }
 
-    private fun resolveUs(raw: String, assetTypeArg: String?): InstrumentIdentity {
-        var core = raw.uppercase()
-            .removePrefix("US.")
-            .removePrefix("US:")
-            .removeSuffix(".US")
-        // Normalize share-class separators like BRK-B -> BRK.B without mangling symbols like USO
-        val standard = core.replace('-', '.')
+    private fun resolveUs(raw: String, assetTypeArg: String?, isIndex: Boolean): InstrumentIdentity {
+        val upper = raw.uppercase()
+        if (isIndex) {
+            return InstrumentIdentity(
+                market = "US",
+                exchange = "US",
+                standardSymbol = upper,
+                assetType = "index",
+                currency = "USD",
+                quoteUnit = "share",
+                tradingTimezone = "America/New_York",
+                providerSymbolMap = if (upper.isNotEmpty()) linkedMapOf("yahoo" to upper) else emptyMap(),
+                displaySymbol = upper,
+                identityKey = "US:US:index:$upper",
+                defaultAssetClass = "equity_us",
+            )
+        }
+        // Strip explicit US prefix & Reuters/exchange suffixes (.US/.OQ/.N/.AM/.P/.K) without mangling USO/USB
+        val core = upper
+            .replace(Regex("^US[.:]"), "")
+            .replace(Regex("\\.(?:US|OQ|N|AM|P|K)$"), "")
+        // Normalize space/hyphen single-letter class shares (BRK B / BRK-B -> BRK.B) while preserving
+        // preferred/warrant hyphens like BAC-PL (matching Desktop instrumentIdentity.ts)!
+        val classShareMatch = US_CLASS_SHARE_RE.matchEntire(core)
+        val standard = if (classShareMatch != null) {
+            "${classShareMatch.groupValues[1]}.${classShareMatch.groupValues[2]}"
+        } else {
+            core
+        }
         val yahooSymbol = standard.replace('.', '-')
         val resolvedAssetType = assetTypeArg?.lowercase() ?: "stock"
         return InstrumentIdentity(
@@ -280,8 +332,24 @@ object InstrumentIdentityResolver {
         )
     }
 
-    private fun resolveJp(raw: String, assetTypeArg: String?): InstrumentIdentity {
-        val code = raw.uppercase()
+    private fun resolveJp(raw: String, assetTypeArg: String?, isIndex: Boolean): InstrumentIdentity {
+        val upper = raw.uppercase()
+        if (isIndex) {
+            return InstrumentIdentity(
+                market = "JP",
+                exchange = "TSE",
+                standardSymbol = upper,
+                assetType = "index",
+                currency = "JPY",
+                quoteUnit = "share",
+                tradingTimezone = "Asia/Tokyo",
+                providerSymbolMap = if (upper.isNotEmpty()) linkedMapOf("yahoo" to upper) else emptyMap(),
+                displaySymbol = upper,
+                identityKey = "JP:TSE:index:$upper",
+                defaultAssetClass = "equity_global",
+            )
+        }
+        val code = upper
             .removePrefix("TSE:")
             .removePrefix("JP:")
             .removePrefix("JP.")
@@ -302,8 +370,24 @@ object InstrumentIdentityResolver {
         )
     }
 
-    private fun resolveKr(raw: String, assetTypeArg: String?): InstrumentIdentity {
+    private fun resolveKr(raw: String, assetTypeArg: String?, isIndex: Boolean): InstrumentIdentity {
         val upper = raw.uppercase()
+        if (isIndex) {
+            val exchange = if (upper.startsWith("^KQ")) "KOSDAQ" else "KRX"
+            return InstrumentIdentity(
+                market = "KR",
+                exchange = exchange,
+                standardSymbol = upper,
+                assetType = "index",
+                currency = "KRW",
+                quoteUnit = "share",
+                tradingTimezone = "Asia/Seoul",
+                providerSymbolMap = if (upper.isNotEmpty()) linkedMapOf("yahoo" to upper) else emptyMap(),
+                displaySymbol = upper,
+                identityKey = "KR:$exchange:index:$upper",
+                defaultAssetClass = "equity_global",
+            )
+        }
         val isKosdaq = upper.endsWith(".KQ") || upper.startsWith("KOSDAQ:")
         val code = upper
             .removePrefix("KRX:")
@@ -381,10 +465,25 @@ object InstrumentIdentityResolver {
 
     private fun resolveCrypto(raw: String): InstrumentIdentity {
         var base = raw.uppercase().trim()
-        for (suffix in CRYPTO_QUOTE_SUFFIXES) {
+        var strippedDelimited = false
+        for (suffix in DELIMITED_CRYPTO_QUOTE_SUFFIXES) {
             if (base.endsWith(suffix) && base.length > suffix.length) {
                 base = base.removeSuffix(suffix)
+                strippedDelimited = true
                 break
+            }
+        }
+        // Guard stablecoins (BUSD, TUSD, FDUSD, PYUSD, USDD, USDP, GUSD, EURC, USDT, USDC)
+        // from having trailing USD/USDT/USDC stripped into broken single-letter symbols!
+        if (!strippedDelimited && base !in PROTECTED_STABLECOIN_SYMBOLS) {
+            for (suffix in COMPACT_CRYPTO_QUOTE_SUFFIXES) {
+                if (base.endsWith(suffix) && base.length > suffix.length) {
+                    val candidate = base.removeSuffix(suffix)
+                    if (candidate.isNotEmpty()) {
+                        base = candidate
+                        break
+                    }
+                }
             }
         }
         val slug = COINGECKO_SLUGS[base] ?: base.lowercase()

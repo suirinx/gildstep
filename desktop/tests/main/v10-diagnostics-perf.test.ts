@@ -464,7 +464,7 @@ describe('v0.10.0 DiagnosticsService (Data Capability Center & System Doctor)', 
       enabled: false,
       running: false,
       accessMode: 'privacy_ratio_only',
-      toolCount: 46,
+      toolCount: 64,
       bridgeAvailable: true
     })
 

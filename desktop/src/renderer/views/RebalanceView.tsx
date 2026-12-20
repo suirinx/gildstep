@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLedgerText } from '@renderer/i18n'
 import { ipcErrorText } from '../i18n/ipcErrorText'
-import { formatMoney, formatNumber, formatPercent, formatQuantity } from '@shared/i18n'
+import { formatMoney, formatNumber, formatPercent, formatQuantity } from '@shared/i18n/runtime'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'
 import {
   AlertTriangle,

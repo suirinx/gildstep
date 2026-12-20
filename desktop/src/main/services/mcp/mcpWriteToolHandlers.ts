@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { getAppLocale } from '../../../shared/i18n'
+import { getAppLocale } from '../../../shared/i18n/core'
 import type {
   AccountType,
   AgentProviderId,

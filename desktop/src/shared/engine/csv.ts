@@ -5,7 +5,14 @@
 // suspected-duplicate flagging (never silent drops), and spreadsheet formula safety.
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
+import {
+  buildContentFingerprint,
+  buildExternalTxKey,
+  exportRowsToSafeCsv,
+  parseDelimitedTable,
+  sanitizeCsvCellForFormula
+} from './csvFingerprint'
 import type {
   CsvColumnMapping,
   CsvImportPreviewResult,
@@ -21,14 +28,12 @@ import type {
 } from '../types/domain'
 import {
   IMPORT_PRESETS,
-  buildContentFingerprint,
   classifyCurrencyToken,
   detectImportPreset,
   evaluateImportRules,
   normalizeCsvDate,
   normalizeCsvEventType,
   normalizePresetTable,
-  parseDelimitedTable,
   suggestGenericColumnMapping
 } from './importPresets'
 import { FX_SCALE, calcGrossMinor, toFxMicros, toMinorUnits, toScaledPrice, toScaledQty } from './money'
@@ -36,11 +41,14 @@ import { FX_SCALE, calcGrossMinor, toFxMicros, toMinorUnits, toScaledPrice, toSc
 export {
   IMPORT_PRESETS,
   buildContentFingerprint,
+  buildExternalTxKey,
   detectImportPreset,
   evaluateImportRules,
+  exportRowsToSafeCsv,
   normalizeCsvDate,
   normalizeCsvEventType,
-  parseDelimitedTable
+  parseDelimitedTable,
+  sanitizeCsvCellForFormula
 }
 
 // ---------------------------------------------------------------------------
@@ -146,18 +154,6 @@ export function parseCsvTable(rawText: string): { headers: string[]; rows: strin
 // ---------------------------------------------------------------------------
 // 3. Deduplication Keys, Normalization & Transaction Mapping
 // ---------------------------------------------------------------------------
-
-export function buildExternalTxKey(
-  institutionCode: string | null | undefined,
-  externalAccountRef: string | null | undefined,
-  externalTxId: string | null | undefined
-): string | null {
-  const txId = externalTxId?.trim() ?? ''
-  if (txId.length === 0) return null
-  const inst = institutionCode?.trim() ?? ''
-  const acct = externalAccountRef?.trim() ?? ''
-  return `${inst}::${acct}::${txId}`
-}
 
 export type CsvRowErrorCode =
   | 'INVALID_DATE'
@@ -877,71 +873,5 @@ export function buildCsvImportPreview(input: BuildCsvImportPreviewInput): CsvImp
 }
 
 // ---------------------------------------------------------------------------
-// 4. Formula-Safe CSV Export (Review Focus #3)
+// 4. Formula-Safe CSV Export (re-exported from csvFingerprint.ts)
 // ---------------------------------------------------------------------------
-
-// Plain negative numbers (e.g., -123.45, -0.00000001, -1000, -1,234.56) are safe numeric literals.
-const SAFE_NEGATIVE_NUMBER_RE = /^-(?:\d+(?:,\d{3})*|\d+)(?:\.\d+)?$/
-
-/**
- * Neutralizes spreadsheet formula injection (=, +, @, control prefixes, and non-numeric - formulas)
- * by prepending a single quote `'`, while preserving valid negative numbers such as `-123.45`.
- */
-export function sanitizeCsvCellForFormula(
-  value: string | number | boolean | null | undefined
-): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'number') {
-    return Object.is(value, -0) ? '0' : String(value)
-  }
-  if (typeof value === 'boolean') {
-    return value ? 'true' : 'false'
-  }
-
-  const str = String(value)
-  if (str.length === 0) return ''
-
-  const first = str[0]
-  if (first === '=' || first === '+' || first === '@' || first === '\t' || first === '\r' || first === '\n') {
-    return `'${str}`
-  }
-
-  if (first === '-') {
-    return SAFE_NEGATIVE_NUMBER_RE.test(str) ? str : `'${str}`
-  }
-
-  // Also neutralize leading-space obfuscated formulas like " =HYPERLINK(...)"
-  const trimmedStart = str.trimStart()
-  if (trimmedStart.length > 0 && trimmedStart.length < str.length) {
-    const lead = trimmedStart[0]
-    if (lead === '=' || lead === '+' || lead === '@') {
-      return `'${str}`
-    }
-    if (lead === '-' && !SAFE_NEGATIVE_NUMBER_RE.test(trimmedStart)) {
-      return `'${str}`
-    }
-  }
-
-  return str
-}
-
-function escapeCsvField(cell: string): string {
-  if (cell.includes(',') || cell.includes('"') || cell.includes('\n') || cell.includes('\r')) {
-    return `"${cell.replace(/"/g, '""')}"`
-  }
-  return cell
-}
-
-export function exportRowsToSafeCsv(
-  headers: ReadonlyArray<string>,
-  rows: ReadonlyArray<ReadonlyArray<string | number | boolean | null | undefined>>,
-  options?: { includeUtf8Bom?: boolean }
-): string {
-  const lines: string[] = []
-  lines.push(headers.map((h) => escapeCsvField(sanitizeCsvCellForFormula(h))).join(','))
-  for (const row of rows) {
-    lines.push(row.map((cell) => escapeCsvField(sanitizeCsvCellForFormula(cell))).join(','))
-  }
-  const csvBody = lines.join('\r\n')
-  return options?.includeUtf8Bom ? `\uFEFF${csvBody}` : csvBody
-}

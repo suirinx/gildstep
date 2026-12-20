@@ -9,7 +9,7 @@
 // cleaned up AFTER child process tree termination completes.
 
 import { randomUUID } from 'node:crypto'
-import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n/core'
 import { spawn as nodeSpawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -60,7 +60,7 @@ import {
   type MultiLensRiskOverride,
   type MultiLensSynthesis,
   type PerSymbolArbitrationResult
-} from '../../../shared/engine/agentTrajectoryEval'
+} from '../../../shared/engine/agentTrajectoryRuntime'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
   buildCrossAssetContextPure,

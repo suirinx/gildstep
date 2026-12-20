@@ -60,6 +60,7 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.ui.components.ClearAllLedgerHistoryDialog
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -100,6 +101,7 @@ fun LedgerScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
     var ledgerMenuOpen by rememberSaveable { mutableStateOf(false) }
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
@@ -142,20 +144,22 @@ fun LedgerScreen(
                             tint = colors.inkPrimary,
                         )
                     }
-                    DropdownMenu(
-                        expanded = ledgerMenuOpen,
-                        onDismissRequest = { ledgerMenuOpen = false },
-                        containerColor = colors.elevated,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (isZh) "一键清空历史流水" else "Clear All History", color = colors.statusDanger) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = colors.statusDanger) },
-                            onClick = {
-                                ledgerMenuOpen = false
-                                showClearAllDialog = true
-                            },
-                            modifier = Modifier.testTag("menu_ledger_clear_all"),
-                        )
+                    if (!isAppLocked) {
+                        DropdownMenu(
+                            expanded = ledgerMenuOpen,
+                            onDismissRequest = { ledgerMenuOpen = false },
+                            containerColor = colors.elevated,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (isZh) "一键清空历史流水" else "Clear All History", color = colors.statusDanger) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = colors.statusDanger) },
+                                onClick = {
+                                    ledgerMenuOpen = false
+                                    showClearAllDialog = true
+                                },
+                                modifier = Modifier.testTag("menu_ledger_clear_all"),
+                            )
+                        }
                     }
                 }
             }
@@ -334,7 +338,7 @@ fun LedgerScreen(
         var overflowOpen by remember(detail.event.id) { mutableStateOf(false) }
         var showReversalConfirm by remember(detail.event.id) { mutableStateOf(false) }
         val isTransfer = detail.event.eventType.equals("TRANSFER_INTERNAL", ignoreCase = true)
-        if (showReversalConfirm) {
+        if (!isAppLocked && showReversalConfirm) {
             AlertDialog(
                 onDismissRequest = { showReversalConfirm = false },
                 containerColor = colors.card,
@@ -396,7 +400,8 @@ fun LedgerScreen(
                 },
             )
         }
-        AlertDialog(
+        if (!isAppLocked) {
+            AlertDialog(
             onDismissRequest = { viewModel.selectItem(null) },
             containerColor = colors.card,
             title = {
@@ -430,11 +435,12 @@ fun LedgerScreen(
                                     tint = colors.inkPrimary,
                                 )
                             }
-                            DropdownMenu(
-                                expanded = overflowOpen,
-                                onDismissRequest = { overflowOpen = false },
-                                containerColor = colors.elevated,
-                            ) {
+                            if (!isAppLocked) {
+                                DropdownMenu(
+                                    expanded = overflowOpen,
+                                    onDismissRequest = { overflowOpen = false },
+                                    containerColor = colors.elevated,
+                                ) {
                                 if (!isTransfer) {
                                     DropdownMenuItem(
                                         text = { Text(if (isZh) "编辑记录" else "Edit Entry", color = colors.inkPrimary) },
@@ -462,6 +468,7 @@ fun LedgerScreen(
                                         showReversalConfirm = true
                                     },
                                 )
+                            }
                             }
                         }
                     }
@@ -605,6 +612,7 @@ fun LedgerScreen(
                 }
             } else null,
         )
+        }
     }
 
     if (showClearAllDialog) {

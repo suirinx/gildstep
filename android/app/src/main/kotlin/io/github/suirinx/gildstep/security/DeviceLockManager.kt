@@ -5,6 +5,7 @@ import java.security.SecureRandom
 import java.text.Normalizer
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,6 +86,7 @@ class InMemoryPinEnvelopeStorage : PinEnvelopeStorage {
 class DeviceLockManager(
     private val keyWrapper: KeystoreVaultKeyWrapper,
     private val pinStorage: PinEnvelopeStorage,
+    private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
 ) {
     private val json = Json {
         encodeDefaults = true
@@ -92,6 +94,8 @@ class DeviceLockManager(
     }
 
     private val activeSensitiveJobs = ConcurrentHashMap<String, Job>()
+    private val pauseLockSuppressUntilMs = AtomicLong(0L)
+    private val pendingExternalReturnDeadlineMs = AtomicLong(0L)
 
     private val _state = MutableStateFlow(DeviceLockState())
     val state: StateFlow<DeviceLockState> = _state.asStateFlow()
@@ -119,6 +123,80 @@ class DeviceLockManager(
                 null
             },
         )
+    }
+
+    /**
+     * Refreshes hardware Keystore availability for background workers or repeat in-process boot calls
+     * WITHOUT spontaneously locking an already-unlocked foreground session (P1-10 + P1-19).
+     */
+    fun refreshKeystoreHealthWithoutLockingForeground(): Boolean {
+        val ksHealthy = keyWrapper.probeHealth() is KeystoreResult.Ok
+        val cur = _state.value
+        if (!ksHealthy) {
+            cancelAllSensitiveJobs("Keystore unavailable during background health check")
+            _state.value = cur.copy(
+                accessMode = if (cur.isLocked) LockAccessMode.LOCKED else LockAccessMode.UNLOCKED_OFFLINE_KEYSTORE_DEGRADED,
+                keystoreAvailable = false,
+                syncAndOAuthLocked = true,
+                biometricAllowedNow = false,
+                lastErrorMessage = "Device hardware keystore unavailable — biometric & cloud sync locked (Fail-Closed).",
+            )
+            return false
+        }
+        _state.value = cur.copy(
+            accessMode = if (cur.isLocked) LockAccessMode.LOCKED else LockAccessMode.UNLOCKED_FULL,
+            keystoreAvailable = true,
+            syncAndOAuthLocked = false,
+            biometricAllowedNow = cur.biometricEnabled,
+            lastErrorMessage = if (cur.isLocked) cur.lastErrorMessage else null,
+        )
+        return true
+    }
+
+    /**
+     * P1-20: Grants a one-shot short-TTL grace window so launching an external system activity
+     * (SAF file/folder picker, runtime permission prompt, OAuth browser tab) does not lock the
+     * app on the resulting `onPause()` and lose the returned activity result.
+     */
+    fun suppressNextPauseLockOnce(ttlMs: Long = DEFAULT_EXTERNAL_ACTIVITY_GRACE_MS) {
+        val deadline = nowMillisProvider() + ttlMs.coerceAtLeast(0L)
+        pauseLockSuppressUntilMs.set(deadline)
+        pendingExternalReturnDeadlineMs.set(deadline)
+    }
+
+    /**
+     * Evaluates whether `Activity.onPause()` should lock the app, consuming any active one-shot
+     * external-activity grace window if still within its TTL.
+     */
+    fun shouldLockOnPause(biometricLockEnabled: Boolean, pinLockEnabled: Boolean): Boolean {
+        if (!biometricLockEnabled && !pinLockEnabled) {
+            clearPauseLockSuppression()
+            return false
+        }
+        val until = pauseLockSuppressUntilMs.getAndSet(0L)
+        if (until > 0L && nowMillisProvider() <= until) {
+            return false
+        }
+        pendingExternalReturnDeadlineMs.set(0L)
+        return true
+    }
+
+    /**
+     * Clears any pending one-shot pause-lock grace window on `Activity.onResume()`.
+     * If the user stayed away in an external activity longer than the grace TTL while lock is
+     * enabled, fail-closed locks immediately upon return.
+     */
+    fun onActivityResumed(biometricLockEnabled: Boolean, pinLockEnabled: Boolean) {
+        pauseLockSuppressUntilMs.set(0L)
+        val returnDeadline = pendingExternalReturnDeadlineMs.getAndSet(0L)
+        if (returnDeadline > 0L && (biometricLockEnabled || pinLockEnabled) && nowMillisProvider() > returnDeadline) {
+            lockApp("External activity grace window expired")
+        }
+    }
+
+    fun clearPauseLockSuppression() {
+        pauseLockSuppressUntilMs.set(0L)
+        pendingExternalReturnDeadlineMs.set(0L)
     }
 
     /**
@@ -403,6 +481,7 @@ class DeviceLockManager(
     }
 
     companion object {
+        const val DEFAULT_EXTERNAL_ACTIVITY_GRACE_MS: Long = 60_000L
         private val RNG = SecureRandom()
     }
 }

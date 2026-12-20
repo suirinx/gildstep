@@ -1,4 +1,4 @@
-import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n/core'
 import {
   CURRENCIES,
   type AssetClass,
@@ -220,6 +220,14 @@ export interface QuoteServiceOptions {
   getUsMarketDataSource?: () => UsMarketDataSource
   /** Optional resolver returning user's manual market data source preference ('auto' by default). */
   getMarketDataSourcePreference?: () => MarketDataSourcePreference
+  /** Optional privacy-safe telemetry callback invoked when a quote provider degrades, falls back, or times out. */
+  onTelemetryEvent?: (ev: {
+    kind: 'quote_degraded'
+    code: string
+    source: string
+    market?: Market
+    symbol?: string
+  }) => void
 }
 
 export interface RefreshQuotesOptions {
@@ -500,6 +508,7 @@ export class QuoteService {
   private usBrokerQuoteFetcher: UsBrokerQuoteFetcherFn | null
   private getUsMarketDataSource: () => UsMarketDataSource
   private getMarketDataSourcePreference: () => MarketDataSourcePreference
+  private onTelemetryEvent?: QuoteServiceOptions['onTelemetryEvent']
   private readonly telemetry = new Map<Market, MarketProviderTelemetry>()
   private readonly sourceGates = new Map<string, Promise<void>>()
 
@@ -525,6 +534,11 @@ export class QuoteService {
     this.usBrokerQuoteFetcher = options.usBrokerQuoteFetcher ?? null
     this.getUsMarketDataSource = options.getUsMarketDataSource ?? (() => 'public')
     this.getMarketDataSourcePreference = options.getMarketDataSourcePreference ?? (() => 'auto')
+    this.onTelemetryEvent = options.onTelemetryEvent
+  }
+
+  public setTelemetryEmitter(fn: QuoteServiceOptions['onTelemetryEvent']): void {
+    this.onTelemetryEvent = fn
   }
 
   public setMarketDataSourcePreferenceProvider(fn: () => MarketDataSourcePreference): void {
@@ -607,6 +621,14 @@ export class QuoteService {
       lastFallbackReason: fallbackReason,
       lastErrorAt: prev?.lastErrorAt ?? null
     })
+    if (fallbackReason) {
+      this.onTelemetryEvent?.({
+        kind: 'quote_degraded',
+        code: 'QUOTE_PROVIDER_FALLBACK',
+        source: sourceUsed,
+        market
+      })
+    }
   }
 
   private recordMarketFailure(market: Market, errorAt: string, reason: string): void {
@@ -617,6 +639,12 @@ export class QuoteService {
       lastSourceUsed: prev?.lastSourceUsed ?? null,
       lastFallbackReason: reason,
       lastErrorAt: errorAt
+    })
+    this.onTelemetryEvent?.({
+      kind: 'quote_degraded',
+      code: 'QUOTE_PROVIDER_FAILED',
+      source: 'quoteService',
+      market
     })
   }
 
@@ -677,25 +705,32 @@ export class QuoteService {
             )
           }
           let mergedSignal = signal
+          let cleanupAbortRelay: (() => void) | null = null
           if (fetchOpts?.signal && signal) {
             const combined = new AbortController()
             const relay = (): void => combined.abort()
             if (signal.aborted || fetchOpts.signal.aborted) {
               combined.abort()
             } else {
+              const reqSignal = fetchOpts.signal
               signal.addEventListener('abort', relay, { once: true })
-              fetchOpts.signal.addEventListener('abort', relay, { once: true })
+              reqSignal.addEventListener('abort', relay, { once: true })
+              cleanupAbortRelay = () => {
+                signal.removeEventListener('abort', relay)
+                reqSignal.removeEventListener('abort', relay)
+              }
             }
             mergedSignal = combined.signal
           } else if (fetchOpts?.signal) {
             mergedSignal = fetchOpts.signal
           }
           const resolvedTimeout = fetchOpts?.timeoutMs ?? perRequestTimeoutMs
-          return parent.fetch(url, {
+          const promise = parent.fetch(url, {
             ...fetchOpts,
             ...(resolvedTimeout !== undefined ? { timeoutMs: resolvedTimeout } : {}),
             signal: mergedSignal
           })
+          return cleanupAbortRelay ? promise.finally(cleanupAbortRelay) : promise
         }
       }
     }) as QuoteSessionClient
@@ -731,6 +766,11 @@ export class QuoteService {
     }
     const batchTimer = setTimeout(() => {
       timedOut = true
+      this.onTelemetryEvent?.({
+        kind: 'quote_degraded',
+        code: 'QUOTE_BATCH_TIMEOUT',
+        source: 'quoteService'
+      })
       batchAbortController.abort(
         new QuoteFetchError('TIMEOUT', `Quote refresh batch timed out after ${batchTimeoutMs}ms`)
       )
@@ -1099,8 +1139,8 @@ export class QuoteService {
             break
           }
 
-          if (cancelled || isBatchCancelled()) {
-            if (isExternalCancelled()) cancelled = true
+          if (cancelled || isExternalCancelled()) {
+            cancelled = true
             return
           }
 
@@ -1114,7 +1154,7 @@ export class QuoteService {
               unified: resolvedUnified,
               priceType: resolvedPriceType
             })
-          } else {
+          } else if (!isBatchCancelled()) {
             failedCount += 1
             this.recordMarketFailure(
               asset.market,
@@ -1306,14 +1346,14 @@ export class QuoteService {
               break
             }
 
-            if (cancelled || isBatchCancelled()) {
-              if (isExternalCancelled()) cancelled = true
+            if (cancelled || isExternalCancelled()) {
+              cancelled = true
               return
             }
 
             if (resolvedFx) {
               fxRates.push(resolvedFx)
-            } else {
+            } else if (!isBatchCancelled()) {
               // Redline 5: NEVER fabricate a 1:1 fallback rate on failure!
               errors.push({
                 target: pair,
@@ -1328,9 +1368,10 @@ export class QuoteService {
 
       const refreshedAt = new Date(this.nowProvider()).toISOString()
 
-      // Persist forward price_observations & fx_history when a repository hook is attached
+      // Persist already-fetched forward price_observations & fx_history even on batch timeout
+      // (skip ONLY on explicit external cancellation, e.g. profile switch / app lock).
       const persistence = options?.repository ?? this.repository
-      if (!cancelled && !isBatchCancelled() && persistence) {
+      if (!cancelled && !isExternalCancelled() && persistence) {
         for (const item of resolvedQuoteMeta) {
           if (item.quote.officialPriceScaled <= 0) continue
           const instrumentId =

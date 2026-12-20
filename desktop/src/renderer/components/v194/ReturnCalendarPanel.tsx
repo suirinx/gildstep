@@ -9,7 +9,7 @@ import type {
   ViewScope
 } from '@shared/types/domain'
 import { convertMinorCurrency, currencyMinorFactor } from '@shared/engine/money'
-import { formatDate, formatNumber, formatPercent, normalizeLocale, type AppLocale } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent, normalizeLocale, type AppLocale } from '@shared/i18n/runtime'
 import { formatMoney } from '@renderer/i18n'
 import { isSecurityBlocked, useAppStore } from '../../stores/useAppStore'
 import { MaskedValue, maskAmountText } from '../common/MaskedValue'

@@ -147,5 +147,11 @@
   "brokerSyncDuplicate": "Already imported in ledger (matching content fingerprint).",
   "brokerSyncCalibrationNote": "Broker sync cash reconciliation checkpoint ({{provider}})",
   "presetSchwab": "Charles Schwab (Trader API / CSV / JSON)",
-  "presetFirstrade": "Firstrade (Positions/History CSV & OFX/QFX)"
+  "presetFirstrade": "Firstrade (Positions/History CSV & OFX/QFX)",
+  "legacyNotes": {
+    "checkin": "Month-end review",
+    "checkinInterest": "Month-end review · Interest received at maturity",
+    "checkinValue": "Month-end balance adjustment",
+    "reversalOf": "Reversal of {{id}}"
+  }
 }

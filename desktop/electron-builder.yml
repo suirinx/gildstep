@@ -1,6 +1,9 @@
 appId: io.github.suirinx.gildstep
 productName: Gildstep
 copyright: Copyright © 2026 Gildstep Contributors
+# NSIS Setup uses LZMA2 maximum compression to trim installer download size;
+# Portable overrides this via `-c.compression=normal` for fast cold extraction.
+compression: maximum
 asar: true
 # The local MCP stdio bridge is executed by the user's own Node runtime (never by the app binary, RunAsNode fuse is off),
 # so it must live outside app.asar. It is a self-contained file with node built-ins only.

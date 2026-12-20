@@ -120,7 +120,9 @@ class MarketQuoteService(
                         add(yhStep)
                     }
                     MarketDataSourcePreference.EASTMONEY -> {
-                        add(emStep)
+                        if (!identity.providerSymbolMap["eastmoney"].isNullOrBlank()) {
+                            add(emStep)
+                        }
                         add(tcStep)
                         add(yhStep)
                     }
@@ -154,6 +156,14 @@ class MarketQuoteService(
         }
 
         for ((sourceName, fetcher) in steps) {
+            // P1-8: Never call or record circuit-breaker failures for a provider that does not
+            // have a symbol mapping for this instrument (unsupported market != provider outage!).
+            if (sourceName == eastMoneyProvider.sourceId && identity.providerSymbolMap["eastmoney"].isNullOrBlank()) {
+                continue
+            }
+            if (sourceName == tencentProvider.sourceId && identity.providerSymbolMap["tencent"].isNullOrBlank()) {
+                continue
+            }
             if (!circuitBreaker.allowRequest(sourceName)) continue
             var threwException = false
             val quote = try {

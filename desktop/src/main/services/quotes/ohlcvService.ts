@@ -1,4 +1,4 @@
-import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n'
+import { getAppLocale, tShared, type AppLocale } from '../../../shared/i18n/core'
 import { getBuiltinBenchmarkDefinitions } from '../../../shared/engine/analytics'
 import {
   buildEastMoneySecidFromIdentity,
@@ -322,14 +322,15 @@ function resolveDefaultCurrency(market: Market): CurrencyCode {
   }
 }
 
-function resolveCnExchange(symbol: string): 'sh' | 'sz' | 'bj' {
+export function resolveCnExchange(symbol: string): 'sh' | 'sz' | 'bj' {
   const upper = symbol.trim().toUpperCase()
   if (upper.startsWith('SH') || upper.endsWith('.SH') || upper.endsWith('.SS')) return 'sh'
   if (upper.startsWith('SZ') || upper.endsWith('.SZ')) return 'sz'
   if (upper.startsWith('BJ') || upper.endsWith('.BJ')) return 'bj'
   const code = canonicalizeSymbol(symbol, 'CN_A')
+  // Check BSE prefixes (920, 921, 40, 42, 43, 83, 87, 88) BEFORE Shanghai /^[569]/ so 920xxx never routes to SH
+  if (/^(?:920|921|40|42|43|83|87|88|[48])/.test(code)) return 'bj'
   if (/^[569]/.test(code)) return 'sh'
-  if (/^[48]/.test(code)) return 'bj'
   return 'sz'
 }
 

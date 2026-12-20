@@ -91,6 +91,7 @@ import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.PublicKlineBar
 import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.model.UsMarketDataSource
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PendingOrderCheckCard
 import io.github.suirinx.gildstep.ui.components.PnlBadge
@@ -123,6 +124,7 @@ fun BrokerConnectScreen(
     privacyMasked: Boolean,
     onBack: () -> Unit,
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
+    onBeforeExternalActivity: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val revision by viewModel.ledgerRevision.collectAsStateWithLifecycle()
@@ -148,6 +150,7 @@ fun BrokerConnectScreen(
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
     var schwabClientId by rememberSaveable { mutableStateOf("") }
@@ -604,6 +607,7 @@ fun BrokerConnectScreen(
                                         clientId = schwabClientId,
                                         clientSecret = schwabClientSecret,
                                     ) { url ->
+                                        onBeforeExternalActivity()
                                         runCatching {
                                             context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                         }
@@ -1057,6 +1061,7 @@ fun BrokerConnectScreen(
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         cm?.setPrimaryClip(ClipData.newPlainText("ticker", explicitDraftSym))
                                     }
+                                    onBeforeExternalActivity()
                                     val launchIntent = context.packageManager.getLaunchIntentForPackage("at.interactivebrokers.ibmobile")
                                     if (launchIntent != null) {
                                         runCatching { context.startActivity(launchIntent) }
@@ -2031,7 +2036,7 @@ fun BrokerConnectScreen(
     }
 
     // 1. Explicit Risk Warning Dialog before Unlocking Read-Only Safety Lock
-    if (showUnlockConfirmDialog) {
+    if (showUnlockConfirmDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showUnlockConfirmDialog = false },
             containerColor = colors.card,
@@ -2069,7 +2074,7 @@ fun BrokerConnectScreen(
     }
 
     // 2. Mandatory 2-Step Live Order Submission Confirmation Dialog
-    if (showSubmitConfirmDialog) {
+    if (showSubmitConfirmDialog && !isAppLocked) {
         val previewSnap = state.orderPreview
         val draft = previewSnap?.frozenDraft ?: state.orderDraft
         val providerLabel = if (draft.provider == BrokerProviderId.SCHWAB) {
@@ -2140,7 +2145,7 @@ fun BrokerConnectScreen(
     }
 
     // 3. Follow-Up IBKR `replyId` Risk Prompt Confirmation Dialog (P1 #3 & #15: immutable frozenDraft + Privacy Mask block)
-    state.pendingIbkrReply?.let { pendingReply ->
+    state.pendingIbkrReply?.takeIf { !isAppLocked }?.let { pendingReply ->
         val safeAcct = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else pendingReply.accountId
         val safeQty = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else pendingReply.frozenDraft.quantityDecimal
         AlertDialog(
@@ -2194,7 +2199,7 @@ fun BrokerConnectScreen(
     }
 
     // 4. Cancel Working Order Confirmation Dialog (P0 #2/#4 & P1 #15: sessionVersion + symbol/conid + Privacy Mask block)
-    pendingCancelOrder?.let { cancelCtx ->
+    pendingCancelOrder?.takeIf { !isAppLocked }?.let { cancelCtx ->
         val provider = cancelCtx.provider
         val accountId = cancelCtx.accountId
         val ord = cancelCtx.order

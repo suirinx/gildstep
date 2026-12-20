@@ -2,7 +2,7 @@
 // and 3-metric cash engine (Spec V2.2 §3.3 & §4.3; recurring kinds: dca | fixed_maturity | other_mandatory).
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
 import type {
   AccountRecord,
   AccountShortfallItem,

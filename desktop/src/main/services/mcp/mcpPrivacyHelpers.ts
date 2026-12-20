@@ -24,7 +24,7 @@ import {
   SIGNAL_OUTCOME_HORIZONS,
   STRATEGY_LENS_IDS
 } from '../../../shared/types/domain'
-import { BUILTIN_QUANT_ETF_UNIVERSE } from '../../../shared/engine/quantLab'
+import { BUILTIN_QUANT_ETF_UNIVERSE } from '../../../shared/engine/quantLabShared'
 import { sanitizeTickerForRatioMode } from '../../../shared/engine/riskExposure'
 import type { ListMcpActionAuditInput } from '../../../shared/types/ipc'
 import {

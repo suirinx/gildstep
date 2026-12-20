@@ -45,5 +45,7 @@
   "proxyFailed": "代理配置同步失败（{{sessions}}），已阻断全部出网请求以避免混合代理状态，请检查代理配置后重试",
   "rowDate": "表格文件第 {{row}} 行发生日期",
   "saveCalendar": "导出市场与财报日历 (.ics)",
-  "calendarFile": "日历文件 (.ics)"
+  "calendarFile": "日历文件 (.ics)",
+  "brokerPickFolder": "选择目录",
+  "brokerImportFile": "导入对账文件（.xml / .csv / .ofx / .json）"
 }

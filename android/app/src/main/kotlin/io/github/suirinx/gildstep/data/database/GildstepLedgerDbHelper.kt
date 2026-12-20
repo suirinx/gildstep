@@ -260,7 +260,25 @@ class GildstepLedgerDbHelper(
         )
     }
 
-    fun runWalCheckpointFull() {
-        writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+    data class WalCheckpointResult(
+        val busy: Int,
+        val logFrames: Int,
+        val checkpointedFrames: Int,
+    ) {
+        val isFullyCheckpointed: Boolean
+            get() = busy == 0 && (logFrames <= 0 || checkpointedFrames >= logFrames)
     }
+
+    fun runWalCheckpointFull(): WalCheckpointResult =
+        writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { c ->
+            if (c.moveToFirst()) {
+                WalCheckpointResult(
+                    busy = c.getInt(0),
+                    logFrames = c.getInt(1),
+                    checkpointedFrames = c.getInt(2),
+                )
+            } else {
+                WalCheckpointResult(busy = 1, logFrames = -1, checkpointedFrames = 0)
+            }
+        }
 }

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +47,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,12 +66,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -80,9 +85,10 @@ import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
-import io.github.suirinx.gildstep.ui.components.FailClosedLockOverlay
+import io.github.suirinx.gildstep.ui.components.FailClosedLockDialog
 import io.github.suirinx.gildstep.ui.components.FindFundWizardSheet
 import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SyncBadgeChip
 import io.github.suirinx.gildstep.ui.screens.AssetDetailScreen
 import io.github.suirinx.gildstep.ui.screens.BookHubScreen
@@ -212,6 +218,16 @@ fun GildstepApp(
     val coroutineScope = rememberCoroutineScope()
 
     var isVerifyingPin by remember { mutableStateOf(false) }
+    var hasUnlockedSinceLaunch by rememberSaveable { mutableStateOf(!lockState.isLocked) }
+    LaunchedEffect(lockState.isLocked) {
+        if (!lockState.isLocked) {
+            hasUnlockedSinceLaunch = true
+        }
+    }
+
+    // Pending post-onboarding destination chosen in Step 3
+    var postOnboardingQuickRecordType by rememberSaveable { mutableStateOf<String?>(null) }
+    var postOnboardingOpenImport by rememberSaveable { mutableStateOf(false) }
 
     GildstepTheme(
         themeMode = prefs.themeMode,
@@ -220,101 +236,140 @@ fun GildstepApp(
     ) {
         val colors = GildstepThemeTokens.colors
 
-        // Gate 1: Strict Fail-Closed Device Lock (overrides everything; runs scrypt off UI thread!)
-        if (lockState.isLocked) {
-            FailClosedLockOverlay(
-                lockState = lockState,
-                isVerifyingPin = isVerifyingPin,
-                onRequestBiometricUnlock = onRequestBiometricUnlock,
-                onSubmitPin = { pin ->
-                    if (!isVerifyingPin) {
-                        isVerifyingPin = true
-                        coroutineScope.launch {
-                            withContext(Dispatchers.Default) {
-                                container.lockManager.verifyPinAndUnlock(pin)
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Keep authenticated shell / active screens mounted once unlocked so locking/backgrounding
+            // never discards NavHost state or in-progress forms; broadcast LocalAppLocked so child
+            // modals suppress separate Dialog/Popup windows without losing state, strip underlying
+            // semantics while locked, and cover with a full-screen top-most FailClosedLockDialog (P1-20).
+            if (!lockState.isLocked || hasUnlockedSinceLaunch) {
+                CompositionLocalProvider(LocalAppLocked provides lockState.isLocked) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (lockState.isLocked) {
+                                    Modifier.clearAndSetSemantics {}
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        // Gate 2: Fail-Closed Read-Only Recovery (forbids first-run onboarding!)
+                        val currentBoot = bootState
+                        if (currentBoot is VaultBootState.CorruptedReadOnly) {
+                            RecoveryScreen(
+                                corruptedState = currentBoot,
+                                recoveryGuard = container.recoveryGuard,
+                                onRecoveredOrReset = {
+                                    container.ledgerRepo.notifyChanged()
+                                },
+                                onRestoreStagingFile = { staging ->
+                                    container.restoreLedgerFromStagingFile(staging)
+                                },
+                                onRestoreGsbackup = { bytes, passphrase ->
+                                    container.restoreLedgerFromGsbackupBytes(bytes, passphrase)
+                                },
+                                onBeforeExternalActivity = {
+                                    container.lockManager.suppressNextPauseLockOnce()
+                                },
+                                onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
+                            )
+                        } else if (!bootReady) {
+                            // Gate 2.5 (A4): Hold onboarding/main ViewModel creation until async boot() completes so 8 VMs aren't created prematurely!
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.canvas),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                GildstepBrandMark(size = 56.dp)
                             }
-                            isVerifyingPin = false
-                            if (!container.lockManager.isLocked) {
-                                container.marketQuoteCoordinator.onAppUnlocked()
+                        } else {
+                            // Gate 3: Zero-Demo 3-Step Self-Guided Onboarding (ONLY OnboardingViewModel instantiated here — B11!)
+                            val needsOnboarding = currentBoot is VaultBootState.CleanNeedsOnboarding ||
+                                (currentBoot is VaultBootState.HealthyExisting && !currentBoot.onboardingCompleted && !prefs.onboardingCompleted)
+                            if (needsOnboarding) {
+                                val onboardingStore = remember(container) { ViewModelStore() }
+                                DisposableEffect(onboardingStore) {
+                                    onDispose { onboardingStore.clear() }
+                                }
+                                val onboardingVm = remember(onboardingStore) {
+                                    ViewModelProvider(onboardingStore, GildstepContainerViewModelFactory(container))[OnboardingViewModel::class.java]
+                                }
+                                OnboardingScreen(
+                                    viewModel = onboardingVm,
+                                    recoveryGuard = container.recoveryGuard,
+                                    onApplyLocale = onApplyLocale,
+                                    onNavigateToQuickRecord = { eventType ->
+                                        postOnboardingQuickRecordType = eventType
+                                    },
+                                    onNavigateToImport = {
+                                        postOnboardingOpenImport = true
+                                    },
+                                    onRestoredExisting = {
+                                        container.ledgerRepo.notifyChanged()
+                                    },
+                                    onBeforeExternalActivity = {
+                                        container.lockManager.suppressNextPauseLockOnce()
+                                    },
+                                    onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
+                                )
+                            } else {
+                                // Gate 4: Main Authenticated Shell (Lazy VM instantiation ONLY after boot + onboarding complete!)
+                                GildstepMainNavigationShell(
+                                    container = container,
+                                    privacyMasked = privacyMasked,
+                                    pendingDeepLink = pendingDeepLink,
+                                    initialQuickRecordEventType = postOnboardingQuickRecordType,
+                                    initialOpenImport = postOnboardingOpenImport,
+                                    onConsumeInitialQuickRecord = { postOnboardingQuickRecordType = null },
+                                    onConsumeInitialImport = { postOnboardingOpenImport = false },
+                                    onApplyLocale = onApplyLocale,
+                                )
                             }
                         }
                     }
-                },
-            )
-            return@GildstepTheme
-        }
-
-        // Gate 2: Fail-Closed Read-Only Recovery (forbids first-run onboarding!)
-        val currentBoot = bootState
-        if (currentBoot is VaultBootState.CorruptedReadOnly) {
-            RecoveryScreen(
-                corruptedState = currentBoot,
-                recoveryGuard = container.recoveryGuard,
-                onRecoveredOrReset = {
-                    container.ledgerRepo.notifyChanged()
-                },
-                onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
-            )
-            return@GildstepTheme
-        }
-
-        // Gate 2.5 (A4): Hold onboarding/main ViewModel creation until async boot() completes so 8 VMs aren't created prematurely!
-        if (!bootReady) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.canvas),
-                contentAlignment = Alignment.Center,
-            ) {
-                GildstepBrandMark(size = 56.dp)
+                }
             }
-            return@GildstepTheme
-        }
 
-        // Pending post-onboarding destination chosen in Step 3
-        var postOnboardingQuickRecordType by rememberSaveable { mutableStateOf<String?>(null) }
-        var postOnboardingOpenImport by rememberSaveable { mutableStateOf(false) }
-
-        // Gate 3: Zero-Demo 3-Step Self-Guided Onboarding (ONLY OnboardingViewModel instantiated here — B11!)
-        val needsOnboarding = currentBoot is VaultBootState.CleanNeedsOnboarding ||
-            (currentBoot is VaultBootState.HealthyExisting && !currentBoot.onboardingCompleted && !prefs.onboardingCompleted)
-        if (needsOnboarding) {
-            val onboardingStore = remember(container) { ViewModelStore() }
-            DisposableEffect(onboardingStore) {
-                onDispose { onboardingStore.clear() }
+            // Gate 1: Strict Fail-Closed Device Lock.
+            // 1) Shield the underlying Activity surface opaquely so zero financial pixels render
+            //    behind the Dialog window or during window transitions.
+            // 2) Render FailClosedLockOverlay inside a full-screen, non-dismissible, FLAG_SECURE
+            //    top-most Compose Dialog so WindowManager stacks it strictly ABOVE any child
+            //    AlertDialog / ModalBottomSheet / DropdownMenu (runs scrypt off UI thread!).
+            if (lockState.isLocked) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.canvas)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                )
+                FailClosedLockDialog(
+                    lockState = lockState,
+                    isVerifyingPin = isVerifyingPin,
+                    onRequestBiometricUnlock = onRequestBiometricUnlock,
+                    onSubmitPin = { pin ->
+                        if (!isVerifyingPin) {
+                            isVerifyingPin = true
+                            coroutineScope.launch {
+                                withContext(Dispatchers.Default) {
+                                    container.lockManager.verifyPinAndUnlock(pin)
+                                }
+                                isVerifyingPin = false
+                                if (!container.lockManager.isLocked) {
+                                    container.marketQuoteCoordinator.onAppUnlocked()
+                                }
+                            }
+                        }
+                    },
+                )
             }
-            val onboardingVm = remember(onboardingStore) {
-                ViewModelProvider(onboardingStore, GildstepContainerViewModelFactory(container))[OnboardingViewModel::class.java]
-            }
-            OnboardingScreen(
-                viewModel = onboardingVm,
-                recoveryGuard = container.recoveryGuard,
-                onApplyLocale = onApplyLocale,
-                onNavigateToQuickRecord = { eventType ->
-                    postOnboardingQuickRecordType = eventType
-                },
-                onNavigateToImport = {
-                    postOnboardingOpenImport = true
-                },
-                onRestoredExisting = {
-                    container.ledgerRepo.notifyChanged()
-                },
-                onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
-            )
-            return@GildstepTheme
         }
-
-        // Gate 4: Main Authenticated Shell (Lazy VM instantiation ONLY after boot + onboarding complete!)
-        GildstepMainNavigationShell(
-            container = container,
-            privacyMasked = privacyMasked,
-            pendingDeepLink = pendingDeepLink,
-            initialQuickRecordEventType = postOnboardingQuickRecordType,
-            initialOpenImport = postOnboardingOpenImport,
-            onConsumeInitialQuickRecord = { postOnboardingQuickRecordType = null },
-            onConsumeInitialImport = { postOnboardingOpenImport = false },
-            onApplyLocale = onApplyLocale,
-        )
     }
 }
 
@@ -337,9 +392,21 @@ private fun GildstepMainNavigationShell(
     val windowWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     val isTabletOrWide = windowWidthDp >= 600.dp
 
-    // P1 #19: Lifecycle-managed ViewModelStore cleared on DisposableEffect dispose (lock/sign-out/shell exit)
-    // so EVERY authenticated ViewModel has `onCleared()` invoked and its `viewModelScope` cancelled with zero leaks!
-    val authVmStore = remember(container) { ViewModelStore() }
+    // P1-20: Host authVmStore inside an Activity-retained ViewModel so rotation, split-screen,
+    // foldable resize, and font-scale changes NEVER destroy all 12 authenticated ViewModels, while
+    // Activity finish still clears every ViewModelStore cleanly.
+    val activityStoreOwner = LocalViewModelStoreOwner.current
+    val retainedScopeVm = remember(activityStoreOwner) {
+        activityStoreOwner?.let { owner ->
+            ViewModelProvider(owner)[RetainedAuthScopeViewModel::class.java]
+        }
+    }
+    val fallbackVmStore = remember(container, retainedScopeVm) {
+        if (retainedScopeVm == null) ViewModelStore() else null
+    }
+    val authVmStore = remember(container, retainedScopeVm, fallbackVmStore) {
+        retainedScopeVm?.storeFor(container) ?: fallbackVmStore!!
+    }
     val authVmFactory = remember(container) { GildstepContainerViewModelFactory(container) }
     val authVmProvider = remember(authVmStore, authVmFactory) { ViewModelProvider(authVmStore, authVmFactory) }
 
@@ -364,12 +431,14 @@ private fun GildstepMainNavigationShell(
             brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
         }
     }
-    DisposableEffect(authVmStore) {
-        onDispose {
-            if (brokerConnectVmLazy.isInitialized()) {
-                brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
+    if (fallbackVmStore != null) {
+        DisposableEffect(fallbackVmStore) {
+            onDispose {
+                if (brokerConnectVmLazy.isInitialized()) {
+                    brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
+                }
+                fallbackVmStore.clear()
             }
-            authVmStore.clear()
         }
     }
 
@@ -1093,6 +1162,7 @@ private fun GildstepMainNavigationShell(
                                 navController.popBackStack()
                                 showQuickRecordSheet = true
                             },
+                            onBeforeExternalActivity = { container.lockManager.suppressNextPauseLockOnce() },
                         )
                     }
 
@@ -1104,6 +1174,7 @@ private fun GildstepMainNavigationShell(
                             onOpenConflicts = { navController.navigate(GildstepRoutes.CONFLICTS) { launchSingleTop = true } },
                             onOpenQrScanner = { navController.navigate(GildstepRoutes.QR_SCANNER) { launchSingleTop = true } },
                             onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
+                            onBeforeExternalActivity = { container.lockManager.suppressNextPauseLockOnce() },
                         )
                     }
 
@@ -1114,6 +1185,7 @@ private fun GildstepMainNavigationShell(
                                 syncVmLazy.value.startQrPairing(rawUri)
                                 navController.popBackStack()
                             },
+                            onBeforeExternalActivity = { container.lockManager.suppressNextPauseLockOnce() },
                         )
                     }
 
@@ -1157,6 +1229,7 @@ private fun GildstepMainNavigationShell(
                             privacyMasked = privacyMasked,
                             onBack = { navController.popBackStack() },
                             onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
+                            onBeforeExternalActivity = { container.lockManager.suppressNextPauseLockOnce() },
                         )
                     }
                 }
@@ -1217,6 +1290,9 @@ private fun GildstepMainNavigationShell(
     }
 
     // Clean 2-Tab Full-Market Search & Add Holding Bottom Sheet (Addendum A1 & #2)
+    // Suppress separate Popup/Dialog windows while locked via LocalAppLocked + lockStateInShell;
+    // boolean flags, retained ViewModel state, and in-dialog form state stay intact across lock/unlock!
+    val isAppLocked = LocalAppLocked.current || lockStateInShell.isLocked
     if (showFindFundSheet) {
         FindFundWizardSheet(
             searchQuery = round5ProState.watchlistSearchQuery,
@@ -1253,7 +1329,7 @@ private fun GildstepMainNavigationShell(
     }
 
     // B04: Material 3 ModalBottomSheet for `+` Quick Record (preserves underlying tab scroll state & returns to original tab!)
-    if (showQuickRecordSheet) {
+    if (showQuickRecordSheet && !isAppLocked) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showQuickRecordSheet = false },
@@ -1278,6 +1354,8 @@ private fun GildstepMainNavigationShell(
         }
     }
 
+    // EditHoldingPositionDialog & DeleteHoldingPositionDialog internally suppress their AlertDialog
+    // windows while LocalAppLocked.current == true so in-progress form fields survive lock/unlock!
     overviewEditingHolding?.let { h ->
         EditHoldingPositionDialog(
             holding = h,
@@ -1312,6 +1390,25 @@ private fun GildstepMainNavigationShell(
                 overviewDeletingHolding = null
             },
         )
+    }
+}
+
+/**
+ * Activity-retained ViewModel owning the authenticated shell's [ViewModelStore] (P1-20) so
+ * rotation, split-screen, foldable resize, and font-scale changes preserve all 12 ViewModels,
+ * while Activity destruction deterministically invokes `clear()` on every scoped ViewModel.
+ */
+internal class RetainedAuthScopeViewModel : ViewModel() {
+    private val storesByContainerId = mutableMapOf<Int, ViewModelStore>()
+
+    fun storeFor(container: GildstepAppContainer): ViewModelStore {
+        val key = System.identityHashCode(container)
+        return storesByContainerId.getOrPut(key) { ViewModelStore() }
+    }
+
+    override fun onCleared() {
+        storesByContainerId.values.forEach { it.clear() }
+        storesByContainerId.clear()
     }
 }
 

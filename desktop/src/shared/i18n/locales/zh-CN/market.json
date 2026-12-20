@@ -81,5 +81,6 @@
   "invalidWeight": "第 {{row}} 行权重无效: \"{{weight}}\"",
   "excessWeight": "披露持仓权重合计（{{coverage}} 基点）超出 100.00%（{{limit}} 基点）",
   "missingDisclosure": "缺少基金持仓披露数据，该基金全部仓位归入未披露区间",
-  "staleDisclosure": "最新持仓披露日期为 {{date}}（距今 {{days}} 天），请更新最新季报披露"
+  "staleDisclosure": "最新持仓披露日期为 {{date}}（距今 {{days}} 天），请更新最新季报披露",
+  "defaultScope": "大V公开持仓模板（按净值比例参考）"
 }

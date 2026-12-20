@@ -77,6 +77,7 @@ import io.github.suirinx.gildstep.ui.components.CreditCardDueReminderBanner
 import io.github.suirinx.gildstep.ui.components.CreditCardEditorDialog
 import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
+import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -108,6 +109,7 @@ fun PlanScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val isAppLocked = LocalAppLocked.current
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
     var showAddGoalDialog by rememberSaveable { mutableStateOf(false) }
     var goalName by rememberSaveable { mutableStateOf("") }
@@ -943,7 +945,7 @@ fun PlanScreen(
         }
     }
 
-    if (showSipDialog) {
+    if (showSipDialog && !isAppLocked) {
         val assetOptions = state.assetsById.values.toList()
         AlertDialog(
             onDismissRequest = { showSipDialog = false },
@@ -1060,7 +1062,7 @@ fun PlanScreen(
         )
     }
 
-    if (showAddGoalDialog) {
+    if (showAddGoalDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showAddGoalDialog = false },
             containerColor = colors.card,
@@ -1125,7 +1127,7 @@ fun PlanScreen(
     }
 
     // Add / Edit Obligation Dialog (Fixed Bills & Credit Card Statements)
-    if (showObligationDialog) {
+    if (showObligationDialog && !isAppLocked) {
         AlertDialog(
             onDismissRequest = { showObligationDialog = false },
             containerColor = colors.card,

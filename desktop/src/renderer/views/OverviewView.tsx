@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { useTranslation } from 'react-i18next'
 import { formatQuoteFreshnessLabel } from '@shared/engine/quoteFreshness'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
-import { formatDate, formatNumber, formatPercent, normalizeLocale } from '@shared/i18n'
+import { formatDate, formatNumber, formatPercent, normalizeLocale } from '@shared/i18n/runtime'
 import { localizedAlert } from '@renderer/i18n/localizedAlert'
 import { localizeBenchmark } from '@shared/engine/analytics'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'

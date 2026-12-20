@@ -3,7 +3,7 @@
 // Forecast outputs NEVER write cash entries or inflate investable cash.
 // Zero Electron / DOM / Node-FS dependencies.
 
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared } from '../i18n/core'
 import type {
   AssetRecord,
   CashEntryRecord,

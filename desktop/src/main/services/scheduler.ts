@@ -2,6 +2,7 @@ import type {
   CardStatementRecord,
   CreditCardRecord,
   DbHealthState,
+  Market,
   ObligationInstanceRecord,
   RecurringObligationRecord,
   StatementRemainingInfo,
@@ -301,26 +302,71 @@ function getLocalWeekdayAndMinutesInTimezone(
 }
 
 /**
- * A16: Adaptive market-hours detector covering CN, HK, US (incl. extended), JP, and KR.
- * Returns false on weekends and completely closed overnight windows so background polling pauses.
+ * A16: Adaptive market-hours detector covering CN, HK, US (incl. extended), JP, KR,
+ * 24/7 CRYPTO & GOLD_INTL, SGE GOLD_CN, and evening CN_OTC_FUND NAV window (20:00–23:30 Asia/Shanghai).
+ * When `trackedMarkets` is provided, evaluates only the tracked markets; when omitted, checks
+ * traditional exchange sessions plus the weekday evening CN_OTC_FUND NAV window (pausing on weekends).
  */
-export function isAnyTrackedMarketOpen(nowDate: Date = new Date()): boolean {
+export function isAnyTrackedMarketOpen(
+  nowDate: Date = new Date(),
+  trackedMarkets?: Iterable<Market> | null
+): boolean {
+  const markets = trackedMarkets ? new Set<Market>(trackedMarkets) : null
+  const hasFilter = markets !== null && markets.size > 0
+
+  if (hasFilter && (markets.has('CRYPTO') || markets.has('GOLD_INTL'))) {
+    return true
+  }
+
   const cn = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Shanghai')
-  if (cn.weekday >= 1 && cn.weekday <= 5 && cn.minutesOfDay >= 9 * 60 + 20 && cn.minutesOfDay <= 15 * 60 + 10) {
-    return true
+  const isCnEquityOpen =
+    cn.weekday >= 1 && cn.weekday <= 5 && cn.minutesOfDay >= 9 * 60 + 20 && cn.minutesOfDay <= 15 * 60 + 10
+  const isCnOtcNavWindow =
+    cn.weekday >= 1 && cn.weekday <= 5 && cn.minutesOfDay >= 20 * 60 && cn.minutesOfDay <= 23 * 60 + 30
+  const isGoldCnOpen =
+    (cn.weekday >= 1 &&
+      cn.weekday <= 5 &&
+      ((cn.minutesOfDay >= 8 * 60 + 55 && cn.minutesOfDay <= 15 * 60 + 35) ||
+        cn.minutesOfDay >= 19 * 60 + 55 ||
+        cn.minutesOfDay <= 2 * 60 + 35)) ||
+    (cn.weekday === 6 && cn.minutesOfDay <= 2 * 60 + 35)
+
+  if (!hasFilter) {
+    if (isCnEquityOpen || isCnOtcNavWindow) return true
+  } else {
+    if ((markets.has('CN_A') || markets.has('CN_ETF')) && isCnEquityOpen) return true
+    if (markets.has('CN_OTC_FUND') && isCnOtcNavWindow) return true
+    if (markets.has('GOLD_CN') && isGoldCnOpen) return true
   }
-  const hk = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Hong_Kong')
-  if (hk.weekday >= 1 && hk.weekday <= 5 && hk.minutesOfDay >= 9 * 60 + 20 && hk.minutesOfDay <= 16 * 60 + 15) {
-    return true
+
+  if (!hasFilter || markets.has('HK')) {
+    const hk = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Hong_Kong')
+    if (hk.weekday >= 1 && hk.weekday <= 5 && hk.minutesOfDay >= 9 * 60 + 20 && hk.minutesOfDay <= 16 * 60 + 15) {
+      return true
+    }
   }
-  const jp = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Tokyo')
-  if (jp.weekday >= 1 && jp.weekday <= 5 && jp.minutesOfDay >= 8 * 60 + 55 && jp.minutesOfDay <= 15 * 60 + 35) {
-    return true
+
+  if (!hasFilter || markets.has('JP')) {
+    const jp = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Tokyo')
+    if (jp.weekday >= 1 && jp.weekday <= 5 && jp.minutesOfDay >= 8 * 60 + 55 && jp.minutesOfDay <= 15 * 60 + 35) {
+      return true
+    }
   }
-  const us = getLocalWeekdayAndMinutesInTimezone(nowDate, 'America/New_York')
-  if (us.weekday >= 1 && us.weekday <= 5 && us.minutesOfDay >= 4 * 60 && us.minutesOfDay <= 20 * 60) {
-    return true
+
+  if (!hasFilter || markets.has('KR')) {
+    const kr = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Seoul')
+    if (kr.weekday >= 1 && kr.weekday <= 5 && kr.minutesOfDay >= 8 * 60 + 55 && kr.minutesOfDay <= 15 * 60 + 35) {
+      return true
+    }
   }
+
+  if (!hasFilter || markets.has('US')) {
+    const us = getLocalWeekdayAndMinutesInTimezone(nowDate, 'America/New_York')
+    if (us.weekday >= 1 && us.weekday <= 5 && us.minutesOfDay >= 4 * 60 && us.minutesOfDay <= 20 * 60) {
+      return true
+    }
+  }
+
   return false
 }
 

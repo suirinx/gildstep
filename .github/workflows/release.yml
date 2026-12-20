@@ -203,34 +203,48 @@ jobs:
         working-directory: android
         run: sh ./gradlew lintDebug testDebugUnitTest assembleRelease --stacktrace
 
-      - name: Verify 16 KB ELF alignment on Release APK
-        run: python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-release.apk
+      - name: Verify 16 KB ELF alignment on Release APKs
+        run: |
+          python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+          python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-universal-release.apk
 
-      - name: Stage Android APK and Generate SHA-256 Manifest
+      - name: Stage Android APKs and Generate SHA-256 Manifest
         id: package
         env:
           PKG_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p android-release
-          apk_src="android/app/build/outputs/apk/release/app-release.apk"
-          apk_dest="android-release/Gildstep-Android-${PKG_VERSION}.apk"
-          test -f "$apk_src"
-          cp "$apk_src" "$apk_dest"
+          arm64_src="android/app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          armv7_src="android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk"
+          univ_src="android/app/build/outputs/apk/release/app-universal-release.apk"
+          test -f "$arm64_src"
+          test -f "$armv7_src"
+          test -f "$univ_src"
+          cp "$arm64_src" "android-release/Gildstep-Android-${PKG_VERSION}-arm64-v8a.apk"
+          cp "$armv7_src" "android-release/Gildstep-Android-${PKG_VERSION}-armeabi-v7a.apk"
+          cp "$univ_src" "android-release/Gildstep-Android-${PKG_VERSION}.apk"
           (
             cd android-release
-            sha256sum "Gildstep-Android-${PKG_VERSION}.apk" > ANDROID-SHA256SUMS.txt
+            sha256sum \
+              "Gildstep-Android-${PKG_VERSION}-arm64-v8a.apk" \
+              "Gildstep-Android-${PKG_VERSION}-armeabi-v7a.apk" \
+              "Gildstep-Android-${PKG_VERSION}.apk" > ANDROID-SHA256SUMS.txt
           )
           manifest_sha=$(sha256sum android-release/ANDROID-SHA256SUMS.txt | awk '{print $1}')
           echo "android_manifest_sha256=${manifest_sha}" >> "$GITHUB_OUTPUT"
           cat android-release/ANDROID-SHA256SUMS.txt
 
-      - name: Attest Android Release APK
+      - name: Attest Android Release APKs
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           create-storage-record: false
-          subject-path: android-release/Gildstep-Android-${{ steps.meta.outputs.version }}.apk
+          subject-path: |
+            android-release/Gildstep-Android-${{ steps.meta.outputs.version }}-arm64-v8a.apk
+            android-release/Gildstep-Android-${{ steps.meta.outputs.version }}-armeabi-v7a.apk
+            android-release/Gildstep-Android-${{ steps.meta.outputs.version }}.apk
 
       - name: Upload Android Release Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -239,6 +253,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
+            android-release/Gildstep-Android-${{ steps.meta.outputs.version }}-arm64-v8a.apk
+            android-release/Gildstep-Android-${{ steps.meta.outputs.version }}-armeabi-v7a.apk
             android-release/Gildstep-Android-${{ steps.meta.outputs.version }}.apk
             android-release/ANDROID-SHA256SUMS.txt
           retention-days: 7
@@ -297,6 +313,8 @@ jobs:
 
           (
             cd release-artifacts-android
+            test -f "Gildstep-Android-${PKG_VERSION}-arm64-v8a.apk"
+            test -f "Gildstep-Android-${PKG_VERSION}-armeabi-v7a.apk"
             test -f "Gildstep-Android-${PKG_VERSION}.apk"
             test -f "ANDROID-SHA256SUMS.txt"
             printf '%s  ANDROID-SHA256SUMS.txt\n' "$ANDROID_MANIFEST_SHA256" | sha256sum -c -
@@ -306,6 +324,8 @@ jobs:
           mkdir -p release-artifacts
           cp "release-artifacts-win/Gildstep-Setup-${PKG_VERSION}.exe" release-artifacts/
           cp "release-artifacts-win/Gildstep-${PKG_VERSION}-portable.exe" release-artifacts/
+          cp "release-artifacts-android/Gildstep-Android-${PKG_VERSION}-arm64-v8a.apk" release-artifacts/
+          cp "release-artifacts-android/Gildstep-Android-${PKG_VERSION}-armeabi-v7a.apk" release-artifacts/
           cp "release-artifacts-android/Gildstep-Android-${PKG_VERSION}.apk" release-artifacts/
           cat release-artifacts-win/SHA256SUMS.txt release-artifacts-android/ANDROID-SHA256SUMS.txt > release-artifacts/SHA256SUMS.txt
 
@@ -369,5 +389,7 @@ jobs:
           files: |
             release-artifacts/Gildstep-Setup-${{ needs.build.outputs.version }}.exe
             release-artifacts/Gildstep-${{ needs.build.outputs.version }}-portable.exe
+            release-artifacts/Gildstep-Android-${{ needs.build.outputs.version }}-arm64-v8a.apk
+            release-artifacts/Gildstep-Android-${{ needs.build.outputs.version }}-armeabi-v7a.apk
             release-artifacts/Gildstep-Android-${{ needs.build.outputs.version }}.apk
             release-artifacts/SHA256SUMS.txt

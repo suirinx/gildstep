@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="broker_import_channel_locked">This account is linked to one import channel. Use that channel or create a separate account.</string>
     <string name="broker_import_owner_locked">The primary device imports this account. This device receives read-only data through encrypted sync.</string>
     <string name="broker_import_format_mismatch">The statement lacks the usual broker ID field. Export all fields using the same Flex query template and try again.</string>
     <string name="broker_account_conflict_locked">Resolve the outstanding broker conflict in the conflict center before importing again.</string>
     <string name="broker_batch_conflict">The statement contains conflicting rows. Nothing was imported. To correct a record, reverse it first and then import the full statement again.</string>
     <!-- Brand -->
-    <string name="app_name_lab">Gildstep Lab</string>
+    <string name="app_name_lab" tools:ignore="UnusedResources">Gildstep Lab</string>
     <string name="app_name">Gildstep</string>
 
     <!-- 5-Tab Bottom Navigation (All Labeled) -->

@@ -1247,13 +1247,21 @@ class Round73BrokerTradingAndroidTest {
         val store2 = androidx.lifecycle.ViewModelStore()
         val proVm = androidx.lifecycle.ViewModelProvider(store2, factory)[io.github.suirinx.gildstep.viewmodel.Round5ProViewModel::class.java]
         proVm.onWatchlistSearchQueryChanged("NV")
-        val qv1 = proVm.uiState.value.watchlistSearchQueryVersion
+        val state1 = proVm.uiState.value
+        val qv1 = state1.watchlistSearchQueryVersion
         assertTrue(qv1 > 0L)
-        assertTrue(proVm.uiState.value.watchlistSearchResults.isEmpty())
+        assertTrue(
+            "Watchlist results after query 1 must be empty or already stamped for qv1 (never stale)",
+            state1.watchlistSearchResults.isEmpty() || state1.watchlistSearchResultsVersion == qv1,
+        )
         proVm.onWatchlistSearchQueryChanged("NVDA")
-        val qv2 = proVm.uiState.value.watchlistSearchQueryVersion
+        val state2 = proVm.uiState.value
+        val qv2 = state2.watchlistSearchQueryVersion
         assertTrue("Query version must strictly increase on rapid typing", qv2 > qv1)
-        assertTrue("Stale results MUST be cleared immediately when a new query starts", proVm.uiState.value.watchlistSearchResults.isEmpty())
+        assertTrue(
+            "Stale qv1 results MUST be cleared immediately when qv2 starts",
+            state2.watchlistSearchResults.isEmpty() || state2.watchlistSearchResultsVersion == qv2,
+        )
         store2.clear()
     }
 

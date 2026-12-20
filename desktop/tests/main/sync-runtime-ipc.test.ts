@@ -246,12 +246,18 @@ describe('Wave 2 Integration — DesktopSyncRuntime, All 15 syncV1:* Channels, L
     expect(initStatus.data.activeKeyEpoch).toBe(1)
     expect(initStatus.data.googleDrive.credentialSource).toBe('none')
 
-    // Trusted devices includes local Windows desktop
+    // Trusted devices includes local desktop platform
     const devicesRes = (await h.syncApi.listTrustedDevices()) as IpcResult<TrustedDeviceRecord[]>
     expect(devicesRes.ok).toBe(true)
     if (devicesRes.ok) {
       expect(devicesRes.data.length).toBeGreaterThanOrEqual(1)
-      expect(devicesRes.data[0].platform).toBe('windows')
+      const expectedPlatform =
+        process.platform === 'darwin'
+          ? 'macos'
+          : process.platform === 'linux'
+            ? 'linux'
+            : 'windows'
+      expect(devicesRes.data[0].platform).toBe(expectedPlatform)
     }
 
     // Save BYO Google Drive credentials -> sealed via DPAPI, zero plaintext in securityDir

@@ -3042,7 +3042,9 @@ export function executeIdempotentRollbackFromOld(params: {
     if (fs.existsSync(destLive) && fs.lstatSync(destLive).isSymbolicLink()) {
       throw new DbEngineError('CORRUPTED_BACKUP', `Refusing rollback onto symbolic link ${path.basename(destLive)}`)
     }
-    if (!isPathStrictlyInsideDir(destLive, realDataDir)) {
+    const realDestParent = fs.realpathSync(path.dirname(destLive))
+    const canonicalDestLive = path.join(realDestParent, path.basename(destLive))
+    if (!isPathStrictlyInsideDir(canonicalDestLive, realDataDir)) {
       throw new DbEngineError('CORRUPTED_BACKUP', `Rollback destination escaped dataDir`)
     }
 

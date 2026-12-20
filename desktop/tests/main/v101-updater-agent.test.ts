@@ -187,6 +187,7 @@ describe('v1.0.1 updateCheckService release asset parsing', () => {
 
     const svc = createUpdateCheckService({
       getCurrentVersion: () => '1.0.0',
+      platform: 'win32',
       fetchJson: async () => ({
         status: 200,
         finalUrl: GITHUB_RELEASES_LATEST_URL,
@@ -308,6 +309,7 @@ describe('v1.0.1 appUpdaterService', () => {
     return createAppUpdaterService({
       securityDir,
       updatesDir,
+      platform: 'win32',
       isPortableRuntime: () => false,
       checkForUpdate: async () => makeAvailableCheck(),
       now: () => new Date('2026-12-14T08:10:00.000Z'),
@@ -325,10 +327,10 @@ describe('v1.0.1 appUpdaterService', () => {
       expect((await svc.checkForUpdate()).updateAvailable).toBe(false)
     }
     const assets = [{ name: SETUP_NAME, browser_download_url: SETUP_URL }]
-    expect(parseReleaseAssets(assets, '1.0.1', true).installerAssetUrl).toBeNull()
-    expect(parseReleaseAssets(assets, '1.1.0').installerAssetUrl).toBeNull()
+    expect(parseReleaseAssets(assets, '1.0.1', true, 'win32').installerAssetUrl).toBeNull()
+    expect(parseReleaseAssets(assets, '1.1.0', false, 'win32').installerAssetUrl).toBeNull()
     expect(parseReleaseAssets([{ name: SETUP_NAME.replace('Gildstep', 'GildstepLab'),
-      browser_download_url: SETUP_URL.replace('Gildstep-', 'GildstepLab-') }], '1.0.1', true).installerAssetName).toBe('GildstepLab-Setup-1.0.1.exe')
+      browser_download_url: SETUP_URL.replace('Gildstep-', 'GildstepLab-') }], '1.0.1', true, 'win32').installerAssetName).toBe('GildstepLab-Setup-1.0.1.exe')
   })
 
   it('does not downgrade on a forced refresh or download a mislabeled file', async () => {

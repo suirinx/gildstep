@@ -631,6 +631,14 @@ export function buildMinimalChildEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.Proce
   return filtered
 }
 
+function isAbsolutePathForPlatform(target: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? path.win32.isAbsolute(target) : path.posix.isAbsolute(target)
+}
+
+function basenameForPlatform(target: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? path.win32.basename(target) : path.posix.basename(target)
+}
+
 /**
  * Resolves an executable strictly from trusted absolute directories in `PATH`
  * (filtering out empty entries, `.`, `..`, and any relative directory so Windows
@@ -655,15 +663,23 @@ export function resolveExecutableInTrustedPath(
 
   const isAbsoluteJoin = isWin ? path.win32.join : path.posix.join
   const candidates: string[] = []
+  const pushCandidate = (dir: string, fileName: string): void => {
+    const joined = isAbsoluteJoin(dir, fileName)
+    candidates.push(joined)
+    if (isWin && process.platform !== 'win32' && dir.startsWith('/')) {
+      const posixJoined = path.posix.join(dir, fileName)
+      if (posixJoined !== joined) candidates.push(posixJoined)
+    }
+  }
   for (const dir of pathDirs) {
     for (const name of names) {
       if (isWin && path.win32.extname(name) === '') {
-        candidates.push(isAbsoluteJoin(dir, `${name}.exe`))
-        candidates.push(isAbsoluteJoin(dir, `${name}.cmd`))
-        candidates.push(isAbsoluteJoin(dir, `${name}.bat`))
-        candidates.push(isAbsoluteJoin(dir, `${name}.ps1`))
+        pushCandidate(dir, `${name}.exe`)
+        pushCandidate(dir, `${name}.cmd`)
+        pushCandidate(dir, `${name}.bat`)
+        pushCandidate(dir, `${name}.ps1`)
       } else {
-        candidates.push(isAbsoluteJoin(dir, name))
+        pushCandidate(dir, name)
       }
     }
   }
@@ -1086,11 +1102,14 @@ function isOneOf<T extends string>(list: readonly T[], value: unknown): value is
   return typeof value === 'string' && (list as readonly string[]).includes(value)
 }
 
-function sanitizeOptionalAbsPath(value: unknown): string | null {
+function sanitizeOptionalAbsPath(
+  value: unknown,
+  platform: NodeJS.Platform = process.platform
+): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > 1024 || trimmed.includes('\0')) return null
-  if (!path.isAbsolute(trimmed)) return null
+  if (!isAbsolutePathForPlatform(trimmed, platform)) return null
   return trimmed
 }
 
@@ -1161,7 +1180,10 @@ function sanitizeOptionalModelTag(value: unknown): string | null {
   return trimmed
 }
 
-function sanitizeLoadedConfig(raw: unknown): PersistedAgentConfigFile {
+function sanitizeLoadedConfig(
+  raw: unknown,
+  platform: NodeJS.Platform = process.platform
+): PersistedAgentConfigFile {
   const base = defaultPersistedConfig()
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base
   const r = raw as Record<string, unknown>
@@ -1179,7 +1201,7 @@ function sanitizeLoadedConfig(raw: unknown): PersistedAgentConfigFile {
     r.maxIntelHeadlines <= AGENT_MAX_INTEL_HEADLINES_MAX
       ? r.maxIntelHeadlines
       : base.maxIntelHeadlines
-  const approvedPath = sanitizeOptionalAbsPath(r.approvedCustomCliPath)
+  const approvedPath = sanitizeOptionalAbsPath(r.approvedCustomCliPath, platform)
   const includeAmounts = typeof r.includeAmounts === 'boolean' ? r.includeAmounts : base.includeAmounts
   const privacyMode: AgentPrivacyMode = isOneOf(AGENT_PRIVACY_MODES, r.privacyMode)
     ? r.privacyMode
@@ -2237,7 +2259,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
       if (fs.existsSync(this.configPath)) {
         const text = fs.readFileSync(this.configPath, 'utf8')
         try {
-          loaded = sanitizeLoadedConfig(JSON.parse(text))
+          loaded = sanitizeLoadedConfig(JSON.parse(text), this.platform)
         } catch {
           this.corruptConfigPending = true
           loaded = defaultPersistedConfig()
@@ -2571,7 +2593,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
 
   setApprovedCustomCli(filePath: string): LocalAgentConfigRecord {
     const trimmed = typeof filePath === 'string' ? filePath.trim() : ''
-    if (!trimmed || trimmed.includes('\0') || !path.isAbsolute(trimmed)) {
+    if (!trimmed || trimmed.includes('\0') || !isAbsolutePathForPlatform(trimmed, this.platform)) {
       throw validationError(agentText('cli_invalidExecutable'))
     }
     let canonical = trimmed
@@ -2585,7 +2607,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
     }
     const next = this.loadPersistedConfig()
     next.approvedCustomCliPath = canonical
-    next.customCliLabel = path.basename(canonical)
+    next.customCliLabel = basenameForPlatform(canonical, this.platform)
     next.customCliConfigured = true
     if (!next.providerConfiguredOnce) {
       next.providerConfiguredOnce = true
@@ -2981,7 +3003,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
         !executablePath &&
         provider === 'claude' &&
         config.approvedCustomCliPath &&
-        CLAUDE_BIN_BASENAME_PATTERN.test(path.basename(config.approvedCustomCliPath)) &&
+        CLAUDE_BIN_BASENAME_PATTERN.test(basenameForPlatform(config.approvedCustomCliPath, this.platform)) &&
         this.fileExists(config.approvedCustomCliPath)
       ) {
         executablePath = config.approvedCustomCliPath
@@ -3010,7 +3032,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
       return {
         detected: {
           ...base,
-          executablePath: path.basename(executablePath),
+          executablePath: basenameForPlatform(executablePath, this.platform),
           reason: launch.error
         },
         launch: null
@@ -3020,7 +3042,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
       detected: {
         ...base,
         // Never leak full user home directory path to renderer; display basename only.
-        executablePath: path.basename(executablePath),
+        executablePath: basenameForPlatform(executablePath, this.platform),
         available: true
       },
       launch
@@ -3039,14 +3061,14 @@ class LocalAgentServiceImpl implements LocalAgentService {
       return { error: agentText('cli_wrapper') }
     }
     const entry = parseNpmShimEntrypoint(shimText, path.dirname(executablePath))
-    if (!entry || !path.isAbsolute(entry) || !this.fileExists(entry)) {
+    if (!entry || !isAbsolutePathForPlatform(entry, this.platform) || !this.fileExists(entry)) {
       return { error: agentText('cli_wrapperEntry') }
     }
     const sibling = path.join(path.dirname(executablePath), 'node.exe')
     const nodePath = this.fileExists(sibling)
       ? sibling
       : resolveExecutableInTrustedPath(['node.exe'], this.env, this.platform, this.fileExists)
-    if (!nodePath || !path.isAbsolute(nodePath) || !this.fileExists(nodePath)) {
+    if (!nodePath || !isAbsolutePathForPlatform(nodePath, this.platform) || !this.fileExists(nodePath)) {
       return { error: agentText('cli_nodeMissing') }
     }
     return { command: nodePath, prefixArgs: [entry] }

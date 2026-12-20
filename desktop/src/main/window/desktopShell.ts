@@ -474,6 +474,20 @@ function realpathOrResolved(targetDir: string): string {
   return path.resolve(targetDir)
 }
 
+function canonicalizePathViaNearestAncestor(targetPath: string): string {
+  const resolved = path.resolve(targetPath)
+  let ancestor = resolved
+  const missingSegments: string[] = []
+  while (!fs.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor)
+    if (parent === ancestor) break
+    missingSegments.unshift(path.basename(ancestor))
+    ancestor = parent
+  }
+  const realAncestor = realpathOrResolved(ancestor)
+  return missingSegments.length > 0 ? path.join(realAncestor, ...missingSegments) : realAncestor
+}
+
 /**
  * Strict Explorer path whitelist (Spec §5.3 & Invariant:):
  * Only permits opening safe `%APPDATA%\Gildstep` subdirectories scoped to the requested
@@ -532,7 +546,7 @@ export function isAllowedExplorerPath(
         }
         // If role dir doesn't exist yet, probe stopped at an ancestor — verify target itself is not a junction
         // and probe is an ancestor of root (never a sibling directory!)
-        const resolvedRoot = path.resolve(root)
+        const resolvedRoot = canonicalizePathViaNearestAncestor(root)
         return isPathInsideDirectory(resolvedRoot, realProbe) || isPathInsideDirectory(realProbe, resolvedRoot)
       })
       if (!matchesRealRoot) {

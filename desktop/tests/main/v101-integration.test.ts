@@ -204,6 +204,7 @@ async function createIntegrationHarness(options: IntegrationHarnessOptions = {})
     ? createAppUpdaterService({
         securityDir: storagePaths.securityDir,
         updatesDir: path.join(storagePaths.userDataDir, 'updates'),
+        platform: 'win32',
         isPortableRuntime: () => false,
         checkForUpdate: options.mockUpdateCheck,
         fetchAsset: options.mockUpdaterFetchAsset

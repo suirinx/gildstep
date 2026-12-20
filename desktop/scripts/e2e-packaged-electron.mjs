@@ -1171,10 +1171,21 @@ async function main() {
     await win.locator('[data-testid="v14-run-patrol-now-btn"]').click()
     await win.locator('[data-testid="v14-weekly-brief-reader"]').waitFor({ state: 'visible', timeout: timeoutMs })
 
-    // 6D. Isolated Demo Sandbox Mode enter -> persistent banner -> verify zh-CN & en -> clean exit
+    // 6D. Isolated Demo Sandbox Mode enter -> persistent banner -> verify BOTH zh-CN & en -> clean exit
     await win.locator('[data-testid="settings-nav-ledger"]').click()
     await win.locator('[data-testid="settings-demo-enter-btn"]').click()
     await win.locator('[data-testid="demo-sandbox-banner"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const langBeforeDemo = await win.evaluate(() => document.documentElement.lang)
+
+    // Ensure zh-CN first so both zh-CN and en assertions are deterministic regardless of host OS locale
+    if (langBeforeDemo !== 'zh-CN') {
+      await win.locator('[data-testid="sidebar-locale-toggle"]').click()
+      await win.waitForFunction(
+        () => document.documentElement.lang === 'zh-CN',
+        undefined,
+        { timeout: timeoutMs }
+      )
+    }
     const zhDemoBannerText = await win.locator('[data-testid="demo-sandbox-banner"]').innerText()
     assertCondition(
       !zhDemoBannerText.includes('{{'),
@@ -1186,7 +1197,10 @@ async function main() {
     await win.waitForFunction(
       () => {
         const el = document.querySelector('[data-testid="demo-sandbox-banner"]')
-        return Boolean(el && /Demo Sandbox/i.test(el.textContent || ''))
+        return (
+          document.documentElement.lang === 'en' &&
+          Boolean(el && /Demo Sandbox/i.test(el.textContent || ''))
+        )
       },
       undefined,
       { timeout: timeoutMs }
@@ -1207,10 +1221,17 @@ async function main() {
       `Han or unresolved slot leaked in English Deep Analytics: ${enDeepAnalyticsText.slice(0, 200)}`
     )
 
-    // Exit Demo Sandbox cleanly and restore zh-CN via sidebar toggle
+    // Exit Demo Sandbox cleanly and restore initial locale via sidebar toggle
     await win.locator('[data-testid="demo-banner-exit-btn"]').click()
     await win.locator('[data-testid="demo-sandbox-banner"]').waitFor({ state: 'hidden', timeout: timeoutMs })
-    await win.locator('[data-testid="sidebar-locale-toggle"]').click()
+    if (langBeforeDemo !== 'en') {
+      await win.locator('[data-testid="sidebar-locale-toggle"]').click()
+      await win.waitForFunction(
+        (expected) => document.documentElement.lang === expected,
+        langBeforeDemo,
+        { timeout: timeoutMs }
+      )
+    }
 
     assertZeroRuntimeErrors('Journey 6 (v1.4.0 Analytics, Strategy Tags, Overwrite Sync, AI & Demo Sandbox)')
     journeysPassed += 1

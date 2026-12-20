@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CORRUPTED_LOCK_RESET_PHRASE,
@@ -552,14 +553,18 @@ describe('SecurityGuard (IPC frame/origin validation, mid-flight lock race & wri
     expect(res4).toMatchObject({ ok: false, error: 'UNAUTHORIZED_SENDER' })
 
     // Packaged mode accepts valid file:// URL inside packagedRendererRoot, rejects UNC / traversal
+    const sampleRendererRoot =
+      process.platform === 'win32'
+        ? 'C:\\Program Files\\Gildstep\\renderer'
+        : '/Applications/Gildstep.app/Contents/Resources/app.asar/out/renderer'
     const validFileFrame: SenderFrameLike = {
-      url: 'file:///C:/Program%20Files/Gildstep/renderer/index.html'
+      url: pathToFileURL(path.join(sampleRendererRoot, 'index.html')).href
     }
     const packagedGuard3 = new SecurityGuard({
       lockStore,
       getTrustedMainFrame: () => validFileFrame,
       isPackaged: true,
-      packagedRendererRoot: 'C:\\Program Files\\Gildstep\\renderer'
+      packagedRendererRoot: sampleRendererRoot
     })
     const res5 = await packagedGuard3.runGuardedIpc(
       { senderFrame: validFileFrame },
@@ -582,12 +587,16 @@ describe('SecurityGuard (IPC frame/origin validation, mid-flight lock race & wri
       )
     ).toMatchObject({ ok: false, error: 'UNAUTHORIZED_SENDER' })
 
-    const outsideRootFrame: SenderFrameLike = { url: 'file:///C:/OtherApp/index.html' }
+    const outsideRootPath =
+      process.platform === 'win32'
+        ? 'C:\\OtherApp\\index.html'
+        : '/Applications/OtherApp/index.html'
+    const outsideRootFrame: SenderFrameLike = { url: pathToFileURL(outsideRootPath).href }
     const packagedRootGuard = new SecurityGuard({
       lockStore,
       getTrustedMainFrame: () => outsideRootFrame,
       isPackaged: true,
-      packagedRendererRoot: 'C:\\Program Files\\Gildstep\\renderer'
+      packagedRendererRoot: sampleRendererRoot
     })
     expect(
       await packagedRootGuard.runGuardedIpc(

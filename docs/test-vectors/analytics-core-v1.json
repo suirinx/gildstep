@@ -1,0 +1,993 @@
+{
+  "specVersion": "1.4.0",
+  "contractRef": "docs/V1_4_CONTRACT.md#section-a-deep-investment-analytics",
+  "generatedBy": "deterministic-node-bigint-kernel",
+  "constants": {
+    "QTY_SCALE": 100000000,
+    "PRICE_SCALE": 1000000,
+    "FX_SCALE": 1000000,
+    "BPS_SCALE": 10000,
+    "roundingMode": "HALF_EVEN",
+    "bpsRoundingMode": "HALF_AWAY_FROM_ZERO"
+  },
+  "cases": [
+    {
+      "id": "twrr-benchmark-sp500-alpha",
+      "category": "twrr_benchmark",
+      "description": "Forward BOD TWRR with deposit + withdrawal + ^GSPC base-100 overlay and missing holiday gap",
+      "input": {
+        "baseCurrency": "USD",
+        "benchmarkSymbol": "^GSPC",
+        "fxAdjusted": false,
+        "snapshots": [
+          {
+            "date": "2026-01-02",
+            "closingNetWorthMinor": 10000000,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-01-05",
+            "closingNetWorthMinor": 10300000,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-01-06",
+            "closingNetWorthMinor": 12540000,
+            "bodExternalCashflowMinor": 2000000
+          },
+          {
+            "date": "2026-01-07",
+            "closingNetWorthMinor": 12163800,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-01-08",
+            "closingNetWorthMinor": 11480000,
+            "bodExternalCashflowMinor": -1000000
+          }
+        ],
+        "benchmarkSeries": [
+          {
+            "date": "2026-01-02",
+            "closeScaled": 5900000000
+          },
+          {
+            "date": "2026-01-05",
+            "closeScaled": 5959000000
+          },
+          {
+            "date": "2026-01-07",
+            "closeScaled": 5899410000
+          },
+          {
+            "date": "2026-01-08",
+            "closeScaled": 6018000000
+          }
+        ]
+      },
+      "expected": {
+        "commonStartDate": "2026-01-02",
+        "cumulativeTwrBps": 474,
+        "benchmarkReturnBps": 200,
+        "excessReturnBps": 274,
+        "maxDrawdownBps": 300,
+        "overlayPoints": [
+          {
+            "date": "2026-01-02",
+            "portfolioBase100": 100,
+            "benchmarkBase100": 100,
+            "excessReturnBps": 0,
+            "gapReason": null
+          },
+          {
+            "date": "2026-01-05",
+            "portfolioBase100": 103,
+            "benchmarkBase100": 101,
+            "excessReturnBps": 200,
+            "gapReason": null
+          },
+          {
+            "date": "2026-01-06",
+            "portfolioBase100": 105.0098,
+            "benchmarkBase100": null,
+            "excessReturnBps": null,
+            "gapReason": "missing_benchmark_point"
+          },
+          {
+            "date": "2026-01-07",
+            "portfolioBase100": 101.8595,
+            "benchmarkBase100": 99.99,
+            "excessReturnBps": 187,
+            "gapReason": null
+          },
+          {
+            "date": "2026-01-08",
+            "portfolioBase100": 104.7445,
+            "benchmarkBase100": 102,
+            "excessReturnBps": 274,
+            "gapReason": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "twrr-benchmark-ndx-fx-and-csi300",
+      "category": "twrr_benchmark",
+      "description": "Multi-benchmark overlay comparing FX-adjusted ^NDX (USD->CNY) and native 000300.SH (CNY) on base=100",
+      "input": {
+        "baseCurrency": "CNY",
+        "snapshots": [
+          {
+            "date": "2026-03-02",
+            "closingNetWorthMinor": 50000000,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-03-09",
+            "closingNetWorthMinor": 52000000,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-03-16",
+            "closingNetWorthMinor": 51480000,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-03-23",
+            "closingNetWorthMinor": 54054000,
+            "bodExternalCashflowMinor": 0
+          }
+        ],
+        "benchmarks": [
+          {
+            "symbol": "^NDX",
+            "fxAdjusted": true,
+            "series": [
+              {
+                "date": "2026-03-02",
+                "closeScaled": 21000000000,
+                "fxToBaseMicros": 7200000
+              },
+              {
+                "date": "2026-03-09",
+                "closeScaled": 21420000000,
+                "fxToBaseMicros": 7250000
+              },
+              {
+                "date": "2026-03-16",
+                "closeScaled": 21210000000,
+                "fxToBaseMicros": 7180000
+              },
+              {
+                "date": "2026-03-23",
+                "closeScaled": 22050000000,
+                "fxToBaseMicros": 7272000
+              }
+            ]
+          },
+          {
+            "symbol": "000300.SH",
+            "fxAdjusted": false,
+            "series": [
+              {
+                "date": "2026-03-02",
+                "closeScaled": 4000000000
+              },
+              {
+                "date": "2026-03-09",
+                "closeScaled": 4080000000
+              },
+              {
+                "date": "2026-03-16",
+                "closeScaled": 4040000000
+              },
+              {
+                "date": "2026-03-23",
+                "closeScaled": 4160000000
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "^NDX": {
+          "commonStartDate": "2026-03-02",
+          "cumulativeTwrBps": 811,
+          "benchmarkReturnBps": 605,
+          "excessReturnBps": 206,
+          "maxDrawdownBps": 100,
+          "overlayPoints": [
+            {
+              "date": "2026-03-02",
+              "portfolioBase100": 100,
+              "benchmarkBase100": 100,
+              "excessReturnBps": 0,
+              "gapReason": null
+            },
+            {
+              "date": "2026-03-09",
+              "portfolioBase100": 104,
+              "benchmarkBase100": 102.7083,
+              "excessReturnBps": 129,
+              "gapReason": null
+            },
+            {
+              "date": "2026-03-16",
+              "portfolioBase100": 102.96,
+              "benchmarkBase100": 100.7194,
+              "excessReturnBps": 224,
+              "gapReason": null
+            },
+            {
+              "date": "2026-03-23",
+              "portfolioBase100": 108.108,
+              "benchmarkBase100": 106.05,
+              "excessReturnBps": 206,
+              "gapReason": null
+            }
+          ]
+        },
+        "000300.SH": {
+          "commonStartDate": "2026-03-02",
+          "cumulativeTwrBps": 811,
+          "benchmarkReturnBps": 400,
+          "excessReturnBps": 411,
+          "maxDrawdownBps": 100,
+          "overlayPoints": [
+            {
+              "date": "2026-03-02",
+              "portfolioBase100": 100,
+              "benchmarkBase100": 100,
+              "excessReturnBps": 0,
+              "gapReason": null
+            },
+            {
+              "date": "2026-03-09",
+              "portfolioBase100": 104,
+              "benchmarkBase100": 102,
+              "excessReturnBps": 200,
+              "gapReason": null
+            },
+            {
+              "date": "2026-03-16",
+              "portfolioBase100": 102.96,
+              "benchmarkBase100": 101,
+              "excessReturnBps": 196,
+              "gapReason": null
+            },
+            {
+              "date": "2026-03-23",
+              "portfolioBase100": 108.108,
+              "benchmarkBase100": 104,
+              "excessReturnBps": 411,
+              "gapReason": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "mwrr-xirr-vs-twrr-timing-gap",
+      "category": "mwrr_xirr",
+      "description": "ACT/365 XIRR (MWRR) vs annualized TWRR timing gap + honest Fail-Closed gating checks",
+      "input": {
+        "baseCurrency": "CNY",
+        "asOfDate": "2026-12-31",
+        "endingValueMinor": 19200000,
+        "investorCashflows": [
+          {
+            "date": "2026-01-01",
+            "amountMinor": -10000000
+          },
+          {
+            "date": "2026-04-01",
+            "amountMinor": -5000000
+          },
+          {
+            "date": "2026-07-01",
+            "amountMinor": 2000000
+          },
+          {
+            "date": "2026-10-01",
+            "amountMinor": -3000000
+          }
+        ],
+        "twrSnapshots": [
+          {
+            "date": "2026-01-01",
+            "closingNetWorthMinor": 10000000,
+            "bodExternalCashflowMinor": 0
+          },
+          {
+            "date": "2026-04-01",
+            "closingNetWorthMinor": 14200000,
+            "bodExternalCashflowMinor": 5000000
+          },
+          {
+            "date": "2026-07-01",
+            "closingNetWorthMinor": 14150000,
+            "bodExternalCashflowMinor": -2000000
+          },
+          {
+            "date": "2026-10-01",
+            "closingNetWorthMinor": 17850000,
+            "bodExternalCashflowMinor": 3000000
+          },
+          {
+            "date": "2026-12-31",
+            "closingNetWorthMinor": 19200000,
+            "bodExternalCashflowMinor": 0
+          }
+        ],
+        "failClosedChecks": [
+          {
+            "id": "span-under-7-days",
+            "asOfDate": "2026-01-05",
+            "endingValueMinor": 10100000,
+            "investorCashflows": [
+              {
+                "date": "2026-01-01",
+                "amountMinor": -10000000
+              }
+            ]
+          },
+          {
+            "id": "incomplete-cashflow-snapshot-mode",
+            "trackingMode": "holdings_snapshot",
+            "hasCompleteExternalCashflowHistory": false
+          }
+        ]
+      },
+      "expected": {
+        "xirr": {
+          "status": "ok",
+          "spanDays": 364,
+          "xirrRate": 0.23951236,
+          "mwrrBps": 2395
+        },
+        "cumulativeTwrBps": 2292,
+        "annualizedTwrrBps": 2299,
+        "timingGapBps": 96,
+        "failClosedChecks": [
+          {
+            "id": "span-under-7-days",
+            "status": "too_short",
+            "rate": null
+          },
+          {
+            "id": "incomplete-cashflow-snapshot-mode",
+            "status": "incomplete_cashflow_history",
+            "rate": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "attribution-3factor-multicurrency-conservation",
+      "category": "three_factor_attribution",
+      "description": "Multi-currency 3-factor attribution (USD->CNY, HKD->CNY, JPY 0-decimal->CNY, CNY->CNY) with exact minor-unit conservation",
+      "input": {
+        "baseCurrency": "CNY",
+        "holdings": [
+          {
+            "symbol": "AAPL",
+            "currency": "USD",
+            "qtyScaled": 1000000000,
+            "startPriceScaled": 200000000,
+            "endPriceScaled": 225500000,
+            "startFxMicros": 7150000,
+            "endFxMicros": 7280000,
+            "dividendGrossNativeMinor": 1000,
+            "dividendTaxNativeMinor": 100,
+            "dividendFxMicros": 7240000,
+            "feeNativeMinor": 199,
+            "feeFxMicros": 7200000
+          },
+          {
+            "symbol": "00700",
+            "currency": "HKD",
+            "qtyScaled": 10000000000,
+            "startPriceScaled": 380000000,
+            "endPriceScaled": 412400000,
+            "startFxMicros": 920000,
+            "endFxMicros": 935000,
+            "dividendGrossNativeMinor": 34000,
+            "dividendTaxNativeMinor": 6800,
+            "dividendFxMicros": 928000,
+            "feeNativeMinor": 5500,
+            "feeFxMicros": 925000
+          },
+          {
+            "symbol": "7203",
+            "currency": "JPY",
+            "qtyScaled": 10000000000,
+            "startPriceScaled": 2500000000,
+            "endPriceScaled": 2735000000,
+            "startFxMicros": 48500,
+            "endFxMicros": 47200,
+            "dividendGrossNativeMinor": 7500,
+            "dividendTaxNativeMinor": 1148,
+            "dividendFxMicros": 47800,
+            "feeNativeMinor": 550,
+            "feeFxMicros": 48000
+          },
+          {
+            "symbol": "600519",
+            "currency": "CNY",
+            "qtyScaled": 10000000000,
+            "startPriceScaled": 1520000000,
+            "endPriceScaled": 1485000000,
+            "startFxMicros": 1000000,
+            "endFxMicros": 1000000,
+            "dividendGrossNativeMinor": 238820,
+            "dividendTaxNativeMinor": 0,
+            "dividendFxMicros": 1000000,
+            "feeNativeMinor": 3500,
+            "feeFxMicros": 1000000
+          }
+        ]
+      },
+      "expected": {
+        "holdings": [
+          {
+            "symbol": "AAPL",
+            "currency": "USD",
+            "startNativeMinor": 200000,
+            "endNativeMinor": 225500,
+            "startBaseMinor": 1430000,
+            "endBaseMinor": 1641640,
+            "pricePnlMinor": 182325,
+            "fxPnlMinor": 29315,
+            "dividendNetMinor": 6516,
+            "feeMinor": 1433,
+            "totalPnlMinor": 216723,
+            "conservationExact": true
+          },
+          {
+            "symbol": "00700",
+            "currency": "HKD",
+            "startNativeMinor": 3800000,
+            "endNativeMinor": 4124000,
+            "startBaseMinor": 3496000,
+            "endBaseMinor": 3855940,
+            "pricePnlMinor": 298080,
+            "fxPnlMinor": 61860,
+            "dividendNetMinor": 25242,
+            "feeMinor": 5088,
+            "totalPnlMinor": 380094,
+            "conservationExact": true
+          },
+          {
+            "symbol": "7203",
+            "currency": "JPY",
+            "startNativeMinor": 250000,
+            "endNativeMinor": 273500,
+            "startBaseMinor": 1212500,
+            "endBaseMinor": 1290920,
+            "pricePnlMinor": 113975,
+            "fxPnlMinor": -35555,
+            "dividendNetMinor": 30363,
+            "feeMinor": 2640,
+            "totalPnlMinor": 106143,
+            "conservationExact": true
+          },
+          {
+            "symbol": "600519",
+            "currency": "CNY",
+            "startNativeMinor": 15200000,
+            "endNativeMinor": 14850000,
+            "startBaseMinor": 15200000,
+            "endBaseMinor": 14850000,
+            "pricePnlMinor": -350000,
+            "fxPnlMinor": 0,
+            "dividendNetMinor": 238820,
+            "feeMinor": 3500,
+            "totalPnlMinor": -114680,
+            "conservationExact": true
+          }
+        ],
+        "totals": {
+          "startBaseMinor": 21338500,
+          "endBaseMinor": 21638500,
+          "pricePnlMinor": 244380,
+          "fxPnlMinor": 55620,
+          "dividendNetMinor": 300941,
+          "feeMinor": 12661,
+          "totalPnlMinor": 588280,
+          "conservationExact": true
+        }
+      }
+    },
+    {
+      "id": "attribution-3factor-zero-fx-move-and-krw",
+      "category": "three_factor_attribution",
+      "description": "Edge case: KRW 0-decimal->USD 2-decimal loss + constant HKD/USD FX strictly yields fxPnlMinor=0",
+      "input": {
+        "baseCurrency": "USD",
+        "holdings": [
+          {
+            "symbol": "005930",
+            "currency": "KRW",
+            "qtyScaled": 2000000000,
+            "startPriceScaled": 72500000000,
+            "endPriceScaled": 69000000000,
+            "startFxMicros": 740,
+            "endFxMicros": 715,
+            "dividendGrossNativeMinor": 28880,
+            "dividendTaxNativeMinor": 4332,
+            "dividendFxMicros": 725,
+            "feeNativeMinor": 1500,
+            "feeFxMicros": 730
+          },
+          {
+            "symbol": "00005",
+            "currency": "HKD",
+            "qtyScaled": 40000000000,
+            "startPriceScaled": 68250000,
+            "endPriceScaled": 71750000,
+            "startFxMicros": 128205,
+            "endFxMicros": 128205,
+            "dividendGrossNativeMinor": 0,
+            "dividendTaxNativeMinor": 0,
+            "dividendFxMicros": 128205,
+            "feeNativeMinor": 0,
+            "feeFxMicros": 128205
+          }
+        ]
+      },
+      "expected": {
+        "holdings": [
+          {
+            "symbol": "005930",
+            "currency": "KRW",
+            "startNativeMinor": 1450000,
+            "endNativeMinor": 1380000,
+            "startBaseMinor": 107300,
+            "endBaseMinor": 98670,
+            "pricePnlMinor": -5180,
+            "fxPnlMinor": -3450,
+            "dividendNetMinor": 1780,
+            "feeMinor": 110,
+            "totalPnlMinor": -6960,
+            "conservationExact": true
+          },
+          {
+            "symbol": "00005",
+            "currency": "HKD",
+            "startNativeMinor": 2730000,
+            "endNativeMinor": 2870000,
+            "startBaseMinor": 350000,
+            "endBaseMinor": 367948,
+            "pricePnlMinor": 17948,
+            "fxPnlMinor": 0,
+            "dividendNetMinor": 0,
+            "feeMinor": 0,
+            "totalPnlMinor": 17948,
+            "conservationExact": true
+          }
+        ],
+        "totals": {
+          "startBaseMinor": 457300,
+          "endBaseMinor": 466618,
+          "pricePnlMinor": 12768,
+          "fxPnlMinor": -3450,
+          "dividendNetMinor": 1780,
+          "feeMinor": 110,
+          "totalPnlMinor": 10988,
+          "conservationExact": true
+        }
+      }
+    },
+    {
+      "id": "dividend-calendar-12m-forecast-yoc",
+      "category": "dividend_calendar_yoc",
+      "description": "24M dividend calendar, 2:1 split-adjusted forward scaling, special dividend exclusion, closed holding exclusion, announced deduplication, and YoC bps",
+      "input": {
+        "asOfDate": "2026-12-15",
+        "baseCurrency": "CNY",
+        "fxRatesMicros": {
+          "USD/CNY": 7200000,
+          "HKD/CNY": 920000
+        },
+        "holdings": [
+          {
+            "assetId": "asset-schd",
+            "symbol": "SCHD",
+            "currency": "USD",
+            "currentQtyScaled": 20000000000,
+            "costBasisMinor": 1400000,
+            "taxWithholdingBps": 1000,
+            "trailingPayouts": [
+              {
+                "id": "div-1",
+                "eventDate": "2026-03-20",
+                "grossMinor": 7500,
+                "taxMinor": 750,
+                "qtyAtEventScaled": 10000000000,
+                "subsequentSplitFactorMicros": 2000000,
+                "isSpecial": false
+              },
+              {
+                "id": "div-2",
+                "eventDate": "2026-06-20",
+                "grossMinor": 8000,
+                "taxMinor": 800,
+                "qtyAtEventScaled": 20000000000,
+                "subsequentSplitFactorMicros": 1000000,
+                "isSpecial": false
+              },
+              {
+                "id": "div-3",
+                "eventDate": "2026-09-20",
+                "grossMinor": 8200,
+                "taxMinor": 820,
+                "qtyAtEventScaled": 20000000000,
+                "subsequentSplitFactorMicros": 1000000,
+                "isSpecial": false
+              },
+              {
+                "id": "div-4",
+                "eventDate": "2026-12-10",
+                "grossMinor": 8300,
+                "taxMinor": 830,
+                "qtyAtEventScaled": 20000000000,
+                "subsequentSplitFactorMicros": 1000000,
+                "isSpecial": false
+              },
+              {
+                "id": "div-special",
+                "eventDate": "2026-10-15",
+                "grossMinor": 5000,
+                "taxMinor": 500,
+                "qtyAtEventScaled": 20000000000,
+                "subsequentSplitFactorMicros": 1000000,
+                "isSpecial": true
+              }
+            ],
+            "announcements": [
+              {
+                "id": "ann-2027q1",
+                "payDate": "2027-03-22",
+                "perUnitGrossScaled": 420000,
+                "currency": "USD",
+                "isSpecial": false
+              }
+            ]
+          },
+          {
+            "assetId": "asset-00700-closed",
+            "symbol": "00700",
+            "currency": "HKD",
+            "currentQtyScaled": 0,
+            "costBasisMinor": 0,
+            "taxWithholdingBps": 2000,
+            "trailingPayouts": [
+              {
+                "id": "div-hk-1",
+                "eventDate": "2026-05-30",
+                "grossMinor": 340000,
+                "taxMinor": 68000,
+                "qtyAtEventScaled": 100000000000,
+                "subsequentSplitFactorMicros": 1000000,
+                "isSpecial": false
+              }
+            ],
+            "announcements": []
+          }
+        ]
+      },
+      "expected": {
+        "totalReceived12mBaseMinor": 490000,
+        "totalForecast12mNetBaseMinor": 213192,
+        "forwardActiveMonthBuckets": [
+          {
+            "monthKey": "2027-03",
+            "announcedNetBaseMinor": 54432,
+            "estimatedNetBaseMinor": 0,
+            "totalNetBaseMinor": 54432
+          },
+          {
+            "monthKey": "2027-06",
+            "announcedNetBaseMinor": 0,
+            "estimatedNetBaseMinor": 51840,
+            "totalNetBaseMinor": 51840
+          },
+          {
+            "monthKey": "2027-09",
+            "announcedNetBaseMinor": 0,
+            "estimatedNetBaseMinor": 53136,
+            "totalNetBaseMinor": 53136
+          },
+          {
+            "monthKey": "2027-12",
+            "announcedNetBaseMinor": 0,
+            "estimatedNetBaseMinor": 53784,
+            "totalNetBaseMinor": 53784
+          }
+        ],
+        "yocSummaries": [
+          {
+            "assetId": "asset-schd",
+            "ttmRegularGrossMinor": 32000,
+            "ttmRegularNetMinor": 28800,
+            "yocGrossBps": 229,
+            "yocNetBps": 206,
+            "forward12mEstimatedGrossMinor": 32000,
+            "forward12mEstimatedNetMinor": 28800,
+            "announcedOverridesCount": 1
+          },
+          {
+            "assetId": "asset-00700-closed",
+            "ttmRegularGrossMinor": 340000,
+            "ttmRegularNetMinor": 272000,
+            "yocGrossBps": null,
+            "yocNetBps": null,
+            "forward12mEstimatedGrossMinor": null,
+            "forward12mEstimatedNetMinor": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "whatif-stress-multifactor-shortfall",
+      "category": "whatif_stress_test",
+      "description": "Multi-factor market + assetClass + FX shock with invariant liabilities and cash shortfall trigger",
+      "input": {
+        "baseCurrency": "CNY",
+        "liabilitiesBaseMinor": 20000000,
+        "mandatoryReservedBaseMinor": 15000000,
+        "holdings": [
+          {
+            "symbol": "AAPL",
+            "market": "US",
+            "assetClass": "equity_us",
+            "currency": "USD",
+            "currentValueBaseMinor": 40000000
+          },
+          {
+            "symbol": "600519",
+            "market": "CN_A",
+            "assetClass": "equity_cn",
+            "currency": "CNY",
+            "currentValueBaseMinor": 30000000
+          },
+          {
+            "symbol": "00700",
+            "market": "HK",
+            "assetClass": "equity_hk",
+            "currency": "HKD",
+            "currentValueBaseMinor": 20000000
+          },
+          {
+            "symbol": "AU9999",
+            "market": "GOLD_CN",
+            "assetClass": "gold",
+            "currency": "CNY",
+            "currentValueBaseMinor": 10000000
+          },
+          {
+            "symbol": "7203",
+            "market": "JP",
+            "assetClass": "equity_global",
+            "currency": "JPY",
+            "currentValueBaseMinor": 10000000
+          }
+        ],
+        "cashBuckets": [
+          {
+            "currency": "CNY",
+            "availableBaseMinor": 10000000,
+            "frozenBaseMinor": 2000000
+          },
+          {
+            "currency": "USD",
+            "availableBaseMinor": 5200000,
+            "frozenBaseMinor": 0
+          }
+        ],
+        "scenario": {
+          "scenarioId": "us_tech_drawdown_custom",
+          "marketShockBps": {
+            "US": -3000,
+            "HK": -1500,
+            "CN_A": -1000,
+            "JP": -1800
+          },
+          "assetClassShockBps": {
+            "gold": 400,
+            "cash": 0
+          },
+          "fxShockBpsByCurrency": {
+            "USD": -500,
+            "HKD": -500,
+            "JPY": -800
+          }
+        }
+      },
+      "expected": {
+        "currentTotalAssetsBaseMinor": 127200000,
+        "shockedTotalAssetsBaseMinor": 104634000,
+        "liabilitiesBaseMinor": 20000000,
+        "currentNetWorthBaseMinor": 107200000,
+        "shockedNetWorthBaseMinor": 84634000,
+        "totalDeltaMinor": -22566000,
+        "netWorthDeltaBps": -2105,
+        "maxDrawdownImpactBps": 2105,
+        "currentAvailableCashBaseMinor": 15200000,
+        "shockedAvailableCashBaseMinor": 14940000,
+        "currentInvestableCashMinor": 200000,
+        "shockedInvestableCashMinor": -60000,
+        "investableCashImpactMinor": -260000,
+        "triggersCashShortfall": true,
+        "holdings": [
+          {
+            "symbol": "AAPL",
+            "appliedPriceShockBps": -3000,
+            "appliedFxShockBps": -500,
+            "currentValueBaseMinor": 40000000,
+            "shockedValueBaseMinor": 26600000,
+            "deltaBaseMinor": -13400000
+          },
+          {
+            "symbol": "600519",
+            "appliedPriceShockBps": -1000,
+            "appliedFxShockBps": 0,
+            "currentValueBaseMinor": 30000000,
+            "shockedValueBaseMinor": 27000000,
+            "deltaBaseMinor": -3000000
+          },
+          {
+            "symbol": "00700",
+            "appliedPriceShockBps": -1500,
+            "appliedFxShockBps": -500,
+            "currentValueBaseMinor": 20000000,
+            "shockedValueBaseMinor": 16150000,
+            "deltaBaseMinor": -3850000
+          },
+          {
+            "symbol": "AU9999",
+            "appliedPriceShockBps": 400,
+            "appliedFxShockBps": 0,
+            "currentValueBaseMinor": 10000000,
+            "shockedValueBaseMinor": 10400000,
+            "deltaBaseMinor": 400000
+          },
+          {
+            "symbol": "7203",
+            "appliedPriceShockBps": -1800,
+            "appliedFxShockBps": -800,
+            "currentValueBaseMinor": 10000000,
+            "shockedValueBaseMinor": 7544000,
+            "deltaBaseMinor": -2456000
+          }
+        ]
+      }
+    },
+    {
+      "id": "whatif-lump-sum-vs-dca-convergence",
+      "category": "whatif_lump_sum_vs_dca",
+      "description": "Lump-Sum vs 6-month DCA deficit-proportional target weight convergence with Largest-Remainder exact BigInt allocation",
+      "input": {
+        "baseCurrency": "CNY",
+        "deployAmountBaseMinor": 12000000,
+        "monthsN": 6,
+        "feeBps": 5,
+        "cashMonthlyReturnBps": 0,
+        "buckets": [
+          {
+            "bucketId": "equity_us",
+            "currentValueBaseMinor": 28000000,
+            "targetWeightBps": 5000
+          },
+          {
+            "bucketId": "equity_cn",
+            "currentValueBaseMinor": 12000000,
+            "targetWeightBps": 3000
+          },
+          {
+            "bucketId": "fixed_income",
+            "currentValueBaseMinor": 10000000,
+            "targetWeightBps": 2000
+          }
+        ],
+        "monthlyReturnBpsByBucket": {
+          "equity_us": 80,
+          "equity_cn": 50,
+          "fixed_income": 25
+        }
+      },
+      "expected": {
+        "lumpSum": {
+          "totalFeesBaseMinor": 6000,
+          "postDeployMaxDriftBps": 0,
+          "endingTotalBaseMinor": 64264074,
+          "finalWeightsBps": {
+            "equity_us": 5060,
+            "equity_cn": 2982,
+            "fixed_income": 1958
+          },
+          "finalMaxDriftBps": 60
+        },
+        "dca": {
+          "monthsN": 6,
+          "monthlyInstallmentsMinor": [
+            2000000,
+            2000000,
+            2000000,
+            2000000,
+            2000000,
+            2000000
+          ],
+          "totalFeesBaseMinor": 6000,
+          "endingTotalBaseMinor": 64086657,
+          "finalWeightsBps": {
+            "equity_us": 5010,
+            "equity_cn": 2997,
+            "fixed_income": 1993
+          },
+          "finalMaxDriftBps": 10,
+          "convergenceCurve": [
+            {
+              "month": 1,
+              "installmentMinor": 2000000,
+              "deployedCumulativeMinor": 2000000,
+              "postDeployMaxDriftBps": 385,
+              "endOfMonthMaxDriftBps": 395,
+              "investedPortfolioBaseMinor": 52317496,
+              "undeployedCashBaseMinor": 10000000
+            },
+            {
+              "month": 2,
+              "installmentMinor": 2000000,
+              "deployedCumulativeMinor": 4000000,
+              "postDeployMaxDriftBps": 196,
+              "endOfMonthMaxDriftBps": 206,
+              "investedPortfolioBaseMinor": 54646147,
+              "undeployedCashBaseMinor": 8000000
+            },
+            {
+              "month": 3,
+              "installmentMinor": 2000000,
+              "deployedCumulativeMinor": 6000000,
+              "postDeployMaxDriftBps": 22,
+              "endOfMonthMaxDriftBps": 32,
+              "investedPortfolioBaseMinor": 56985498,
+              "undeployedCashBaseMinor": 6000000
+            },
+            {
+              "month": 4,
+              "installmentMinor": 2000000,
+              "deployedCumulativeMinor": 8000000,
+              "postDeployMaxDriftBps": 0,
+              "endOfMonthMaxDriftBps": 10,
+              "investedPortfolioBaseMinor": 59338404,
+              "undeployedCashBaseMinor": 4000000
+            },
+            {
+              "month": 5,
+              "installmentMinor": 2000000,
+              "deployedCumulativeMinor": 10000000,
+              "postDeployMaxDriftBps": 0,
+              "endOfMonthMaxDriftBps": 10,
+              "investedPortfolioBaseMinor": 61705429,
+              "undeployedCashBaseMinor": 2000000
+            },
+            {
+              "month": 6,
+              "installmentMinor": 2000000,
+              "deployedCumulativeMinor": 12000000,
+              "postDeployMaxDriftBps": 0,
+              "endOfMonthMaxDriftBps": 10,
+              "investedPortfolioBaseMinor": 64086657,
+              "undeployedCashBaseMinor": 0
+            }
+          ]
+        },
+        "comparison": {
+          "endingValueDeltaDcaMinusLumpSumMinor": -177417,
+          "driftDeltaDcaMinusLumpSumBps": -50
+        }
+      }
+    }
+  ]
+}

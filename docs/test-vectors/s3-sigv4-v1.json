@@ -1,0 +1,218 @@
+{
+  "specVersion": "1.4.0",
+  "contractRef": "docs/V1_4_CONTRACT.md#section-e-lower-friction-encrypted-cloud-sync",
+  "algorithm": "AWS4-HMAC-SHA256",
+  "opaqueVaultIdVector": {
+    "domain": "gildstep-s3-vault",
+    "ledgerId": "7a9e3c1b5d8f204619ab4e7c83d20f51a6c4e9b2d8017f3a5c6e8b9d0f123456",
+    "expectedOpaqueVaultId": "0da42398924bdc8142756bf472aa99b7"
+  },
+  "vectors": [
+    {
+      "id": "s3-get-object-path-style-r2",
+      "description": "Cloudflare R2 path-style GET encrypted op_batch with empty body SHA-256",
+      "providerExample": "Cloudflare R2 (path-style)",
+      "input": {
+        "addressingStyle": "path",
+        "method": "GET",
+        "endpointUrl": "https://acct123456.r2.cloudflarestorage.com",
+        "bucket": "gildstep-vault",
+        "objectKey": "sync/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin",
+        "queryParams": [],
+        "region": "auto",
+        "service": "s3",
+        "accessKeyId": "GILDSTEP_TEST_ACCESS_KEY_01",
+        "secretAccessKey": "gildstep-test-secret-key-v14-do-not-use-in-prod",
+        "amzDate": "20261220T143000Z",
+        "payloadMode": "SHA256",
+        "payloadHex": "",
+        "extraHeaders": {}
+      },
+      "expected": {
+        "requestUrl": "https://acct123456.r2.cloudflarestorage.com/gildstep-vault/sync/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin",
+        "hostHeader": "acct123456.r2.cloudflarestorage.com",
+        "canonicalUri": "/gildstep-vault/sync/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin",
+        "canonicalQueryString": "",
+        "canonicalHeaders": "host:acct123456.r2.cloudflarestorage.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261220T143000Z\n",
+        "signedHeaders": "host;x-amz-content-sha256;x-amz-date",
+        "payloadHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalRequest": "GET\n/gildstep-vault/sync/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin\n\nhost:acct123456.r2.cloudflarestorage.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261220T143000Z\n\nhost;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalRequestSha256": "7330f8450cc5ca20f7abdd17b82350ac7100e7989fd58b8f5c7ef4777fa4d0d6",
+        "credentialScope": "20261220/auto/s3/aws4_request",
+        "stringToSign": "AWS4-HMAC-SHA256\n20261220T143000Z\n20261220/auto/s3/aws4_request\n7330f8450cc5ca20f7abdd17b82350ac7100e7989fd58b8f5c7ef4777fa4d0d6",
+        "signingKeyHex": "a134b545ad2d5bf570ae8e10996f29490e4fd8da39bb302687d754622a6f0385",
+        "signature": "07d958db8b5a46c227c537641cfbb88f4020dba1ed98f0eb821a2f27649d4b28",
+        "authorizationHeader": "AWS4-HMAC-SHA256 Credential=GILDSTEP_TEST_ACCESS_KEY_01/20261220/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=07d958db8b5a46c227c537641cfbb88f4020dba1ed98f0eb821a2f27649d4b28"
+      }
+    },
+    {
+      "id": "s3-put-object-virtual-host-oss",
+      "description": "Aliyun OSS virtual-host PUT encrypted GSOP1 frame with SHA-256 payload digest and content-type",
+      "providerExample": "Aliyun OSS (virtual-host)",
+      "input": {
+        "addressingStyle": "virtual_host",
+        "method": "PUT",
+        "endpointUrl": "https://oss-cn-hangzhou.aliyuncs.com",
+        "bucket": "gildstep-vault",
+        "objectKey": "gildstep/0da42398924bdc8142756bf472aa99b7/operations/op-0002.bin",
+        "queryParams": [],
+        "region": "oss-cn-hangzhou",
+        "service": "s3",
+        "accessKeyId": "GILDSTEP_TEST_ACCESS_KEY_01",
+        "secretAccessKey": "gildstep-test-secret-key-v14-do-not-use-in-prod",
+        "amzDate": "20261220T143512Z",
+        "payloadMode": "SHA256",
+        "payloadHex": "47534f5031000000107b2276657273696f6e223a317ddeadbeefcafebabe0102",
+        "extraHeaders": {
+          "Content-Type": "application/octet-stream"
+        }
+      },
+      "expected": {
+        "requestUrl": "https://gildstep-vault.oss-cn-hangzhou.aliyuncs.com/gildstep/0da42398924bdc8142756bf472aa99b7/operations/op-0002.bin",
+        "hostHeader": "gildstep-vault.oss-cn-hangzhou.aliyuncs.com",
+        "canonicalUri": "/gildstep/0da42398924bdc8142756bf472aa99b7/operations/op-0002.bin",
+        "canonicalQueryString": "",
+        "canonicalHeaders": "content-type:application/octet-stream\nhost:gildstep-vault.oss-cn-hangzhou.aliyuncs.com\nx-amz-content-sha256:431fa0fa9e2d39e1c29dedf12314d49709283cb7a4b39a4d673da7fe6b0c42a6\nx-amz-date:20261220T143512Z\n",
+        "signedHeaders": "content-type;host;x-amz-content-sha256;x-amz-date",
+        "payloadHash": "431fa0fa9e2d39e1c29dedf12314d49709283cb7a4b39a4d673da7fe6b0c42a6",
+        "canonicalRequest": "PUT\n/gildstep/0da42398924bdc8142756bf472aa99b7/operations/op-0002.bin\n\ncontent-type:application/octet-stream\nhost:gildstep-vault.oss-cn-hangzhou.aliyuncs.com\nx-amz-content-sha256:431fa0fa9e2d39e1c29dedf12314d49709283cb7a4b39a4d673da7fe6b0c42a6\nx-amz-date:20261220T143512Z\n\ncontent-type;host;x-amz-content-sha256;x-amz-date\n431fa0fa9e2d39e1c29dedf12314d49709283cb7a4b39a4d673da7fe6b0c42a6",
+        "canonicalRequestSha256": "d36153f993a23731d688743e6227cb3ef19a47219de36db2f08d79bf47293f6f",
+        "credentialScope": "20261220/oss-cn-hangzhou/s3/aws4_request",
+        "stringToSign": "AWS4-HMAC-SHA256\n20261220T143512Z\n20261220/oss-cn-hangzhou/s3/aws4_request\nd36153f993a23731d688743e6227cb3ef19a47219de36db2f08d79bf47293f6f",
+        "signingKeyHex": "769476f2ccbadd230de1bade1b7223fe3d004fb31a78f10a00f06edacff1e0ad",
+        "signature": "dd3fac2e681f57dbe542d78b784e487f9517ab6d5ed9f0502a8b9343b845010f",
+        "authorizationHeader": "AWS4-HMAC-SHA256 Credential=GILDSTEP_TEST_ACCESS_KEY_01/20261220/oss-cn-hangzhou/s3/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=dd3fac2e681f57dbe542d78b784e487f9517ab6d5ed9f0502a8b9343b845010f"
+      }
+    },
+    {
+      "id": "s3-list-objects-v2-query-params-aws",
+      "description": "AWS S3 virtual-host ListObjectsV2 with unsorted query params requiring RFC 3986 encoding of slashes and base64 tokens",
+      "providerExample": "AWS S3 (virtual-host ListObjectsV2)",
+      "input": {
+        "addressingStyle": "virtual_host",
+        "method": "GET",
+        "endpointUrl": "https://s3.us-east-1.amazonaws.com",
+        "bucket": "gildstep-sync-prod",
+        "objectKey": "",
+        "queryParams": [
+          [
+            "prefix",
+            "gildstep/0da42398924bdc8142756bf472aa99b7/"
+          ],
+          [
+            "list-type",
+            "2"
+          ],
+          [
+            "max-keys",
+            "500"
+          ],
+          [
+            "continuation-token",
+            "1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM="
+          ]
+        ],
+        "region": "us-east-1",
+        "service": "s3",
+        "accessKeyId": "GILDSTEP_TEST_ACCESS_KEY_01",
+        "secretAccessKey": "gildstep-test-secret-key-v14-do-not-use-in-prod",
+        "amzDate": "20261220T144000Z",
+        "payloadMode": "SHA256",
+        "payloadHex": "",
+        "extraHeaders": {}
+      },
+      "expected": {
+        "requestUrl": "https://gildstep-sync-prod.s3.us-east-1.amazonaws.com/?continuation-token=1ueGcxLPRx1Tr%2FXYExHnhbYLgveDs2J%2Fwm36Hy4vbOwM%3D&list-type=2&max-keys=500&prefix=gildstep%2F0da42398924bdc8142756bf472aa99b7%2F",
+        "hostHeader": "gildstep-sync-prod.s3.us-east-1.amazonaws.com",
+        "canonicalUri": "/",
+        "canonicalQueryString": "continuation-token=1ueGcxLPRx1Tr%2FXYExHnhbYLgveDs2J%2Fwm36Hy4vbOwM%3D&list-type=2&max-keys=500&prefix=gildstep%2F0da42398924bdc8142756bf472aa99b7%2F",
+        "canonicalHeaders": "host:gildstep-sync-prod.s3.us-east-1.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261220T144000Z\n",
+        "signedHeaders": "host;x-amz-content-sha256;x-amz-date",
+        "payloadHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalRequest": "GET\n/\ncontinuation-token=1ueGcxLPRx1Tr%2FXYExHnhbYLgveDs2J%2Fwm36Hy4vbOwM%3D&list-type=2&max-keys=500&prefix=gildstep%2F0da42398924bdc8142756bf472aa99b7%2F\nhost:gildstep-sync-prod.s3.us-east-1.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261220T144000Z\n\nhost;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalRequestSha256": "eee8ad932cc6d5e6487d333537de72daa4f1328ac6e0fd8631c57703ef7d446f",
+        "credentialScope": "20261220/us-east-1/s3/aws4_request",
+        "stringToSign": "AWS4-HMAC-SHA256\n20261220T144000Z\n20261220/us-east-1/s3/aws4_request\neee8ad932cc6d5e6487d333537de72daa4f1328ac6e0fd8631c57703ef7d446f",
+        "signingKeyHex": "9f79b7dab4972f4190bcf4bc148248abbf4409768b1f99486c13e7695c25888a",
+        "signature": "323093570f5f2539b520efc9821ff59571f97e9df6f083ef76866527403216ab",
+        "authorizationHeader": "AWS4-HMAC-SHA256 Credential=GILDSTEP_TEST_ACCESS_KEY_01/20261220/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=323093570f5f2539b520efc9821ff59571f97e9df6f083ef76866527403216ab"
+      }
+    },
+    {
+      "id": "s3-put-object-unsigned-payload-custom-port",
+      "description": "Custom S3 gateway path-style PUT with explicit non-default port in host header and UNSIGNED-PAYLOAD mode",
+      "providerExample": "MinIO / Custom HTTPS S3 (path-style + custom port)",
+      "input": {
+        "addressingStyle": "path",
+        "method": "PUT",
+        "endpointUrl": "https://s3.example.com:9000",
+        "bucket": "family-vault",
+        "objectKey": "0da42398924bdc8142756bf472aa99b7/checkpoints/cp-0005.bin",
+        "queryParams": [],
+        "region": "us-west-2",
+        "service": "s3",
+        "accessKeyId": "GILDSTEP_TEST_ACCESS_KEY_01",
+        "secretAccessKey": "gildstep-test-secret-key-v14-do-not-use-in-prod",
+        "amzDate": "20261220T144530Z",
+        "payloadMode": "UNSIGNED-PAYLOAD",
+        "payloadHex": "47534f5031000000107b2276657273696f6e223a317ddeadbeefcafebabe0102",
+        "extraHeaders": {
+          "Content-Type": "application/octet-stream"
+        }
+      },
+      "expected": {
+        "requestUrl": "https://s3.example.com:9000/family-vault/0da42398924bdc8142756bf472aa99b7/checkpoints/cp-0005.bin",
+        "hostHeader": "s3.example.com:9000",
+        "canonicalUri": "/family-vault/0da42398924bdc8142756bf472aa99b7/checkpoints/cp-0005.bin",
+        "canonicalQueryString": "",
+        "canonicalHeaders": "content-type:application/octet-stream\nhost:s3.example.com:9000\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:20261220T144530Z\n",
+        "signedHeaders": "content-type;host;x-amz-content-sha256;x-amz-date",
+        "payloadHash": "UNSIGNED-PAYLOAD",
+        "canonicalRequest": "PUT\n/family-vault/0da42398924bdc8142756bf472aa99b7/checkpoints/cp-0005.bin\n\ncontent-type:application/octet-stream\nhost:s3.example.com:9000\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:20261220T144530Z\n\ncontent-type;host;x-amz-content-sha256;x-amz-date\nUNSIGNED-PAYLOAD",
+        "canonicalRequestSha256": "22e2a884139a3c49e8cdcb76d0672e4f4925f96535c254051efed910a2c16c01",
+        "credentialScope": "20261220/us-west-2/s3/aws4_request",
+        "stringToSign": "AWS4-HMAC-SHA256\n20261220T144530Z\n20261220/us-west-2/s3/aws4_request\n22e2a884139a3c49e8cdcb76d0672e4f4925f96535c254051efed910a2c16c01",
+        "signingKeyHex": "c5784dc146702f4ddefcb9de3d8b876640c6fb03de5ce683cfab1f9a840b598b",
+        "signature": "244bbf95ed7a1dd8dd51c24e1ea867bbb2f29a687c78d47fb9ffb6bb68a090ce",
+        "authorizationHeader": "AWS4-HMAC-SHA256 Credential=GILDSTEP_TEST_ACCESS_KEY_01/20261220/us-west-2/s3/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=244bbf95ed7a1dd8dd51c24e1ea867bbb2f29a687c78d47fb9ffb6bb68a090ce"
+      }
+    },
+    {
+      "id": "s3-delete-object-special-chars-prefix",
+      "description": "Virtual-host DELETE verifying RFC 3986 URI encoding of spaces (%20) and plus signs (%2B) in object keys",
+      "providerExample": "Cloudflare R2 / AWS S3 (RFC 3986 special path encoding)",
+      "input": {
+        "addressingStyle": "virtual_host",
+        "method": "DELETE",
+        "endpointUrl": "https://s3.ap-southeast-1.amazonaws.com",
+        "bucket": "gildstep-archive",
+        "objectKey": "my vault/2026+q4/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin",
+        "queryParams": [],
+        "region": "ap-southeast-1",
+        "service": "s3",
+        "accessKeyId": "GILDSTEP_TEST_ACCESS_KEY_01",
+        "secretAccessKey": "gildstep-test-secret-key-v14-do-not-use-in-prod",
+        "amzDate": "20261220T145000Z",
+        "payloadMode": "SHA256",
+        "payloadHex": "",
+        "extraHeaders": {}
+      },
+      "expected": {
+        "requestUrl": "https://gildstep-archive.s3.ap-southeast-1.amazonaws.com/my%20vault/2026%2Bq4/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin",
+        "hostHeader": "gildstep-archive.s3.ap-southeast-1.amazonaws.com",
+        "canonicalUri": "/my%20vault/2026%2Bq4/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin",
+        "canonicalQueryString": "",
+        "canonicalHeaders": "host:gildstep-archive.s3.ap-southeast-1.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261220T145000Z\n",
+        "signedHeaders": "host;x-amz-content-sha256;x-amz-date",
+        "payloadHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalRequest": "DELETE\n/my%20vault/2026%2Bq4/0da42398924bdc8142756bf472aa99b7/operations/op-0001.bin\n\nhost:gildstep-archive.s3.ap-southeast-1.amazonaws.com\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20261220T145000Z\n\nhost;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonicalRequestSha256": "d6446a84cd7164f97e19a8eb1d0e35cd8902e93c4838d81dc4bac46754d3c474",
+        "credentialScope": "20261220/ap-southeast-1/s3/aws4_request",
+        "stringToSign": "AWS4-HMAC-SHA256\n20261220T145000Z\n20261220/ap-southeast-1/s3/aws4_request\nd6446a84cd7164f97e19a8eb1d0e35cd8902e93c4838d81dc4bac46754d3c474",
+        "signingKeyHex": "7458ee2f33b50b3894eabe8c5dd65cb7a3c84d0c3a1242bb2cf72724d73e569c",
+        "signature": "3107161d155e4d16a6bd3890e9592b2a89234759d8de59b2c8b7bf7662a4c4e0",
+        "authorizationHeader": "AWS4-HMAC-SHA256 Credential=GILDSTEP_TEST_ACCESS_KEY_01/20261220/ap-southeast-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=3107161d155e4d16a6bd3890e9592b2a89234759d8de59b2c8b7bf7662a4c4e0"
+      }
+    }
+  ]
+}

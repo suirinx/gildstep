@@ -1,0 +1,394 @@
+{
+  "specVersion": "1.4.0",
+  "contractRef": "docs/V1_4_CONTRACT.md#section-d-6-new-domestic-and-broker-csv-import-presets",
+  "newPresetIds": [
+    "snowball_x",
+    "huatai_cn",
+    "cmb_sec_cn",
+    "citic_cn",
+    "wechat_lct",
+    "danjuan_fund"
+  ],
+  "cases": [
+    {
+      "id": "preset-snowball-x-us-hk-trades",
+      "presetId": "snowball_x",
+      "description": "Snowball X (雪盈证券) US & HK spot trades with commission + platform + regulatory fee summation and 5-digit HK ticker padding",
+      "csv": "成交时间,交易市场,标的类别,股票代码,股票名称,买卖方向,成交数量,成交均价,成交金额,币种,雪盈佣金,平台费,监管费,印花税,订单号\n2026-08-12 21:35:10,美股,正股,US.AAPL,苹果,买入,15,218.40,3276.00,USD,0.99,0.50,0.03,0.00,SBX20260812001\n2026-08-14 10:15:00,港股,正股,700.HK,腾讯控股,卖出,100,388.20,38820.00,HKD,11.65,15.00,4.20,39.00,SBX20260814002",
+      "expectedDetection": {
+        "presetId": "snowball_x",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [
+        {
+          "rowIndex": 0,
+          "eventDate": "2026-08-12",
+          "eventType": "BUY",
+          "symbol": "AAPL",
+          "market": "US",
+          "quantityScaled": 1500000000,
+          "unitPriceScaled": 218400000,
+          "grossAmountMinor": 327600,
+          "feeMinor": 152,
+          "taxMinor": 0,
+          "currency": "USD",
+          "externalTxId": "SBX20260812001",
+          "institutionCode": "SNOWBALL_X"
+        },
+        {
+          "rowIndex": 1,
+          "eventDate": "2026-08-14",
+          "eventType": "SELL",
+          "symbol": "00700",
+          "market": "HK",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 388200000,
+          "grossAmountMinor": 3882000,
+          "feeMinor": 3085,
+          "taxMinor": 3900,
+          "currency": "HKD",
+          "externalTxId": "SBX20260814002",
+          "institutionCode": "SNOWBALL_X"
+        }
+      ],
+      "expectedRejectedRows": []
+    },
+    {
+      "id": "preset-huatai-cn-ashare-buy-sell-div",
+      "presetId": "huatai_cn",
+      "description": "Huatai Securities (华泰涨乐财富通) delivery slip preferring 成交金额 over 发生金额 and summing 净佣金+过户费+规费",
+      "csv": "成交日期,发生时间,证券代码,证券名称,买卖标志,成交价格,成交数量,成交金额,发生金额,净佣金,印花税,过户费,规费,股东代码,资金账号,合同编号,交易所\n20260903,09:42:18,SH600519,贵州茅台,证券买入,1520.00,100,152000.00,-152021.82,19.76,0.00,1.52,0.54,A123456789,88001234,HT202609030001,沪A\n20260918,14:10:05,510300,沪深300ETF,证券卖出,4.125,2000,8250.00,8248.92,1.00,0.00,0.08,0.00,A123456789,88001234,HT202609180002,沪A\n20260925,15:00:00,600519,贵州茅台,红利入账,0.00,0,0.00,2388.20,0.00,0.00,0.00,0.00,A123456789,88001234,HT202609250003,沪A",
+      "expectedDetection": {
+        "presetId": "huatai_cn",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [
+        {
+          "rowIndex": 0,
+          "eventDate": "2026-09-03",
+          "eventType": "BUY",
+          "symbol": "600519",
+          "market": "CN_A",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 1520000000,
+          "grossAmountMinor": 15200000,
+          "feeMinor": 2182,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "HT202609030001",
+          "institutionCode": "HUATAI_CN"
+        },
+        {
+          "rowIndex": 1,
+          "eventDate": "2026-09-18",
+          "eventType": "SELL",
+          "symbol": "510300",
+          "market": "CN_ETF",
+          "quantityScaled": 200000000000,
+          "unitPriceScaled": 4125000,
+          "grossAmountMinor": 825000,
+          "feeMinor": 108,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "HT202609180002",
+          "institutionCode": "HUATAI_CN"
+        },
+        {
+          "rowIndex": 2,
+          "eventDate": "2026-09-25",
+          "eventType": "DIVIDEND",
+          "symbol": "600519",
+          "market": "CN_A",
+          "quantityScaled": 0,
+          "unitPriceScaled": 0,
+          "grossAmountMinor": 238820,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "HT202609250003",
+          "institutionCode": "HUATAI_CN"
+        }
+      ],
+      "expectedRejectedRows": []
+    },
+    {
+      "id": "preset-cmb-sec-cn-delivery-and-deposit",
+      "presetId": "cmb_sec_cn",
+      "description": "China Merchants Securities (招商证券) trade + bank-broker deposit with 佣金+过户费+经手费+证管费 summation",
+      "csv": "发生日期,成交时间,业务标志,证券代码,证券名称,成交均价,成交数量,成交金额,清算金额,佣金,印花税,过户费,经手费,证管费,交收编号,币种\n2026-10-09,09:31:00,银证转入,,,0.00,0,0.00,50000.00,0.00,0.00,0.00,0.00,0.00,CMB20261009001,人民币\n2026-10-09,10:22:15,证券买入,000858.SZ,五粮液,135.60,200,27120.00,-27125.95,4.34,0.00,0.27,0.92,0.42,CMB20261009002,人民币",
+      "expectedDetection": {
+        "presetId": "cmb_sec_cn",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [
+        {
+          "rowIndex": 0,
+          "eventDate": "2026-10-09",
+          "eventType": "DEPOSIT",
+          "symbol": "",
+          "market": null,
+          "quantityScaled": 0,
+          "unitPriceScaled": 0,
+          "grossAmountMinor": 5000000,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "CMB20261009001",
+          "institutionCode": "CMB_SEC_CN"
+        },
+        {
+          "rowIndex": 1,
+          "eventDate": "2026-10-09",
+          "eventType": "BUY",
+          "symbol": "000858",
+          "market": "CN_A",
+          "quantityScaled": 20000000000,
+          "unitPriceScaled": 135600000,
+          "grossAmountMinor": 2712000,
+          "feeMinor": 595,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "CMB20261009002",
+          "institutionCode": "CMB_SEC_CN"
+        }
+      ],
+      "expectedRejectedRows": []
+    },
+    {
+      "id": "preset-citic-cn-ashare-and-bse-920",
+      "presetId": "citic_cn",
+      "description": "CITIC Securities (中信证券) A-share sell with stamp duty + BSE 920xxx preservation",
+      "csv": "交割日期,市场名称,证券代码,证券名称,业务类型,成交数量,成交价格,成交金额,清算金额,标准佣金,印花税,过户费,其他费用,成交编号,币种\n2026/10/15,上海A,600036,招商银行,证券卖出,500,38.40,19200.00,19186.17,3.84,9.60,0.19,0.20,CITIC2026101501,CNY\n2026/10/16,北交所,920002,北交所示范,证券买入,300,18.50,5550.00,-5551.80,1.50,0.00,0.10,0.20,CITIC2026101602,CNY",
+      "expectedDetection": {
+        "presetId": "citic_cn",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [
+        {
+          "rowIndex": 0,
+          "eventDate": "2026-10-15",
+          "eventType": "SELL",
+          "symbol": "600036",
+          "market": "CN_A",
+          "quantityScaled": 50000000000,
+          "unitPriceScaled": 38400000,
+          "grossAmountMinor": 1920000,
+          "feeMinor": 423,
+          "taxMinor": 960,
+          "currency": "CNY",
+          "externalTxId": "CITIC2026101501",
+          "institutionCode": "CITIC_CN"
+        },
+        {
+          "rowIndex": 1,
+          "eventDate": "2026-10-16",
+          "eventType": "BUY",
+          "symbol": "920002",
+          "market": "CN_A",
+          "quantityScaled": 30000000000,
+          "unitPriceScaled": 18500000,
+          "grossAmountMinor": 555000,
+          "feeMinor": 180,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "CITIC2026101602",
+          "institutionCode": "CITIC_CN"
+        }
+      ],
+      "expectedRejectedRows": []
+    },
+    {
+      "id": "preset-wechat-lct-confirmed-pending-redeem",
+      "presetId": "wechat_lct",
+      "description": "WeChat Licaitong (微信理财通) confirmed subscription, pending subscription, and redemption",
+      "csv": "交易时间,确认日期,产品代码,产品名称,交易类型,交易状态,交易金额(元),确认份额,确认净值,手续费(元),理财通单号,分红方式\n2026-11-02 14:10:00,2026-11-03,110011,易方达中小盘,买入,已确认,5000.00,1248.12,4.0000,7.50,WXLCT20261102001,现金分红\n2026-11-05 15:20:00,,000311,景顺长城沪深300,定投,待确认,1000.00,,,0.00,WXLCT20261105002,红利再投\n2026-11-10 10:05:00,2026-11-11,110011,易方达中小盘,取出,已确认,2050.00,500.00,4.1000,10.25,WXLCT20261110003,现金分红",
+      "expectedDetection": {
+        "presetId": "wechat_lct",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [
+        {
+          "rowIndex": 0,
+          "eventDate": "2026-11-03",
+          "eventType": "FUND_SUBSCRIBE_CONFIRM",
+          "symbol": "110011",
+          "market": "CN_OTC_FUND",
+          "quantityScaled": 124812000000,
+          "unitPriceScaled": 4000000,
+          "grossAmountMinor": 500000,
+          "feeMinor": 750,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "WXLCT20261102001",
+          "institutionCode": "WECHAT_LCT"
+        },
+        {
+          "rowIndex": 1,
+          "eventDate": "2026-11-05",
+          "eventType": "FUND_SUBSCRIBE_PENDING",
+          "symbol": "000311",
+          "market": "CN_OTC_FUND",
+          "quantityScaled": 0,
+          "unitPriceScaled": 0,
+          "grossAmountMinor": 100000,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "WXLCT20261105002",
+          "institutionCode": "WECHAT_LCT"
+        },
+        {
+          "rowIndex": 2,
+          "eventDate": "2026-11-11",
+          "eventType": "SELL",
+          "symbol": "110011",
+          "market": "CN_OTC_FUND",
+          "quantityScaled": 50000000000,
+          "unitPriceScaled": 4100000,
+          "grossAmountMinor": 205000,
+          "feeMinor": 1025,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "WXLCT20261110003",
+          "institutionCode": "WECHAT_LCT"
+        }
+      ],
+      "expectedRejectedRows": []
+    },
+    {
+      "id": "preset-danjuan-fund-plan-buy-and-drip",
+      "presetId": "danjuan_fund",
+      "description": "Danjuan / Xueqiu Fund (蛋卷基金 / 雪球基金) plan subscription + DRIP with 6-digit fund padding",
+      "csv": "下单日期,确认日期,基金代码,基金名称,组合名称,交易类型,交易状态,下单金额(元),确认金额(元),确认份额(份),确认净值,手续费(元),蛋卷单号\n2026-11-12,2026-11-13,519736,交银新成长,螺丝钉指数定投,计划买入,确认成功,2000.00,1997.00,665.67,3.0000,3.00,DJ202611120001\n2026-11-20,2026-11-20,161005,富国天惠成长,核心宽基组合,红利再投,确认成功,0.00,156.80,62.72,2.5000,0.00,DJ202611200002",
+      "expectedDetection": {
+        "presetId": "danjuan_fund",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [
+        {
+          "rowIndex": 0,
+          "eventDate": "2026-11-13",
+          "eventType": "FUND_SUBSCRIBE_CONFIRM",
+          "symbol": "519736",
+          "market": "CN_OTC_FUND",
+          "quantityScaled": 66567000000,
+          "unitPriceScaled": 3000000,
+          "grossAmountMinor": 199700,
+          "feeMinor": 300,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "DJ202611120001",
+          "institutionCode": "DANJUAN_FUND"
+        },
+        {
+          "rowIndex": 1,
+          "eventDate": "2026-11-20",
+          "eventType": "DRIP",
+          "symbol": "161005",
+          "market": "CN_OTC_FUND",
+          "quantityScaled": 6272000000,
+          "unitPriceScaled": 2500000,
+          "grossAmountMinor": 15680,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "currency": "CNY",
+          "externalTxId": "DJ202611200002",
+          "institutionCode": "DANJUAN_FUND"
+        }
+      ],
+      "expectedRejectedRows": []
+    },
+    {
+      "id": "fail-closed-snowball-x-options-and-warrant",
+      "presetId": "snowball_x",
+      "description": "Fail-Closed: Snowball X option & warrant rows MUST be rejected with UNSUPPORTED_ASSET (never enter spot ledger)",
+      "csv": "成交时间,交易市场,标的类别,股票代码,股票名称,买卖方向,成交数量,成交均价,成交金额,币种,雪盈佣金,平台费,监管费,印花税,订单号\n2026-08-20 22:00:00,美股,OPT,AAPL 261218C00230000,AAPL Call 期权,买入,2,4.50,900.00,USD,1.30,0.60,0.02,0.00,SBXOPT001\n2026-08-21 11:00:00,港股,窝轮,28123.HK,腾讯摩通购轮,买入,10000,0.18,1800.00,HKD,5.00,15.00,0.20,0.00,SBXWAR002",
+      "expectedDetection": {
+        "presetId": "snowball_x",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [],
+      "expectedRejectedRows": [
+        {
+          "rowIndex": 0,
+          "errorCode": "UNSUPPORTED_ASSET",
+          "errorField": "assetType"
+        },
+        {
+          "rowIndex": 1,
+          "errorCode": "UNSUPPORTED_ASSET",
+          "errorField": "assetType"
+        }
+      ]
+    },
+    {
+      "id": "fail-closed-huatai-margin-short-and-collateral",
+      "presetId": "huatai_cn",
+      "description": "Fail-Closed: Huatai margin short-selling (融券卖出) and collateral transfer (担保品划转) MUST be rejected",
+      "csv": "成交日期,发生时间,证券代码,证券名称,买卖标志,成交价格,成交数量,成交金额,发生金额,净佣金,印花税,过户费,规费,股东代码,资金账号,合同编号,交易所\n20260928,10:05:00,600519,贵州茅台,融券卖出,1500.00,100,150000.00,149820.00,30.00,150.00,1.50,0.50,A123456789,88001234,HTMRG001,沪A\n20260929,11:20:00,600519,贵州茅台,担保品划转,0.00,100,0.00,0.00,0.00,0.00,0.00,0.00,A123456789,88001234,HTCOL002,沪A",
+      "expectedDetection": {
+        "presetId": "huatai_cn",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [],
+      "expectedRejectedRows": [
+        {
+          "rowIndex": 0,
+          "errorCode": "UNSUPPORTED_ASSET",
+          "errorField": "eventType"
+        },
+        {
+          "rowIndex": 1,
+          "errorCode": "UNSUPPORTED_EVENT_TYPE",
+          "errorField": "eventType"
+        }
+      ]
+    },
+    {
+      "id": "fail-closed-danjuan-swap-and-wechat-cancelled",
+      "presetId": "danjuan_fund",
+      "description": "Fail-Closed: Danjuan ambiguous multi-leg rebalance swap (组合调仓) and cancelled order (已撤单) MUST be rejected",
+      "csv": "下单日期,确认日期,基金代码,基金名称,组合名称,交易类型,交易状态,下单金额(元),确认金额(元),确认份额(份),确认净值,手续费(元),蛋卷单号\n2026-11-22,2026-11-23,519736,交银新成长,螺丝钉指数定投,组合调仓,确认成功,1000.00,1000.00,333.33,3.0000,0.00,DJREBAL001\n2026-11-24,,161005,富国天惠成长,核心宽基组合,计划买入,已撤单,1500.00,0.00,0.00,0.00,0.00,DJCANC002",
+      "expectedDetection": {
+        "presetId": "danjuan_fund",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [],
+      "expectedRejectedRows": [
+        {
+          "rowIndex": 0,
+          "errorCode": "UNSUPPORTED_INCOMPLETE_ENTRY",
+          "errorField": "eventType"
+        },
+        {
+          "rowIndex": 1,
+          "errorCode": "UNSUPPORTED_EVENT_TYPE",
+          "errorField": "status"
+        }
+      ]
+    },
+    {
+      "id": "fail-closed-cmb-unsupported-currency-and-bad-date",
+      "presetId": "cmb_sec_cn",
+      "description": "Fail-Closed: CMB Securities row with non-fiat USDT currency and invalid calendar date MUST be rejected",
+      "csv": "发生日期,成交时间,业务标志,证券代码,证券名称,成交均价,成交数量,成交金额,清算金额,佣金,印花税,过户费,经手费,证管费,交收编号,币种\n2026-10-20,10:00:00,证券买入,000858,五粮液,135.00,100,13500.00,-13505.00,5.00,0.00,0.00,0.00,0.00,CMBBAD001,USDT\n2026-02-30,10:05:00,证券买入,000858,五粮液,135.00,100,13500.00,-13505.00,5.00,0.00,0.00,0.00,0.00,CMBBAD002,CNY",
+      "expectedDetection": {
+        "presetId": "cmb_sec_cn",
+        "confidence": "high"
+      },
+      "expectedNormalizedRows": [],
+      "expectedRejectedRows": [
+        {
+          "rowIndex": 0,
+          "errorCode": "UNSUPPORTED_CURRENCY",
+          "errorField": "currency"
+        },
+        {
+          "rowIndex": 1,
+          "errorCode": "INVALID_DATE",
+          "errorField": "eventDate"
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -24,19 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Send
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -141,7 +130,7 @@ fun BrokerConnectScreen(
     var checked by remember(importKeys) { mutableStateOf(!checking) }
     var block by remember(importKeys) { mutableStateOf<String?>(null) }
     LaunchedEffect(importKeys) {
-        if (checking && provider != null) {
+        if (checking) {
             block = viewModel.brokerImportBlock(provider)
             checked = true
         }
@@ -238,7 +227,7 @@ fun BrokerConnectScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -250,7 +239,7 @@ fun BrokerConnectScreen(
                         onClick = { viewModel.refreshConnectionStatuses() },
                         modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.accent)
+                        Icon(GildstepIcons.Refresh, contentDescription = null, tint = colors.accent)
                     }
                 },
             )
@@ -294,7 +283,7 @@ fun BrokerConnectScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = if (state.brokerReadOnlyLock) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                imageVector = if (state.brokerReadOnlyLock) GildstepIcons.Lock else GildstepIcons.LockOpen,
                                 contentDescription = null,
                                 tint = if (state.brokerReadOnlyLock) colors.statusOk else colors.statusWarn,
                                 modifier = Modifier.size(20.dp),
@@ -359,7 +348,7 @@ fun BrokerConnectScreen(
                                         border = BorderStroke(1.dp, colors.statusWarn),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusWarn),
                                     ) {
-                                        Icon(Icons.Rounded.LockOpen, null, modifier = Modifier.size(16.dp))
+                                        Icon(GildstepIcons.LockOpen, null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(if (isZh) "开启实盘交易 (Beta)" else "Unlock Live Trading (Beta)")
                                     }
@@ -372,7 +361,7 @@ fun BrokerConnectScreen(
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = colors.statusOk, contentColor = colors.onAccent),
                                     ) {
-                                        Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp))
+                                        Icon(GildstepIcons.Lock, null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(if (isZh) "切回只读" else "Re-Lock Read-Only")
                                     }
@@ -620,7 +609,7 @@ fun BrokerConnectScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                             ) {
-                                Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.OpenInBrowser, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (isZh) "前往嘉信官方页面授权" else "Authorize in Browser")
                             }
@@ -695,7 +684,7 @@ fun BrokerConnectScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                                 ) {
-                                    Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
+                                    Icon(GildstepIcons.Sync, null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(if (isZh) "拉取账户与委托" else "Fetch Accounts")
                                 }
@@ -1080,7 +1069,7 @@ fun BrokerConnectScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, colors.borderStrong),
                             ) {
-                                Icon(Icons.Rounded.PhoneAndroid, null, modifier = Modifier.size(16.dp), tint = colors.inkPrimary)
+                                Icon(GildstepIcons.PhoneAndroid, null, modifier = Modifier.size(16.dp), tint = colors.inkPrimary)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (canCopyCurrentSessionSymbol) {
@@ -1457,7 +1446,7 @@ fun BrokerConnectScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, colors.accentBorder),
                                 ) {
-                                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp), tint = colors.accent)
+                                    Icon(GildstepIcons.Search, null, modifier = Modifier.size(18.dp), tint = colors.accent)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(if (isZh) "查价" else "Quote", color = colors.accent)
                                 }
@@ -1670,7 +1659,7 @@ fun BrokerConnectScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
                                 ) {
-                                    Icon(Icons.Rounded.Send, null, modifier = Modifier.size(18.dp))
+                                    Icon(GildstepIcons.Send, null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = when {
@@ -1707,7 +1696,7 @@ fun BrokerConnectScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(
-                                        Icons.Rounded.CheckCircle,
+                                        GildstepIcons.CheckCircle,
                                         null,
                                         tint = if (receipt.isVerifiedFilledExecution) colors.statusOk else colors.accent,
                                         modifier = Modifier.size(18.dp),
@@ -2040,7 +2029,7 @@ fun BrokerConnectScreen(
         AlertDialog(
             onDismissRequest = { showUnlockConfirmDialog = false },
             containerColor = colors.card,
-            icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
+            icon = { Icon(GildstepIcons.WarningAmber, null, tint = colors.statusWarn) },
             title = { Text(if (isZh) "开启实盘交易？" else "Unlock Live Order Placement?", color = colors.inkPrimary) },
             text = {
                 Text(
@@ -2097,7 +2086,7 @@ fun BrokerConnectScreen(
         AlertDialog(
             onDismissRequest = { showSubmitConfirmDialog = false },
             containerColor = colors.card,
-            icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusDanger) },
+            icon = { Icon(GildstepIcons.WarningAmber, null, tint = colors.statusDanger) },
             title = { Text(if (isZh) "二次确认：提交真实券商委托" else "Confirm Live Broker Order", color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2151,7 +2140,7 @@ fun BrokerConnectScreen(
         AlertDialog(
             onDismissRequest = { viewModel.dismissPendingIbkrReply() },
             containerColor = colors.card,
-            icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
+            icon = { Icon(GildstepIcons.WarningAmber, null, tint = colors.statusWarn) },
             title = { Text(if (isZh) "盈透风控确认提示" else "IBKR Order Confirmation Prompt", color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2324,7 +2313,7 @@ private fun WorkingOrdersSectionCard(
                             border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.6f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
                         ) {
-                            Icon(Icons.Rounded.Cancel, null, modifier = Modifier.size(14.dp))
+                            Icon(GildstepIcons.Cancel, null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(if (isZh) "撤单" else "Cancel", style = MaterialTheme.typography.labelSmall)
                         }

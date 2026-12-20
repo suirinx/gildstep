@@ -722,6 +722,7 @@
     "triggersHeading": "失效条件触发器 ({{count}})"
   },
   "providerOllama": "本地大模型服务（127.0.0.1）",
+  "providerApiKey": "直连大模型 API Key",
   "thesisDrift": {
     "empty": "该标的累计生成 2 份及以上本地研报后，将展示观点立场与评分演变时间轴。",
     "flipsCount": "立场切换：{{count}} 次",

@@ -32,7 +32,8 @@ export const ALL_RENDERER_NAMESPACES = [
   'checkin',
   'obligationDialogs',
   'shareCard',
-  'shortTerm'
+  'shortTerm',
+  'v14'
 ] as const
 
 export interface LazyRendererI18nController {

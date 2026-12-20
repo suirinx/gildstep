@@ -50,6 +50,7 @@ export type SyncTransportErrorCode =
   | 'INVALID_ADMIN_SIGNATURE'
   | 'LOCKED'
   | 'DB_READONLY'
+  | 'DEMO_MODE_SYNC_BLOCKED'
 
 export class SyncTransportError extends Error {
   public readonly code: SyncTransportErrorCode

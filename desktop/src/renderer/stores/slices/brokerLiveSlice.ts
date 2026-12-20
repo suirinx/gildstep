@@ -140,7 +140,15 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
           set((s) => {
             const next = { ...s.brokerLiveQuotes }
             for (const q of quotes) {
-              next[`${q.provider}:${q.symbol.toUpperCase()}`] = q
+              const k = `${q.provider}:${q.symbol.toUpperCase()}`
+              delete next[k]
+              next[k] = q
+            }
+            const keys = Object.keys(next)
+            if (keys.length > 120) {
+              for (const oldKey of keys.slice(0, keys.length - 120)) {
+                delete next[oldKey]
+              }
             }
             return { brokerLiveQuotes: next, brokerLiveError: null }
           })

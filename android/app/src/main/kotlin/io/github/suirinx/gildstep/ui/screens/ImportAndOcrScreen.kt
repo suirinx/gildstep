@@ -1,5 +1,10 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -22,11 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.importer.BuiltinCsvPresetId
+import io.github.suirinx.gildstep.domain.importer.CsvSampleTemplates
 import io.github.suirinx.gildstep.domain.importer.OcrCandidateRecord
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -146,7 +147,7 @@ fun ImportAndOcrScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -230,7 +231,7 @@ fun ImportAndOcrScreen(
                                 contentColor = colors.onAccent,
                             ),
                         ) {
-                            Icon(Icons.Rounded.DocumentScanner, null)
+                            Icon(GildstepIcons.DocumentScanner, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.import_pick_image))
                         }
@@ -249,7 +250,7 @@ fun ImportAndOcrScreen(
                             border = BorderStroke(1.dp, colors.accentBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                         ) {
-                            Icon(Icons.Rounded.Collections, null)
+                            Icon(GildstepIcons.Collections, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(if (isZh) "多张持仓截图批量识别与对账" else "Batch Multi-Screenshot Holdings Diff")
                         }
@@ -257,15 +258,18 @@ fun ImportAndOcrScreen(
                 }
             }
 
-            // 2. Full Broker CSV / TSV Presets (P0-07: off-UI-thread, zero rememberSaveable ByteArray!)
+            // 2. Full Broker CSV / TSV Presets (18 Built-In Presets + Sample CSV Template Preview/Copy)
             if (activeTab == "csv") {
                 item {
+                    var previewTemplatePreset by rememberSaveable { mutableStateOf(BuiltinCsvPresetId.SNOWBALL_X) }
+                    var copiedNotice by rememberSaveable { mutableStateOf(false) }
+
                     SectionCard(
                         title = stringResource(R.string.import_csv_card_title),
                         subtitle = if (isZh) {
-                            "富途 · 老虎 · 盈透 · 嘉信 · 东方财富 · 同花顺 · A股交割单 · 天天基金 · 支付宝 · OKX · 币安"
+                            "支持 18 套预设：雪盈 · 华泰 · 招商 · 中信 · 微信理财通 · 蛋卷基金 · 富途 · 老虎 · 盈透 · 嘉信 · 东方财富 · 同花顺 · 天天 · 支付宝 · OKX · 币安"
                         } else {
-                            "Futu · Tiger · IBKR · Schwab · Eastmoney · Tonghuashun · CN Broker · Tiantian · Alipay · OKX · Binance"
+                            "18 Presets: Snowball X · Huatai · CMB · CITIC · WeChat LCT · Danjuan · Futu · Tiger · IBKR · Schwab · Eastmoney · 10jqka · Tiantian · Alipay · OKX · Binance"
                         },
                     ) {
                         if (state.isParsingCsv || state.isCommittingBatch) {
@@ -290,7 +294,7 @@ fun ImportAndOcrScreen(
                             border = BorderStroke(1.dp, colors.accentBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                         ) {
-                            Icon(Icons.Rounded.UploadFile, null)
+                            Icon(GildstepIcons.UploadFile, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.import_pick_csv))
                         }
@@ -307,6 +311,58 @@ fun ImportAndOcrScreen(
                                     )
                                 },
                                 labelProvider = { localizedCsvPreset(it, isZh) },
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = if (isZh) "示例 CSV 模板预览与复制（全部 18 套）" else "Sample CSV Templates (All 18 Presets)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SegmentedPillBar(
+                            items = BuiltinCsvPresetId.entries,
+                            selectedItem = previewTemplatePreset,
+                            onSelect = {
+                                previewTemplatePreset = it
+                                copiedNotice = false
+                            },
+                            labelProvider = { localizedCsvPreset(it, isZh) },
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val sampleText = CsvSampleTemplates.sampleCsvFor(previewTemplatePreset)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = sampleText,
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("gildstep_sample_csv", sampleText))
+                                copiedNotice = true
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(GildstepIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (copiedNotice) {
+                                    if (isZh) "已复制示例 CSV 模板" else "Sample CSV Copied"
+                                } else {
+                                    if (isZh) "复制示例 CSV 模板" else "Copy Sample CSV Template"
+                                },
                             )
                         }
                     }
@@ -546,7 +602,7 @@ fun ImportAndOcrScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "${item.row.businessDate} · ${localizedEventType(item.row.eventType, isZh)} · ${item.row.symbol ?: ""}".trimEnd(' ', '·'),
+                                    text = "${item.row.businessDate} · ${localizedEventType(item.row.eventType, isZh)} · ${item.row.symbol}".trimEnd(' ', '·'),
                                     style = GildstepType.tabularLabel,
                                     color = if (item.isDuplicate) colors.inkMuted else colors.inkPrimary,
                                     modifier = Modifier.weight(1f),

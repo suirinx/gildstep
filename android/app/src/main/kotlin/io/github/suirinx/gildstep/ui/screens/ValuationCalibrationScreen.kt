@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -20,11 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -113,7 +110,7 @@ fun ValuationCalibrationScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -127,7 +124,7 @@ fun ValuationCalibrationScreen(
                             .size(48.dp)
                             .testTag("btn_add_deviation_sample"),
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = if (isZh) "登记核验样本" else "Log sample", tint = colors.accent)
+                        Icon(GildstepIcons.Add, contentDescription = if (isZh) "登记核验样本" else "Log sample", tint = colors.accent)
                     }
                 },
             )
@@ -218,7 +215,7 @@ fun ValuationCalibrationScreen(
                                 )
                             }
                             Icon(
-                                imageVector = if (diagnosticExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                imageVector = if (diagnosticExpanded) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                                 contentDescription = null,
                                 tint = colors.inkMuted,
                             )

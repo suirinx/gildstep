@@ -7,7 +7,7 @@
 See your investments, cash and recurring plans in one place.
 
 [![Release](https://img.shields.io/github/v/release/suirinx/gildstep?style=flat-square&color=d6b872&label=Release)](https://github.com/suirinx/gildstep/releases/latest)
-[![Windows CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/ci.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/suirinx/gildstep/actions/workflows/ci.yml)
+[![Desktop CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/ci.yml?branch=main&style=flat-square&label=Desktop%20CI)](https://github.com/suirinx/gildstep/actions/workflows/ci.yml)
 [![Android CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/android-ci.yml?branch=main&style=flat-square&label=Android%20CI)](https://github.com/suirinx/gildstep/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-75b89a?style=flat-square)](./LICENSE)
 [![Privacy: Local-First](https://img.shields.io/badge/Privacy-Local--First-14191b?style=flat-square)](./PRIVACY.md)
@@ -24,13 +24,13 @@ A transfer from savings and a dividend can both make your balance go up. Gildste
 
 > Looking for dedicated credit card statement tracking and due-date reminders? Credit card management has been extracted into our standalone sister app **CardStep (卡阶 · CardStep)** so Gildstep stays focused on investment portfolios and personal net worth.
 
-### Start with one holding
+### Start with one holding — or try the isolated demo first
 
-1. Choose a base currency and add an account. Enter opening positions if you don’t have your full trading history.
-2. Import a statement and review the entries before saving. You can also add a trade on your phone as it happens.
-3. Open the overview to see your allocation and returns. Each quote shows its source and freshness, and missing prices are highlighted with a one-click jump to review or fill them in.
+1. **Try Demo Portfolio** in one click from the welcome screen to explore multi-market analytics, dividend forecasts, and stress tests inside a physically separated demo database without touching your real books.
+2. Or choose a base currency, add an account, and import statements from **18 built-in broker & fund CSV presets** (with sample CSV templates) or enter trades with **Natural Language Quick Entry** and review every parsed draft before saving.
+3. Open **Overview** and **Deep Analytics** to compare TWRR vs annualized MWRR (XIRR) against S&P 500, Nasdaq-100, and CSI 300, inspect exact 3-factor attribution (Price + FX + Net Dividends - Fees), organize holdings with **Strategy Tags & Goal Buckets**, and test What-If market shocks or Lump-Sum vs DCA schedules.
 
-Windows and Android each work on their own. No sign-up is required, and you can keep records offline. Your ledger stays on your device by default. Turn on end-to-end encrypted sync to use both devices, see sync progress per device or folder, and resume if a sync is interrupted. Before switching devices, export an encrypted backup and keep the passphrase somewhere safe.
+Windows, macOS, and Android each work offline on their own with no sign-up required. Your ledger stays on your device by default. When you want end-to-end encrypted sync across devices, pick your local **Google Drive**, **OneDrive**, **iCloud Drive**, or **Dropbox** folder — or configure an **S3-compatible bucket** (Cloudflare R2, Aliyun OSS, Tencent COS, AWS S3, MinIO) — using **Locked Snapshot Overwrite Mode** (`gildstep-sync-snapshot.gsenc`): every push or pull shows a mandatory confirmation preview, automatically saves a local recovery backup first, and keeps **Broker API accounts listed and protected separately**.
 
 ### Desktop showcase
 
@@ -70,9 +70,11 @@ Windows and Android each work on their own. No sign-up is required, and you can 
 | :--- | :--- | :--- |
 | **Windows Installer** | Windows 10 / 11 (x64) | Standard setup wizard on the [releases page](https://github.com/suirinx/gildstep/releases/latest) |
 | **Windows Portable** | Windows 10 / 11 (x64) | Single executable tuned for fast launch without installation; updates open the verified download folder |
-| **Android 64-bit APK (Recommended)** | Android 8.0+ (`arm64-v8a`) | Compact ~18.2 MB build with full offline OCR and optional encrypted sync; 32-bit and universal APKs are also on the releases page |
+| **macOS Apple Silicon** | macOS 13+ (`arm64` `.dmg`) | Native Apple Silicon build with macOS menus and `Cmd+,` shortcuts |
+| **macOS Intel** | macOS 13+ (`x64` `.dmg`) | Native Intel Mac build on the [releases page](https://github.com/suirinx/gildstep/releases/latest) |
+| **Android 64-bit APK (Recommended)** | Android 8.0+ (`arm64-v8a`) | Compact build with full offline OCR and optional encrypted cloud/S3 sync; 32-bit and universal APKs are also on the releases page |
 
-In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and automatically match, verify and install updates. Desktop also includes a built-in **Smart Steward** and optional guarded local MCP collaboration for historical ledger contradiction checks, beginner portfolio checkups, and one-click undo rollback.
+In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and automatically match, verify and install updates. The built-in **Smart Steward** supports optional Direct HTTPS API Keys (OpenAI-compatible, Anthropic, Gemini — encrypted strictly in your OS secure vault), local CLI assistants, switchable **Full Data Sharing** vs **Redacted Summary** modes, scheduled **Weekly Patrol Briefs**, and guarded local MCP collaboration with one-click undo rollback.
 
 ## Connecting a broker
 

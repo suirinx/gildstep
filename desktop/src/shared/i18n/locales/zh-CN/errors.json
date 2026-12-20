@@ -43,6 +43,9 @@
     "AGENT_RUN_IN_PROGRESS": "本地分析正在进行中，请等待分析完成。",
     "IO_ERROR": "文件读写失败，请检查文件权限及磁盘剩余空间。",
     "CANCELLED": "操作已取消。",
+    "DEMO_MODE_SYNC_BLOCKED": "演示沙盒模式下已强制禁止多端同步，防止污染真实数据。",
+    "DEMO_MODE_BROKER_BLOCKED": "演示沙盒模式下已禁止券商直连操作。",
+    "OVERWRITE_CONFIRMATION_REQUIRED": "执行快照覆盖同步前必须经过用户明确确认。",
     "INTERNAL_ERROR": "操作未能完成，请先核对当前状态再重试。"
   }
 }

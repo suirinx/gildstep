@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,22 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddCircleOutline
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.DonutLarge
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.ShowChart
-import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -134,6 +120,8 @@ fun OverviewScreen(
     onOpenPortfolioComposition: () -> Unit = {},
     onOpenFindFund: () -> Unit = {},
     onOpenValuationCalibration: () -> Unit = {},
+    onOpenDeepAnalytics: () -> Unit = {},
+    onOpenAiSteward: () -> Unit = {},
     onSelectHolding: (ComputedHolding) -> Unit = {},
     onEditHolding: ((ComputedHolding) -> Unit)? = null,
     onDeleteHolding: ((ComputedHolding) -> Unit)? = null,
@@ -189,7 +177,7 @@ fun OverviewScreen(
                                 contentColor = colors.onAccent,
                             ),
                         ) {
-                            Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null)
+                            Icon(GildstepIcons.AccountBalanceWallet, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.onboard_action_add_holding))
                         }
@@ -204,7 +192,7 @@ fun OverviewScreen(
                             border = BorderStroke(1.dp, colors.borderStrong),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         ) {
-                            Icon(Icons.Rounded.AddCircleOutline, contentDescription = null)
+                            Icon(GildstepIcons.AddCircleOutline, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.onboard_action_record_trade))
                         }
@@ -219,9 +207,29 @@ fun OverviewScreen(
                             border = BorderStroke(1.dp, colors.borderStrong),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         ) {
-                            Icon(Icons.Rounded.DocumentScanner, contentDescription = null)
+                            Icon(GildstepIcons.DocumentScanner, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.onboard_action_import_records))
+                        }
+                        if (!state.isDemoMode) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.enterDemoMode() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_empty_enter_demo"),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.accentSoft,
+                                    contentColor = colors.accent,
+                                ),
+                            ) {
+                                Icon(GildstepIcons.Science, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (isZh) "一键体验演示账本" else "Try Demo Sandbox")
+                            }
                         }
                     }
                 }
@@ -282,7 +290,7 @@ fun OverviewScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.WarningAmber,
+                                    imageVector = GildstepIcons.WarningAmber,
                                     contentDescription = null,
                                     tint = colors.statusWarn,
                                 )
@@ -292,7 +300,7 @@ fun OverviewScreen(
                                     color = colors.inkPrimary,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Icon(Icons.Rounded.ChevronRight, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.ChevronRight, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -320,7 +328,7 @@ fun OverviewScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.WarningAmber,
+                                    imageVector = GildstepIcons.WarningAmber,
                                     contentDescription = null,
                                     tint = colors.statusWarn,
                                     modifier = Modifier.size(20.dp),
@@ -343,7 +351,7 @@ fun OverviewScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Icon(Icons.Rounded.ChevronRight, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.ChevronRight, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -359,24 +367,43 @@ fun OverviewScreen(
                     ) {
                         ValuationQuickActionChip(
                             label = if (isZh) "持仓构成" else "Composition",
-                            icon = Icons.Rounded.DonutLarge,
+                            icon = GildstepIcons.DonutLarge,
                             onClick = onOpenPortfolioComposition,
                             testTag = "pill_quick_composition",
                             modifier = Modifier.weight(1f),
                         )
                         ValuationQuickActionChip(
-                            label = if (isZh) "正式收益" else "Returns",
-                            icon = Icons.Rounded.ShowChart,
-                            onClick = onOpenReturns,
+                            label = if (isZh) "深度分析" else "Analytics",
+                            icon = GildstepIcons.ShowChart,
+                            onClick = onOpenDeepAnalytics,
                             testTag = "pill_quick_official_returns",
                             modifier = Modifier.weight(1f),
                         )
                         ValuationQuickActionChip(
-                            label = if (isZh) "添持仓" else "Add Holding",
-                            icon = Icons.Rounded.Search,
-                            onClick = onOpenFindFund,
-                            testTag = "pill_quick_find_fund",
+                            label = if (isZh) "智能管家" else "Steward",
+                            icon = GildstepIcons.AutoAwesome,
+                            onClick = onOpenAiSteward,
+                            testTag = "pill_quick_ai_steward",
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // Synced Smart Steward Weekly Brief Card (when synced or in Demo Sandbox)
+                state.latestAiBrief?.let { brief ->
+                    item(key = "mod_synced_ai_weekly_brief") {
+                        SyncedWeeklyBriefCard(
+                            brief = brief,
+                            privacyMasked = privacyMasked,
+                            isZh = isZh,
+                            onActionClick = { target ->
+                                when (target) {
+                                    "analytics", "income" -> onOpenDeepAnalytics()
+                                    "holdings" -> onOpenHoldings()
+                                    else -> onOpenAiSteward()
+                                }
+                            },
+                            modifier = Modifier.clickable(onClick = onOpenAiSteward),
                         )
                     }
                 }
@@ -479,7 +506,7 @@ fun OverviewScreen(
                                                 color = colors.sageAccent,
                                                 autoResize = true,
                                             )
-                                            Icon(Icons.Rounded.ChevronRight, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+                                            Icon(GildstepIcons.ChevronRight, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
                                         }
                                     },
                                 ) {
@@ -558,7 +585,7 @@ fun OverviewScreen(
                                                 modifier = Modifier.size(40.dp),
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.SwapVert,
+                                                    imageVector = GildstepIcons.SwapVert,
                                                     contentDescription = if (isZh) "切换排序" else "Toggle sort",
                                                     tint = colors.inkSecondary,
                                                 )
@@ -570,7 +597,7 @@ fun OverviewScreen(
                                                     .testTag("btn_valuation_add_holding"),
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Add,
+                                                    imageVector = GildstepIcons.Add,
                                                     contentDescription = if (isZh) "添加持仓或找基金" else "Add holding",
                                                     tint = colors.accent,
                                                 )
@@ -698,7 +725,7 @@ fun OverviewScreen(
                                                             modifier = Modifier.size(36.dp),
                                                         ) {
                                                             Icon(
-                                                                Icons.Rounded.MoreVert,
+                                                                GildstepIcons.MoreVert,
                                                                 contentDescription = if (isZh) "持仓操作" else "Holding actions",
                                                                 tint = colors.inkMuted,
                                                                 modifier = Modifier.size(18.dp),
@@ -713,7 +740,7 @@ fun OverviewScreen(
                                                                 onEditHolding?.let { editCb ->
                                                                     DropdownMenuItem(
                                                                         text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
-                                                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                                                        leadingIcon = { Icon(GildstepIcons.Edit, null, tint = colors.accent) },
                                                                         onClick = {
                                                                             menuExpanded = false
                                                                             editCb(h)
@@ -723,7 +750,7 @@ fun OverviewScreen(
                                                                 onDeleteHolding?.let { delCb ->
                                                                     DropdownMenuItem(
                                                                         text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
-                                                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                                                                        leadingIcon = { Icon(GildstepIcons.Delete, null, tint = colors.statusDanger) },
                                                                         onClick = {
                                                                             menuExpanded = false
                                                                             delCb(h)
@@ -752,7 +779,7 @@ fun OverviewScreen(
                                                     if (isZh) "查看全部 ${filteredHoldings.size} 项持仓" else "View All ${filteredHoldings.size} Holdings",
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(18.dp))
+                                                Icon(GildstepIcons.ChevronRight, null, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                     }
@@ -825,7 +852,7 @@ fun OverviewScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.HealthAndSafety,
+                                        imageVector = GildstepIcons.HealthAndSafety,
                                         contentDescription = null,
                                         tint = colors.statusWarn,
                                         modifier = Modifier.size(22.dp),
@@ -846,7 +873,7 @@ fun OverviewScreen(
                                         backgroundColor = colors.statusWarnSoft,
                                     )
                                     Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
+                                        imageVector = GildstepIcons.ChevronRight,
                                         contentDescription = null,
                                         tint = colors.inkMuted,
                                     )
@@ -1087,7 +1114,7 @@ private fun HeroNetWorthCard(
                             color = colors.accent,
                         )
                         Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
+                            imageVector = GildstepIcons.ChevronRight,
                             contentDescription = null,
                             tint = colors.accent,
                             modifier = Modifier.size(16.dp),
@@ -1263,7 +1290,7 @@ private fun DualLensValuationAndReturnsCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
-                        Icon(Icons.Rounded.ChevronRight, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.ChevronRight, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1300,7 +1327,7 @@ private fun DualLensValuationAndReturnsCard(
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.accent,
                         )
-                        Icon(Icons.Rounded.ChevronRight, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                        Icon(GildstepIcons.ChevronRight, null, tint = colors.accent, modifier = Modifier.size(16.dp))
                     }
                 }
                 Row(
@@ -1393,7 +1420,7 @@ private fun MarketHubEntryBanner(
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Explore,
+                    imageVector = GildstepIcons.Explore,
                     contentDescription = null,
                     tint = colors.accent,
                     modifier = Modifier.size(22.dp),
@@ -1414,7 +1441,7 @@ private fun MarketHubEntryBanner(
                 }
             }
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = GildstepIcons.ChevronRight,
                 contentDescription = null,
                 tint = colors.accent,
             )
@@ -1456,7 +1483,7 @@ private fun MetricMiniTile(
                 )
                 if (onClick != null) {
                     Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
+                        imageVector = GildstepIcons.ChevronRight,
                         contentDescription = null,
                         tint = colors.inkMuted,
                         modifier = Modifier.size(13.dp),

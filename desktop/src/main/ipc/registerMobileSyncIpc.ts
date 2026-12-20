@@ -19,27 +19,44 @@ import type { ProfileManager } from '../db/profiles'
 import type { RepositoryWriteGate } from '../db/repositories'
 import { GuardIpcError, type SecurityGuard } from '../security/guard'
 import type { IpcRegisterFn } from './registerIpc'
-import {
-  SYNC_V1_CHANNELS,
-  type DesktopSyncRuntime,
-  type DesktopSyncV1Status,
-  type DesktopTailscaleProbeSummary
+import type {
+  DesktopSyncRuntime,
+  DesktopSyncV1Status,
+  DesktopTailscaleProbeSummary
 } from './syncRuntimeBridge'
-import {
-  SyncTransportError,
-  type ConflictResolutionDecision,
-  type SyncConflictRecord,
-  type SyncRunSummary,
-  type SyncTransportId,
-  type TrustedDeviceRecord
+import type {
+  ConflictResolutionDecision,
+  SyncConflictRecord,
+  SyncRunSummary,
+  SyncTransportId,
+  TrustedDeviceRecord
 } from '../services/sync'
+
+const SYNC_V1_CHANNELS = {
+  GET_STATUS: 'syncV1:getStatus',
+  SYNC_NOW: 'syncV1:syncNow',
+  LIST_CONFLICTS: 'syncV1:listConflicts',
+  RESOLVE_CONFLICT: 'syncV1:resolveConflict',
+  LIST_TRUSTED_DEVICES: 'syncV1:listTrustedDevices',
+  REVOKE_DEVICE: 'syncV1:revokeDevice',
+  PROBE_TAILSCALE: 'syncV1:probeTailscale',
+  START_TAILSCALE_PAIRING: 'syncV1:startTailscalePairing',
+  GET_PAIRING_SAS: 'syncV1:getPairingSas',
+  CONFIRM_PAIRING_SAS: 'syncV1:confirmPairingSas',
+  STOP_DIRECT_SERVER: 'syncV1:stopDirectServer',
+  GET_GDRIVE_STATUS: 'syncV1:getGdriveStatus',
+  SAVE_GDRIVE_BYO: 'syncV1:saveGdriveByo',
+  CLEAR_GDRIVE_BYO: 'syncV1:clearGdriveByo',
+  MIGRATE_GDRIVE_BYO: 'syncV1:migrateGdriveByo'
+} as const
 
 const syncTransportIdSchema = z.enum([
   'google_drive',
   'tailscale',
   'lan',
   'webdav',
-  'folder_saf'
+  'folder_saf',
+  's3_compatible'
 ])
 
 const syncV1SyncNowSchema = z
@@ -103,7 +120,8 @@ export interface RegisterMobileSyncIpcDeps {
   profileManager: ProfileManager
   writeGateBridge: RepositoryWriteGate
   requireHealthyEngine: () => SqliteEngine
-  syncRuntime: DesktopSyncRuntime
+  syncRuntime?: DesktopSyncRuntime
+  getSyncRuntime?: () => Promise<DesktopSyncRuntime>
   markLedgerMutated: () => void
   assertProxyHealthyForOutbound: (contextLabel: string) => void
   dialogText: (key: string) => string
@@ -117,13 +135,18 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
     profileManager,
     writeGateBridge,
     requireHealthyEngine,
-    syncRuntime,
     markLedgerMutated,
     assertProxyHealthyForOutbound,
     dialogText,
     nowProvider,
     onSafeLog
   } = deps
+
+  const getSyncRuntime = async (): Promise<DesktopSyncRuntime> => {
+    if (deps.syncRuntime) return deps.syncRuntime
+    if (deps.getSyncRuntime) return deps.getSyncRuntime()
+    throw new GuardIpcError('INTERNAL_ERROR', 'Sync runtime is not configured')
+  }
 
   // -------------------------------------------------------------------------
   // Gildstep v1.0.0 9-Module Peer-to-Peer Sync IPC Channels (syncV1:*)
@@ -132,7 +155,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     SYNC_V1_CHANNELS.GET_STATUS,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    (): DesktopSyncV1Status => syncRuntime.getSyncV1Status()
+    async (): Promise<DesktopSyncV1Status> => (await getSyncRuntime()).getSyncV1Status()
   )
 
   register(
@@ -140,38 +163,50 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
     { mutatesDb: true },
     async (payload, ctx): Promise<SyncRunSummary[]> => {
       const parsed = syncV1SyncNowSchema.parse(payload ?? {}) ?? {}
-      if (parsed.transportId === 'google_drive' || parsed.transportId === 'webdav') {
+      if (
+        parsed.transportId === 'google_drive' ||
+        parsed.transportId === 'webdav' ||
+        parsed.transportId === 's3_compatible'
+      ) {
         assertProxyHealthyForOutbound(dialogText('push'))
       }
       ctx.assertStillAuthorized()
       requireHealthyEngine()
       let summaries: SyncRunSummary[]
       try {
-        summaries = await syncRuntime.syncNow(
+        const rt = await getSyncRuntime()
+        summaries = await rt.syncNow(
           parsed.transportId as SyncTransportId | undefined,
           parsed.expectedDeliveryScope
         )
       } catch (err) {
         if (err instanceof GuardIpcError) throw err
-        if (err instanceof SyncTransportError) {
-          if (err.code === 'NOT_FOUND') {
+        if (err instanceof Error && (err as { code?: string }).code === 'DEMO_MODE_SYNC_BLOCKED') {
+          throw new GuardIpcError('DEMO_MODE_SYNC_BLOCKED', err.message)
+        }
+        if (err instanceof Error && err.name === 'SyncTransportError') {
+          const transportErr = err as Error & { code?: string; httpStatus?: number }
+          if (transportErr.code === 'DEMO_MODE_SYNC_BLOCKED') {
+            throw new GuardIpcError('DEMO_MODE_SYNC_BLOCKED', transportErr.message)
+          }
+          if (transportErr.code === 'NOT_FOUND') {
             throw new GuardIpcError('NOT_FOUND', 'SYNC_ERR:NOT_FOUND')
           }
-          if (err.code === 'POLICY_VIOLATION') {
+          if (transportErr.code === 'POLICY_VIOLATION') {
             throw new GuardIpcError('CONFLICT', 'SYNC_ERR:SCOPE_MISMATCH')
           }
           if (
-            err.code === 'AUTH_REVOKED' ||
-            err.code === 'AUTH_REQUIRED' ||
-            err.code === 'TOKEN_EXPIRED' ||
-            err.code === 'DEVICE_REVOKED'
+            transportErr.code === 'AUTH_REVOKED' ||
+            transportErr.code === 'AUTH_REQUIRED' ||
+            transportErr.code === 'TOKEN_EXPIRED' ||
+            transportErr.code === 'DEVICE_REVOKED'
           ) {
             throw new GuardIpcError('VALIDATION_ERROR', 'SYNC_ERR:AUTH_ERROR')
           }
-          if (typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus <= 599) {
-            throw new GuardIpcError('IO_ERROR', `SYNC_ERR:HTTP_ERROR:${err.httpStatus}`)
+          if (typeof transportErr.httpStatus === 'number' && transportErr.httpStatus >= 400 && transportErr.httpStatus <= 599) {
+            throw new GuardIpcError('IO_ERROR', `SYNC_ERR:HTTP_ERROR:${transportErr.httpStatus}`)
           }
-          if (err.code === 'NETWORK_ERROR') {
+          if (transportErr.code === 'NETWORK_ERROR') {
             throw new GuardIpcError('IO_ERROR', 'SYNC_ERR:NETWORK_ERROR')
           }
           throw new GuardIpcError('IO_ERROR', 'SYNC_ERR:SYNC_FAILED')
@@ -191,17 +226,17 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     SYNC_V1_CHANNELS.LIST_CONFLICTS,
     { allowWhenDbUnhealthy: true },
-    (): SyncConflictRecord[] => syncRuntime.listConflicts()
+    async (): Promise<SyncConflictRecord[]> => (await getSyncRuntime()).listConflicts()
   )
 
   register(
     SYNC_V1_CHANNELS.RESOLVE_CONFLICT,
     { mutatesDb: true },
-    (payload, ctx): { resolved: boolean; operationId: string } => {
+    async (payload, ctx): Promise<{ resolved: boolean; operationId: string }> => {
       const decision = syncV1ResolveConflictSchema.parse(payload) as ConflictResolutionDecision
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      const res = syncRuntime.resolveConflict(decision)
+      const res = (await getSyncRuntime()).resolveConflict(decision)
       markLedgerMutated()
       onSafeLog?.('sync_v1_conflict_resolved', decision.action)
       return res
@@ -211,7 +246,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     SYNC_V1_CHANNELS.LIST_TRUSTED_DEVICES,
     { allowWhenDbUnhealthy: true },
-    (): TrustedDeviceRecord[] => syncRuntime.listTrustedDevices()
+    async (): Promise<TrustedDeviceRecord[]> => (await getSyncRuntime()).listTrustedDevices()
   )
 
   register(
@@ -221,7 +256,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
       const parsed = syncV1RevokeDeviceSchema.parse(payload)
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      const res = await syncRuntime.revokeDevice(parsed)
+      const res = await (await getSyncRuntime()).revokeDevice(parsed)
       ctx.assertStillAuthorized()
       return res
     }
@@ -230,7 +265,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     SYNC_V1_CHANNELS.PROBE_TAILSCALE,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    async (): Promise<DesktopTailscaleProbeSummary> => syncRuntime.probeTailscale()
+    async (): Promise<DesktopTailscaleProbeSummary> => (await getSyncRuntime()).probeTailscale()
   )
 
   register(
@@ -240,7 +275,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
       const parsed = syncV1StartPairingSchema.parse(payload ?? {}) ?? {}
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      const res = await syncRuntime.startTailscalePairing(parsed)
+      const res = await (await getSyncRuntime()).startTailscalePairing(parsed)
       ctx.assertStillAuthorized()
       return res
     }
@@ -249,20 +284,20 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     SYNC_V1_CHANNELS.GET_PAIRING_SAS,
     { allowWhenDbUnhealthy: true },
-    (payload): { sasCode: string | null } => {
+    async (payload): Promise<{ sasCode: string | null }> => {
       const parsed = syncV1GetPairingSasSchema.parse(payload)
-      return { sasCode: syncRuntime.getPairingSas(parsed.pairingSessionId) }
+      return { sasCode: (await getSyncRuntime()).getPairingSas(parsed.pairingSessionId) }
     }
   )
 
   register(
     SYNC_V1_CHANNELS.CONFIRM_PAIRING_SAS,
     { mutatesDb: true },
-    (payload, ctx): TrustedDeviceRecord => {
+    async (payload, ctx): Promise<TrustedDeviceRecord> => {
       const parsed = syncV1ConfirmPairingSasSchema.parse(payload)
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      return syncRuntime.confirmPairingSas(parsed)
+      return (await getSyncRuntime()).confirmPairingSas(parsed)
     }
   )
 
@@ -270,7 +305,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
     SYNC_V1_CHANNELS.STOP_DIRECT_SERVER,
     { allowWhenDbUnhealthy: true, sensitive: false },
     async (): Promise<{ stopped: true }> => {
-      await syncRuntime.stopDirectServer()
+      await (await getSyncRuntime()).stopDirectServer()
       return { stopped: true }
     }
   )
@@ -278,26 +313,26 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     SYNC_V1_CHANNELS.GET_GDRIVE_STATUS,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    () => syncRuntime.getSyncV1Status().googleDrive
+    async () => (await getSyncRuntime()).getSyncV1Status().googleDrive
   )
 
   register(
     SYNC_V1_CHANNELS.SAVE_GDRIVE_BYO,
     { mutatesDb: true },
-    (payload, ctx) => {
+    async (payload, ctx) => {
       const parsed = syncV1SaveGdriveByoSchema.parse(payload)
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      return syncRuntime.saveGoogleDriveByoCredentials(parsed)
+      return (await getSyncRuntime()).saveGoogleDriveByoCredentials(parsed)
     }
   )
 
   register(
     SYNC_V1_CHANNELS.CLEAR_GDRIVE_BYO,
     { mutatesDb: true },
-    (_payload, ctx) => {
+    async (_payload, ctx) => {
       ctx.assertStillAuthorized()
-      return syncRuntime.clearGoogleDriveByoCredentials()
+      return (await getSyncRuntime()).clearGoogleDriveByoCredentials()
     }
   )
 
@@ -309,7 +344,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
       assertProxyHealthyForOutbound(dialogText('push'))
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      const res = await syncRuntime.runGoogleDriveByoMigration(parsed)
+      const res = await (await getSyncRuntime()).runGoogleDriveByoMigration(parsed)
       ctx.assertStillAuthorized()
       return res
     }
@@ -325,7 +360,8 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
     async (_payload, ctx): Promise<MobileProjectionPublishResult> => {
       ctx.assertStillAuthorized()
       requireHealthyEngine()
-      const summaries = await syncRuntime.syncNow()
+      const rt = await getSyncRuntime()
+      const summaries = await rt.syncNow()
       const epoch = summaries[0]?.activeKeyEpoch ?? 1
       const fileName = `sync-v1-epoch-${epoch}.bin`
       const sha256 = '0'.repeat(64)
@@ -340,8 +376,8 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
           sourceLedgerSchemaVersion: 1,
           revision: epoch,
           sourceLedgerSha256: sha256,
-          deviceId: syncRuntime.getBundle()?.identity.deviceId ?? 'local',
-          deviceName: syncRuntime.getLegacySettings().deviceName,
+          deviceId: rt.getBundle()?.identity.deviceId ?? 'local',
+          deviceName: rt.getLegacySettings().deviceName,
           updatedAt: nowProvider().toISOString(),
           latestFile: fileName,
           sha256,
@@ -362,7 +398,8 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     IPC_CHANNELS.SYNC_GET_MOBILE_PAIRING_PAYLOAD,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    (): MobilePairingPayloadResult => syncRuntime.getLegacyMobilePairingPayload()
+    async (): Promise<MobilePairingPayloadResult> =>
+      (await getSyncRuntime()).getLegacyMobilePairingPayload()
   )
 
   register(
@@ -458,7 +495,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
         )
       }
       requireHealthyEngine()
-      const status = await syncRuntime.startLegacyLanServer(parsed)
+      const status = await (await getSyncRuntime()).startLegacyLanServer(parsed)
       ctx.assertStillAuthorized()
       onSafeLog?.('sync_lan_started', String(status.port))
       return status
@@ -469,7 +506,7 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
     IPC_CHANNELS.SYNC_LAN_STOP,
     { allowWhenDbUnhealthy: true, sensitive: false },
     async (): Promise<LanSyncStatus> => {
-      const status = await syncRuntime.stopLegacyLanServer()
+      const status = await (await getSyncRuntime()).stopLegacyLanServer()
       onSafeLog?.('sync_lan_stopped', 'ok')
       return status
     }
@@ -478,6 +515,6 @@ export function registerMobileSyncIpcHandlers(deps: RegisterMobileSyncIpcDeps): 
   register(
     IPC_CHANNELS.SYNC_LAN_GET_STATUS,
     { allowWhenDbUnhealthy: true, sensitive: false },
-    (): LanSyncStatus => syncRuntime.getLegacyLanStatus()
+    async (): Promise<LanSyncStatus> => (await getSyncRuntime()).getLegacyLanStatus()
   )
 }

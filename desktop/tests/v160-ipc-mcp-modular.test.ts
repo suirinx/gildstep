@@ -579,7 +579,7 @@ describe('Gildstep v1.6.0 Modularization: MCP ApprovalManager, Privacy Helpers, 
       ...Object.values(ROUND5_IPC_CHANNELS)
     ]
     expect(h.duplicateChannels).toEqual([])
-    expect(expectedChannels.length).toBe(429)
+    expect(expectedChannels.length).toBe(460)
     expect(new Set(h.runtime.channels).size).toBe(expectedChannels.length)
     for (const ch of expectedChannels) {
       expect(h.handlers.has(ch), `Missing IPC handler for channel ${ch}`).toBe(true)

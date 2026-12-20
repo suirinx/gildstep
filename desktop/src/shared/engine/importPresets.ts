@@ -12,7 +12,8 @@ import type {
   ImportFeeHandling,
   ImportPresetId,
   ImportRuleRecord,
-  LedgerEventType
+  LedgerEventType,
+  Market
 } from '../types/domain'
 import { CURRENCIES, LEDGER_EVENT_TYPES } from '../types/domain'
 import { calcFeeMinor, calcGrossMinor, toFxMicros, toMinorUnits, toScaledPrice, toScaledQty } from './money'
@@ -193,6 +194,16 @@ export function normalizeCsvDate(raw: string): string | null {
     return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
   }
 
+  // Match MM/DD/YYYY (Charles Schwab US CSV format, optionally followed by " as of MM/DD/YYYY")
+  const usMatch = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s.*)?$/.exec(s)
+  if (usMatch) {
+    const m = Number.parseInt(usMatch[1], 10)
+    const d = Number.parseInt(usMatch[2], 10)
+    const y = Number.parseInt(usMatch[3], 10)
+    if (!isValidCalendarDate(y, m, d)) return null
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+  }
+
   // Match compact YYYYMMDD (optionally followed by whitespace + time)
   const compactMatch = /^(\d{4})(\d{2})(\d{2})(?:\s.*)?$/.exec(s)
   if (compactMatch) {
@@ -336,6 +347,30 @@ export const IMPORT_PRESETS: Readonly<Record<ImportPresetId, ImportPresetDefinit
     expectedEncodings: ['utf-8'],
     sampleHeaders: ['Asset Category', 'Currency', 'Symbol', 'Date/Time', 'Quantity', 'T. Price', 'Proceeds', 'Comm/Fee', 'FXRateToBase'],
     get notes() { return tShared(getAppLocale(), 'ledger:presetIbkrNotes') }
+  },
+  schwab_csv: {
+    id: 'schwab_csv',
+    get name() {
+      return localizedPresetText('ledger:presetSchwab', '嘉信理财 (Charles Schwab)', 'Charles Schwab (CSV)')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetSchwabDescription',
+        '支持嘉信理财交易历史 CSV（MM/DD/YYYY 日期与 $ 金额），自动识别买卖、分红、再投资、利息与出入金并拦截期权行。',
+        'Supports Charles Schwab transaction history CSV (MM/DD/YYYY dates & $ amounts) for spot trades, dividends, DRIP, interest, and cash flows while rejecting options.'
+      )
+    },
+    defaultInstitutionCode: 'SCHWAB',
+    defaultCurrency: 'USD',
+    expectedEncodings: ['utf-8'],
+    sampleHeaders: ['Date', 'Action', 'Symbol', 'Description', 'Quantity', 'Price', 'Fees & Comm', 'Amount'],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetSchwabNotes',
+        '支持标准现货买卖、现金股息、红利再投、预扣税与出入金；期权合约行默认拦截以保护现货账本准确度。',
+        'Supports spot trades, cash dividends, DRIP, withholding tax, and cash transfers; option actions and contracts are rejected fail-closed.'
+      )
+    }
   },
   cn_broker_gb: {
     id: 'cn_broker_gb',
@@ -491,6 +526,244 @@ export const IMPORT_PRESETS: Readonly<Record<ImportPresetId, ImportPresetDefinit
     expectedEncodings: ['utf-8'],
     sampleHeaders: ['Date(UTC)', 'Pair', 'Side', 'Price', 'Executed', 'Amount', 'Fee'],
     get notes() { return tShared(getAppLocale(), 'ledger:presetBinanceNotes') }
+  },
+  snowball_x: {
+    id: 'snowball_x',
+    get name() {
+      return localizedPresetText('ledger:presetSnowballX', '雪盈证券 (Snowball X)', 'Snowball X Securities')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetSnowballXDescription',
+        '支持雪盈证券美股/港股现货成交导出，自动合计雪盈佣金、平台费、监管费与印花税。',
+        'Supports Snowball X US/HK spot trade exports, summing commission, platform, regulatory fees, and stamp duty.'
+      )
+    },
+    defaultInstitutionCode: 'SNOWBALL_X',
+    defaultCurrency: 'USD',
+    expectedEncodings: ['utf-8', 'gb18030'],
+    sampleHeaders: [
+      '成交时间',
+      '交易市场',
+      '标的类别',
+      '股票代码',
+      '股票名称',
+      '买卖方向',
+      '成交数量',
+      '成交均价',
+      '成交金额',
+      '币种',
+      '雪盈佣金',
+      '平台费',
+      '监管费',
+      '印花税',
+      '订单号'
+    ],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetSnowballXNotes',
+        '自动剥离 US./HK./.US/.HK 并补齐 5 位港股代码，期权/窝轮等衍生品默认 Fail-Closed 拦截。',
+        'Strips US./HK. prefixes/suffixes, pads 5-digit HK tickers, and rejects options/warrants fail-closed.'
+      )
+    }
+  },
+  huatai_cn: {
+    id: 'huatai_cn',
+    get name() {
+      return localizedPresetText('ledger:presetHuataiCn', '华泰证券 (涨乐财富通)', 'Huatai Securities (ZLCFT)')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetHuataiCnDescription',
+        '支持华泰涨乐财富通交割单，优先取成交金额并自动合计净佣金、过户费与规费。',
+        'Supports Huatai Securities delivery slips, preferring trade gross and summing net commission, transfer, and regulatory fees.'
+      )
+    },
+    defaultInstitutionCode: 'HUATAI_CN',
+    defaultCurrency: 'CNY',
+    expectedEncodings: ['gb18030', 'utf-8'],
+    sampleHeaders: [
+      '成交日期',
+      '发生时间',
+      '证券代码',
+      '证券名称',
+      '买卖标志',
+      '成交价格',
+      '成交数量',
+      '成交金额',
+      '发生金额',
+      '净佣金',
+      '印花税',
+      '过户费',
+      '规费',
+      '股东代码',
+      '资金账号',
+      '合同编号',
+      '交易所'
+    ],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetHuataiCnNotes',
+        '兼容 SH/SZ/BJ 6位股票/ETF代码，安全拦截融券及担保品划转记录。',
+        'Normalizes 6-digit A-share/ETF codes and rejects margin short-selling and collateral transfers.'
+      )
+    }
+  },
+  cmb_sec_cn: {
+    id: 'cmb_sec_cn',
+    get name() {
+      return localizedPresetText('ledger:presetCmbSecCn', '招商证券 (智远一户通)', 'China Merchants Securities')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetCmbSecCnDescription',
+        '支持招商证券智远一户通交割单与银证转账流水，自动合计佣金、过户费、经手费与证管费。',
+        'Supports China Merchants Securities delivery slips and bank-broker transfers with full fee summation.'
+      )
+    },
+    defaultInstitutionCode: 'CMB_SEC_CN',
+    defaultCurrency: 'CNY',
+    expectedEncodings: ['gb18030', 'utf-8'],
+    sampleHeaders: [
+      '发生日期',
+      '成交时间',
+      '业务标志',
+      '证券代码',
+      '证券名称',
+      '成交均价',
+      '成交数量',
+      '成交金额',
+      '清算金额',
+      '佣金',
+      '印花税',
+      '过户费',
+      '经手费',
+      '证管费',
+      '交收编号',
+      '币种'
+    ],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetCmbSecCnNotes',
+        '自动识别银证转入/转出清算金额与沪深证券交易，严格校验法币币种与有效日期。',
+        'Maps bank-broker transfers and A-share trades with strict currency and calendar-date validation.'
+      )
+    }
+  },
+  citic_cn: {
+    id: 'citic_cn',
+    get name() {
+      return localizedPresetText('ledger:presetCiticCn', '中信证券 (信e投)', 'CITIC Securities')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetCiticCnDescription',
+        '支持中信证券信e投交割单，完整保留北交所 920xxx 代码并合计标准佣金、过户费与其他费用。',
+        'Supports CITIC Securities delivery slips, preserving BSE 920xxx codes and summing standard commission, transfer, and other fees.'
+      )
+    },
+    defaultInstitutionCode: 'CITIC_CN',
+    defaultCurrency: 'CNY',
+    expectedEncodings: ['gb18030', 'utf-8'],
+    sampleHeaders: [
+      '交割日期',
+      '市场名称',
+      '证券代码',
+      '证券名称',
+      '业务类型',
+      '成交数量',
+      '成交价格',
+      '成交金额',
+      '清算金额',
+      '标准佣金',
+      '印花税',
+      '过户费',
+      '其他费用',
+      '成交编号',
+      '币种'
+    ],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetCiticCnNotes',
+        '兼容 YYYY/MM/DD 交割日期与沪深京市场，自动分离印花税。',
+        'Supports YYYY/MM/DD settlement dates across SH/SZ/BJ markets and separates stamp duty.'
+      )
+    }
+  },
+  wechat_lct: {
+    id: 'wechat_lct',
+    get name() {
+      return localizedPresetText('ledger:presetWechatLct', '微信理财通', 'WeChat Wealth (Licaitong)')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetWechatLctDescription',
+        '支持微信理财通场外基金申购、定投在途、确认及取出记录，准确区分分红方式与交易类型。',
+        'Supports WeChat Licaitong OTC fund subscriptions, pending DCA, confirmed shares, and redemptions.'
+      )
+    },
+    defaultInstitutionCode: 'WECHAT_LCT',
+    defaultCurrency: 'CNY',
+    expectedEncodings: ['utf-8', 'gb18030'],
+    sampleHeaders: [
+      '交易时间',
+      '确认日期',
+      '产品代码',
+      '产品名称',
+      '交易类型',
+      '交易状态',
+      '交易金额(元)',
+      '确认份额',
+      '确认净值',
+      '手续费(元)',
+      '理财通单号',
+      '分红方式'
+    ],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetWechatLctNotes',
+        '自动补齐 6 位基金代码，分红方式仅在分红事件生效，绝不误覆盖买入/定投记录。',
+        'Pads 6-digit fund codes; dividend mode never overrides subscription or DCA event types.'
+      )
+    }
+  },
+  danjuan_fund: {
+    id: 'danjuan_fund',
+    get name() {
+      return localizedPresetText('ledger:presetDanjuanFund', '蛋卷基金 / 雪球基金', 'Danjuan & Xueqiu Fund')
+    },
+    get description() {
+      return localizedPresetText(
+        'ledger:presetDanjuanFundDescription',
+        '支持蛋卷/雪球基金计划买入、定投及红利再投记录，优先取确认金额避免手续费重复计入成本。',
+        'Supports Danjuan/Xueqiu Fund plan subscriptions and DRIP, preferring confirmed amount to prevent fee double-counting.'
+      )
+    },
+    defaultInstitutionCode: 'DANJUAN_FUND',
+    defaultCurrency: 'CNY',
+    expectedEncodings: ['utf-8', 'gb18030'],
+    sampleHeaders: [
+      '下单日期',
+      '确认日期',
+      '基金代码',
+      '基金名称',
+      '组合名称',
+      '交易类型',
+      '交易状态',
+      '下单金额(元)',
+      '确认金额(元)',
+      '确认份额(份)',
+      '确认净值',
+      '手续费(元)',
+      '蛋卷单号'
+    ],
+    get notes() {
+      return localizedPresetText(
+        'ledger:presetDanjuanFundNotes',
+        '自动拦截模糊多腿组合调仓与已撤单记录，保证持仓账本精准。',
+        'Rejects ambiguous multi-leg rebalance swaps and cancelled orders fail-closed.'
+      )
+    }
   }
 }
 
@@ -537,6 +810,24 @@ export function detectImportPreset(
     }
   }
 
+  // 1b. Charles Schwab Transactions CSV (checked strictly after IBKR per v1.4 Section D.1)
+  const isSchwabCsv =
+    hasAny(['Date']) &&
+    hasAny(['Action']) &&
+    (hasAny(['Fees & Comm', 'Fees&Comm']) ||
+      (hasAny(['Symbol']) && hasAny(['Description']) && hasAny(['Amount'])))
+  if (isSchwabCsv) {
+    return {
+      presetId: 'schwab_csv',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchSchwab',
+        '匹配嘉信理财 (Charles Schwab) 交易历史列头',
+        'Matched Charles Schwab transaction CSV headers'
+      )
+    }
+  }
+
   // 2. OKX Spot
   const isOkx =
     hasAny(['instId', 'billId', 'ordId', 'subType', 'fillPx', 'fillSz', 'feeCcy']) ||
@@ -564,7 +855,39 @@ export function detectImportPreset(
     }
   }
 
-  // 4. Tiantian Fund (checked before Alipay Fund for Tiantian-specific unit headers & channel)
+  // 4. WeChat Licaitong (checked before Danjuan/Tiantian/Alipay per v1.4 Section D.1)
+  const isWechatLct =
+    hasAny(['理财通单号']) ||
+    (hasAny(['产品代码']) && hasAny(['交易金额(元)']) && hasAny(['确认份额', '确认净值']))
+  if (isWechatLct) {
+    return {
+      presetId: 'wechat_lct',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchWechatLct',
+        '匹配微信理财通场外基金交易字段',
+        'Matched WeChat Licaitong OTC fund columns'
+      )
+    }
+  }
+
+  // 5. Danjuan / Xueqiu Fund (checked before Tiantian/Alipay per v1.4 Section D.1)
+  const isDanjuanFund =
+    hasAny(['蛋卷单号']) ||
+    (hasAny(['基金代码']) && hasAny(['组合名称']) && hasAny(['下单金额(元)', '确认金额(元)']))
+  if (isDanjuanFund) {
+    return {
+      presetId: 'danjuan_fund',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchDanjuanFund',
+        '匹配蛋卷基金 / 雪球基金计划买入字段',
+        'Matched Danjuan / Xueqiu Fund columns'
+      )
+    }
+  }
+
+  // 6. Tiantian Fund (checked before Alipay Fund for Tiantian-specific unit headers & channel)
   const isTiantianFund =
     hasAny(['基金代码']) &&
     hasAny([
@@ -588,7 +911,7 @@ export function detectImportPreset(
     }
   }
 
-  // 5. Alipay Fund & Alipay Wealth (蚂蚁财富 / 余额宝 / 理财)
+  // 7. Alipay Fund & Alipay Wealth (蚂蚁财富 / 余额宝 / 理财)
   const isAlipayFund =
     hasAny(['基金代码', '产品代码', '理财代码']) &&
     hasAny([
@@ -612,7 +935,23 @@ export function detectImportPreset(
     }
   }
 
-  // 6. Tiger Brokers (checked before Futu for Tiger-specific SEC/Clearing/Sec Type columns)
+  // 8. Snowball X Securities (checked before Tiger & Futu per v1.4 Section D.1)
+  const isSnowballX =
+    hasAny(['雪盈佣金']) ||
+    (hasAny(['标的类别']) && hasAny(['平台费']) && hasAny(['监管费']) && hasAny(['股票代码']))
+  if (isSnowballX) {
+    return {
+      presetId: 'snowball_x',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchSnowballX',
+        '匹配雪盈证券 (Snowball X) 成交字段',
+        'Matched Snowball X Securities execution columns'
+      )
+    }
+  }
+
+  // 9. Tiger Brokers (checked before Futu for Tiger-specific SEC/Clearing/Sec Type columns)
   const isTigerBrokers =
     (hasAny([
       'SEC费',
@@ -641,7 +980,7 @@ export function detectImportPreset(
     }
   }
 
-  // 7. Futu CN / Moomoo (CN & EN exports)
+  // 10. Futu CN / Moomoo (CN & EN exports)
   const isFutu =
     hasAny([
       '平台使用费',
@@ -663,7 +1002,56 @@ export function detectImportPreset(
     }
   }
 
-  // 8. Eastmoney Securities (东方财富交割单)
+  // 11. Huatai Securities (华泰证券涨乐财富通 — checked before Eastmoney/Tonghuashun/CN Generic)
+  const isHuataiCn =
+    hasAny(['证券代码']) &&
+    ((hasAny(['净佣金']) && hasAny(['规费'])) ||
+      (hasAny(['净佣金']) && hasAny(['资金账号']) && hasAny(['发生金额'])))
+  if (isHuataiCn) {
+    return {
+      presetId: 'huatai_cn',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchHuataiCn',
+        '匹配华泰证券 (涨乐财富通) 交割单字段',
+        'Matched Huatai Securities (ZLCFT) delivery slip columns'
+      )
+    }
+  }
+
+  // 12. China Merchants Securities (招商证券智远一户通)
+  const isCmbSecCn =
+    hasAny(['证券代码']) &&
+    ((hasAny(['业务标志']) && hasAny(['交收编号', '清算金额'])) ||
+      (hasAny(['交收编号']) && hasAny(['经手费']) && hasAny(['证管费'])))
+  if (isCmbSecCn) {
+    return {
+      presetId: 'cmb_sec_cn',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchCmbSecCn',
+        '匹配招商证券 (智远一户通) 交割单字段',
+        'Matched China Merchants Securities delivery slip columns'
+      )
+    }
+  }
+
+  // 13. CITIC Securities (中信证券信e投)
+  const isCiticCn =
+    hasAny(['证券代码']) && hasAny(['交割日期']) && hasAny(['标准佣金', '市场名称'])
+  if (isCiticCn) {
+    return {
+      presetId: 'citic_cn',
+      confidence: 'high',
+      reason: localizedPresetText(
+        'ledger:matchCiticCn',
+        '匹配中信证券 (信e投) 交割单字段',
+        'Matched CITIC Securities delivery slip columns'
+      )
+    }
+  }
+
+  // 14. Eastmoney Securities (东方财富交割单)
   const isEastmoney =
     hasAny(['证券代码']) &&
     (hasAny(['资金发生数', '席位代码']) ||
@@ -682,7 +1070,7 @@ export function detectImportPreset(
     }
   }
 
-  // 9. Tonghuashun 10jqka (同花顺)
+  // 15. Tonghuashun 10jqka (同花顺)
   const isTonghuashun =
     hasAny(['证券代码']) &&
     ((hasAny(['股东账户', '交易所名称', '资金账号']) &&
@@ -700,12 +1088,12 @@ export function detectImportPreset(
     }
   }
 
-  // 10. Generic CN Broker GB18030 slip
+  // 16. Generic CN Broker GB18030 slip
   const isCnBroker =
-    hasAny(['发生日期', '成交日期']) &&
+    hasAny(['发生日期', '成交日期', '交割日期']) &&
     hasAny(['证券代码']) &&
-    hasAny(['业务名称', '买卖标志', '操作']) &&
-    hasAny(['过户费', '合同编号', '印花税', '发生金额'])
+    hasAny(['业务名称', '买卖标志', '业务标志', '业务类型', '操作']) &&
+    hasAny(['过户费', '合同编号', '交收编号', '成交编号', '印花税', '发生金额', '清算金额'])
   if (isCnBroker) {
     return {
       presetId: 'cn_broker_gb',
@@ -732,6 +1120,7 @@ export interface PresetNormalizedRow {
   eventType: LedgerEventType
   rawEventType: string
   symbol: string
+  market?: Market | null
   quantityScaled: number
   unitPriceScaled: number
   grossAmountMinor: number
@@ -1771,27 +2160,282 @@ function normalizeIbkrRows(
   }
 }
 
-function normalizeCnBrokerRowsWithPreset(
-  presetId: 'cn_broker_gb' | 'eastmoney_cn' | 'tonghuashun_cn',
+function inferCnBrokerMarket(symbol: string, rawName: string): Market | null {
+  if (!symbol) return null
+  if (/^(?:51|56|588|159)\d{3,4}$/.test(symbol) || rawName.toUpperCase().includes('ETF')) {
+    return 'CN_ETF'
+  }
+  if (/^\d{6}$/.test(symbol)) {
+    return 'CN_A'
+  }
+  return 'CN_A'
+}
+
+function inferUsHkMarket(rawMarket: string, currency: CurrencyCode, rawSymbol: string): Market {
+  const m = rawMarket.trim().toUpperCase()
+  const s = rawSymbol.trim().toUpperCase()
+  if (m.includes('HK') || m.includes('港') || s.startsWith('HK.') || s.endsWith('.HK') || currency === 'HKD') {
+    return 'HK'
+  }
+  if (m.includes('A股') || m.includes('沪') || m.includes('深') || s.endsWith('.SH') || s.endsWith('.SZ') || currency === 'CNY') {
+    return 'CN_A'
+  }
+  return 'US'
+}
+
+function normalizeSnowballXRows(
   headers: ReadonlyArray<string>,
   rows: ReadonlyArray<ReadonlyArray<string>>,
   options: PresetNormalizationOptions
 ): PresetNormalizationResult {
-  const dateCol = findCol(headers, ['发生日期', '成交日期', '交收日期', '委托日期', '日期'])
+  const dateCol = findCol(headers, ['成交时间', '交易时间', '成交日期', '日期', 'Trade Time', 'Date'])
+  const typeCol = findCol(headers, ['买卖方向', '方向', '交易方向', '操作', 'Side', 'Direction', 'Action'])
+  const marketCol = findCol(headers, ['交易市场', '市场', 'Market'])
+  const assetTypeCol = findCol(headers, ['标的类别', '交易类别', '证券类型', '资产类别', 'Sec Type', 'Asset Category'])
+  const symbolCol = findCol(headers, ['股票代码', '代码', '标的', '标的代码', 'Symbol', 'Code'])
+  const nameCol = findCol(headers, ['股票名称', '名称', '标的名称', 'Name'])
+  const qtyCol = findCol(headers, ['成交数量', '数量', 'Quantity', 'Qty'])
+  const priceCol = findCol(headers, ['成交均价', '成交价格', '价格', 'Avg Price', 'Price'])
+  const grossCol = findCol(headers, ['成交金额', '交易金额', '发生金额', '金额', 'Amount', 'Total'])
+  const currencyCol = findCol(headers, ['币种', '结算币种', '货币', 'Currency'])
+  const commCol = findCol(headers, ['雪盈佣金', '佣金', 'Commission'])
+  const platformFeeCol = findCol(headers, ['平台费', '平台使用费', 'Platform Fee'])
+  const regFeeCol = findCol(headers, ['监管费', 'SEC费', 'Regulatory Fee', 'SEC Fee'])
+  const clearingFeeCol = findCol(headers, ['清算费', '交收费', 'Clearing Fee', 'Settlement Fee'])
+  const otherFeeCol = findCol(headers, ['其他费用', '手续费', 'Other Fee'])
+  const stampDutyCol = findCol(headers, ['印花税', 'Stamp Duty'])
+  const divTaxCol = findCol(headers, ['股息税', '预扣税', 'Withholding Tax'])
+  const txIdCol = findCol(headers, ['订单号', '订单编号', '成交编号', 'Order ID', 'Trade ID'])
+  const noteCol = findCol(headers, ['备注', '说明', 'Note'])
+
+  const institutionCode = options.institutionCode?.trim() || IMPORT_PRESETS.snowball_x.defaultInstitutionCode
+  const externalAccountRef = options.externalAccountRef?.trim() || options.targetAccountId
+  const normalizedRows: PresetNormalizedRow[] = []
+  const rejectedRows: PresetRejectedRow[] = []
+  const warnings: string[] = []
+
+  const feeCols = Array.from(new Set([commCol, platformFeeCol, regFeeCol, clearingFeeCol, otherFeeCol].filter((c) => c >= 0)))
+  const taxCols = Array.from(new Set([stampDutyCol, divTaxCol].filter((c) => c >= 0)))
+
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const rawRow = [...rows[rowIndex]]
+    const eventDate = normalizeCsvDate(cell(rawRow, dateCol))
+    if (!eventDate) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvDate'),
+        errorCode: 'INVALID_DATE',
+        errorField: 'eventDate'
+      })
+      continue
+    }
+
+    const rawAssetType = cell(rawRow, assetTypeCol)
+    const rawType = cell(rawRow, typeCol)
+    const rawName = cell(rawRow, nameCol)
+    const rawSymbolCell = cell(rawRow, symbolCol)
+    if (
+      containsAnyKeyword(`${rawAssetType} ${rawType} ${rawName}`, [
+        'OPT',
+        'OPTION',
+        'FUT',
+        'FUTURE',
+        'WARRANT',
+        '期权',
+        '期货',
+        '窝轮',
+        '牛熊证',
+        '融券',
+        '两融强平',
+        '卖空',
+        'SHORT'
+      ])
+    ) {
+      const reason = tShared(getAppLocale(), 'ledger:futuUnsupported')
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: reason,
+        errorCode: 'UNSUPPORTED_ASSET',
+        errorField: 'assetType',
+        unsupportedReason: reason
+      })
+      continue
+    }
+
+    const eventType = normalizeCsvEventType(rawType)
+    if (!eventType) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvEvent'),
+        errorCode: 'UNSUPPORTED_EVENT_TYPE',
+        errorField: 'eventType'
+      })
+      continue
+    }
+
+    const rawMarket = cell(rawRow, marketCol)
+    const rawCur = cell(rawRow, currencyCol)
+    let currency: CurrencyCode
+    if (rawCur.length > 0) {
+      const classified = classifyCurrencyToken(rawCur)
+      if (classified.kind !== 'fiat') {
+        const reason = tShared(getAppLocale(), 'ledger:csvCurrency')
+        rejectedRows.push({
+          rowIndex,
+          rawRow,
+          error: reason,
+          errorCode: 'UNSUPPORTED_CURRENCY',
+          errorField: 'currency',
+          fxStatus: 'unsupported_currency',
+          unsupportedReason: reason
+        })
+        continue
+      }
+      currency = classified.currency
+    } else if (containsAnyKeyword(rawMarket, ['港股', 'HK'])) {
+      currency = 'HKD'
+    } else if (containsAnyKeyword(rawMarket, ['A股', 'CN', 'SH', 'SZ'])) {
+      currency = 'CNY'
+    } else {
+      currency = options.defaultCurrency ?? IMPORT_PRESETS.snowball_x.defaultCurrency
+    }
+
+    const symbol = normalizeFutuSymbol(rawSymbolCell, rawMarket, currency)
+    if (symbol.length === 0 && !SYMBOL_OPTIONAL_SET.has(eventType)) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvSymbol'),
+        errorCode: 'MISSING_SYMBOL',
+        errorField: 'symbol'
+      })
+      continue
+    }
+
+    const market: Market | null = symbol ? inferUsHkMarket(rawMarket, currency, rawSymbolCell) : null
+
+    const qtyParsed = parseNumberWithOptionalUnit(cell(rawRow, qtyCol))
+    const priceParsed = parseNumberWithOptionalUnit(cell(rawRow, priceCol))
+    const grossParsed = parseNumberWithOptionalUnit(cell(rawRow, grossCol))
+
+    let quantityScaled = 0
+    let unitPriceScaled = 0
+    let grossAmountMinor = 0
+    try {
+      if (qtyParsed) quantityScaled = Math.abs(toScaledQty(qtyParsed.numStr))
+      if (priceParsed) unitPriceScaled = Math.abs(toScaledPrice(priceParsed.numStr))
+      if (grossParsed) {
+        grossAmountMinor = Math.abs(toMinorUnits(grossParsed.numStr, currency))
+      } else {
+        grossAmountMinor = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
+      }
+    } catch {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:tradeValues'),
+        errorCode: 'PARSE_ERROR',
+        errorField: 'amount'
+      })
+      continue
+    }
+
+    const feeRes = sumMinorCells(rawRow, feeCols, currency)
+    if (!feeRes.ok) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvFee'),
+        errorCode: 'INVALID_FEE',
+        errorField: 'fee'
+      })
+      continue
+    }
+
+    const taxRes = sumMinorCells(rawRow, taxCols, currency)
+    if (!taxRes.ok) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvTax'),
+        errorCode: 'INVALID_TAX',
+        errorField: 'tax'
+      })
+      continue
+    }
+
+    const txIdRaw = cell(rawRow, txIdCol)
+    const noteParts = [cell(rawRow, noteCol), rawName].filter((v) => v.length > 0)
+
+    normalizedRows.push({
+      rowIndex,
+      rawRow,
+      eventDate,
+      eventType,
+      rawEventType: rawType,
+      symbol,
+      market,
+      quantityScaled,
+      unitPriceScaled,
+      grossAmountMinor,
+      feeMinor: feeRes.totalMinor,
+      taxMinor: taxRes.totalMinor,
+      currency,
+      externalTxId: txIdRaw.length > 0 ? txIdRaw : null,
+      note: noteParts.length > 0 ? noteParts.join(' · ') : null,
+      counterparty: institutionCode,
+      explicitTxFxRateMicros: null,
+      institutionCode,
+      externalAccountRef
+    })
+  }
+
+  return {
+    presetId: 'snowball_x',
+    headers: [...headers],
+    normalizedRows,
+    rejectedRows,
+    warnings
+  }
+}
+
+function normalizeCnBrokerRowsWithPreset(
+  presetId: 'cn_broker_gb' | 'eastmoney_cn' | 'tonghuashun_cn' | 'huatai_cn' | 'cmb_sec_cn' | 'citic_cn',
+  headers: ReadonlyArray<string>,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  options: PresetNormalizationOptions
+): PresetNormalizationResult {
+  const dateCol = findCol(headers, ['交割日期', '发生日期', '成交日期', '交收日期', '委托日期', '日期'])
   const symbolCol = findCol(headers, ['证券代码', '股票代码', '代码'])
   const nameCol = findCol(headers, ['证券名称', '股票名称', '名称'])
-  const typeCol = findCol(headers, ['业务名称', '买卖标志', '操作', '交易类型'])
+  const typeCol = findCol(headers, ['业务标志', '业务类型', '业务名称', '买卖标志', '操作', '交易类型'])
   const priceCol = findCol(headers, ['成交价格', '成交均价', '价格'])
   const qtyCol = findCol(headers, ['成交数量', '发生数量', '数量'])
-  const grossCol = findCol(headers, ['成交金额', '发生金额', '资金发生数', '清算金额', '金额'])
-  const commCol = findCol(headers, ['佣金', '净佣金', '手续费'])
+  const tradeGrossCol = findCol(headers, ['成交金额'])
+  const settleGrossCol = findCol(headers, ['发生金额', '清算金额', '资金发生数', '金额'])
+  const commCol = findCol(headers, ['标准佣金', '净佣金', '佣金', '手续费'])
   const transferFeeCol = findCol(headers, ['过户费'])
-  const otherFeeCol = findCol(headers, ['其他费', '经手费', '证管费', '规费'])
+  const regulatoryFeeCol = findCol(headers, ['规费'])
+  const handlingFeeCol = findCol(headers, ['经手费'])
+  const secAdminFeeCol = findCol(headers, ['证管费'])
+  const otherFeeCol = findCol(headers, ['其他费用', '其他费'])
   const stampDutyCol = findCol(headers, ['印花税'])
   const divTaxCol = findCol(headers, ['红利税', '股息税', '税费'])
   const currencyCol = findCol(headers, ['币种', '货币'])
-  const txIdCol = findCol(headers, ['合同编号', '成交编号', '流水号', '委托编号'])
+  const txIdCol = findCol(headers, ['交收编号', '合同编号', '成交编号', '流水号', '委托编号'])
   const noteCol = findCol(headers, ['备注', '摘要', '说明'])
+
+  const feeCols = Array.from(
+    new Set(
+      [commCol, transferFeeCol, regulatoryFeeCol, handlingFeeCol, secAdminFeeCol, otherFeeCol].filter(
+        (c) => c >= 0
+      )
+    )
+  )
+  const taxCols = Array.from(new Set([stampDutyCol, divTaxCol].filter((c) => c >= 0)))
 
   const institutionCode = options.institutionCode?.trim() || IMPORT_PRESETS[presetId].defaultInstitutionCode
   const externalAccountRef = options.externalAccountRef?.trim() || options.targetAccountId
@@ -1814,7 +2458,7 @@ function normalizeCnBrokerRowsWithPreset(
     }
 
     const rawType = cell(rawRow, typeCol)
-    if (containsAnyKeyword(rawType, ['融券', '期权', '期货', '两融强平'])) {
+    if (containsAnyKeyword(rawType, ['融券', '期权', '期货', '窝轮', '牛熊证', '两融强平', '卖空', 'SHORT'])) {
       const reason = tShared(getAppLocale(), 'ledger:chinaUnsupported')
       rejectedRows.push({
         rowIndex,
@@ -1823,6 +2467,17 @@ function normalizeCnBrokerRowsWithPreset(
         errorCode: 'UNSUPPORTED_ASSET',
         errorField: 'eventType',
         unsupportedReason: reason
+      })
+      continue
+    }
+
+    if (containsAnyKeyword(rawType, ['担保品划转', '质押回购', '国债逆回购'])) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvEvent'),
+        errorCode: 'UNSUPPORTED_EVENT_TYPE',
+        errorField: 'eventType'
       })
       continue
     }
@@ -1872,9 +2527,13 @@ function normalizeCnBrokerRowsWithPreset(
       continue
     }
 
+    const rawName = cell(rawRow, nameCol)
+    const market: Market | null = symbol.length > 0 ? inferCnBrokerMarket(symbol, rawName) : null
+
     const qtyParsed = parseNumberWithOptionalUnit(cell(rawRow, qtyCol))
     const priceParsed = parseNumberWithOptionalUnit(cell(rawRow, priceCol))
-    const grossParsed = parseNumberWithOptionalUnit(cell(rawRow, grossCol))
+    const tradeGrossParsed = parseNumberWithOptionalUnit(cell(rawRow, tradeGrossCol))
+    const settleGrossParsed = parseNumberWithOptionalUnit(cell(rawRow, settleGrossCol))
 
     let quantityScaled = 0
     let unitPriceScaled = 0
@@ -1882,10 +2541,23 @@ function normalizeCnBrokerRowsWithPreset(
     try {
       if (qtyParsed) quantityScaled = Math.abs(toScaledQty(qtyParsed.numStr))
       if (priceParsed) unitPriceScaled = Math.abs(toScaledPrice(priceParsed.numStr))
-      if (grossParsed) {
-        grossAmountMinor = Math.abs(toMinorUnits(grossParsed.numStr, currency))
+
+      const tradeGrossMinor = tradeGrossParsed
+        ? Math.abs(toMinorUnits(tradeGrossParsed.numStr, currency))
+        : 0
+      const settleGrossMinor = settleGrossParsed
+        ? Math.abs(toMinorUnits(settleGrossParsed.numStr, currency))
+        : 0
+
+      if (eventType === 'BUY' || eventType === 'SELL') {
+        if (tradeGrossMinor > 0) {
+          grossAmountMinor = tradeGrossMinor
+        } else {
+          const calc = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
+          grossAmountMinor = calc > 0 ? calc : settleGrossMinor
+        }
       } else {
-        grossAmountMinor = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
+        grossAmountMinor = tradeGrossMinor > 0 ? tradeGrossMinor : settleGrossMinor
       }
     } catch {
       rejectedRows.push({
@@ -1898,7 +2570,7 @@ function normalizeCnBrokerRowsWithPreset(
       continue
     }
 
-    const feeRes = sumMinorCells(rawRow, [commCol, transferFeeCol, otherFeeCol], currency)
+    const feeRes = sumMinorCells(rawRow, feeCols, currency)
     if (!feeRes.ok) {
       rejectedRows.push({
         rowIndex,
@@ -1910,7 +2582,7 @@ function normalizeCnBrokerRowsWithPreset(
       continue
     }
 
-    const taxRes = sumMinorCells(rawRow, [stampDutyCol, divTaxCol], currency)
+    const taxRes = sumMinorCells(rawRow, taxCols, currency)
     if (!taxRes.ok) {
       rejectedRows.push({
         rowIndex,
@@ -1923,7 +2595,7 @@ function normalizeCnBrokerRowsWithPreset(
     }
 
     const txIdRaw = cell(rawRow, txIdCol)
-    const noteParts = [cell(rawRow, nameCol), cell(rawRow, noteCol)].filter((v) => v.length > 0)
+    const noteParts = [rawName, cell(rawRow, noteCol)].filter((v) => v.length > 0)
 
     normalizedRows.push({
       rowIndex,
@@ -1932,6 +2604,7 @@ function normalizeCnBrokerRowsWithPreset(
       eventType,
       rawEventType: rawType,
       symbol,
+      market,
       quantityScaled,
       unitPriceScaled,
       grossAmountMinor,
@@ -1957,25 +2630,25 @@ function normalizeCnBrokerRowsWithPreset(
 }
 
 function normalizeOtcFundRowsWithPreset(
-  presetId: 'alipay_fund' | 'tiantian_fund',
+  presetId: 'alipay_fund' | 'tiantian_fund' | 'wechat_lct' | 'danjuan_fund',
   headers: ReadonlyArray<string>,
   rows: ReadonlyArray<ReadonlyArray<string>>,
   options: PresetNormalizationOptions
 ): PresetNormalizationResult {
   const dateCol = findCol(headers, ['确认日期', '净值日期'])
-  const applyDateCol = findCol(headers, ['交易日期', '申请日期', '交易时间', '日期'])
+  const applyDateCol = findCol(headers, ['下单日期', '交易日期', '申请日期', '交易时间', '日期'])
   const symbolCol = findCol(headers, ['基金代码', '产品代码', '理财代码', '代码'])
   const nameCol = findCol(headers, ['基金名称', '产品名称', '理财产品', '名称'])
   const typeCol = findCol(headers, ['交易类型', '业务类型', '操作类型', '类型'])
   const statusCol = findCol(headers, ['交易状态', '订单状态', '确认状态', '状态'])
-  const amountCol = findCol(headers, ['确认金额(元)', '确认金额', '申请金额(元)', '申请金额', '交易金额', '理财金额', '金额'])
-  const applyAmountCol = findCol(headers, ['申请金额(元)', '申请金额', '交易金额', '理财金额', '金额'])
+  const confirmedAmountCol = findCol(headers, ['确认金额(元)', '确认金额'])
+  const applyAmountCol = findCol(headers, ['下单金额(元)', '交易金额(元)', '申请金额(元)', '申请金额', '交易金额', '理财金额', '金额'])
   const sharesCol = findCol(headers, ['确认份额(份)', '确认份额', '成交份额', '份额', '数量'])
   const navCol = findCol(headers, ['确认净值', '单位净值', '份额净值', '净值', '价格'])
   const feeCol = findCol(headers, ['手续费(元)', '手续费', '申购费', '赎回费', '费用'])
-  const txIdCol = findCol(headers, ['交易单号', '申请编号', '支付宝交易号', '商户订单号', '订单号', '流水号'])
+  const txIdCol = findCol(headers, ['理财通单号', '蛋卷单号', '交易单号', '申请编号', '支付宝交易号', '商户订单号', '订单号', '流水号'])
   const divModeCol = findCol(headers, ['分红方式'])
-  const noteCol = findCol(headers, ['备注', '交易渠道', '说明'])
+  const noteCol = findCol(headers, ['组合名称', '备注', '交易渠道', '说明'])
 
   const institutionCode = options.institutionCode?.trim() || IMPORT_PRESETS[presetId].defaultInstitutionCode
   const externalAccountRef = options.externalAccountRef?.trim() || options.targetAccountId
@@ -1990,7 +2663,7 @@ function normalizeOtcFundRowsWithPreset(
     const rawStatus = cell(rawRow, statusCol)
     const rawDivMode = cell(rawRow, divModeCol)
 
-    if (containsAnyKeyword(rawStatus, ['失败', '撤单', '取消', '作废'])) {
+    if (containsAnyKeyword(rawStatus, ['失败', '撤单', '已撤单', '取消', '已取消', '作废'])) {
       const reason = tShared(getAppLocale(), 'ledger:fundCancelled')
       rejectedRows.push({
         rowIndex,
@@ -1999,6 +2672,18 @@ function normalizeOtcFundRowsWithPreset(
         errorCode: 'UNSUPPORTED_EVENT_TYPE',
         errorField: 'status',
         unsupportedReason: reason
+      })
+      continue
+    }
+
+    // Fail-closed: ambiguous multi-leg rebalance swaps / fund conversions MUST be rejected
+    if (containsAnyKeyword(rawType, ['组合调仓', '基金转换', '一键调仓', '货币转换'])) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvEvent'),
+        errorCode: 'UNSUPPORTED_INCOMPLETE_ENTRY',
+        errorField: 'eventType'
       })
       continue
     }
@@ -2030,9 +2715,8 @@ function normalizeOtcFundRowsWithPreset(
 
     const sharesParsed = parseNumberWithOptionalUnit(cell(rawRow, sharesCol))
     const navParsed = parseNumberWithOptionalUnit(cell(rawRow, navCol))
-    const amtParsed =
-      parseNumberWithOptionalUnit(cell(rawRow, amountCol)) ??
-      parseNumberWithOptionalUnit(cell(rawRow, applyAmountCol))
+    const confirmedAmtParsed = parseNumberWithOptionalUnit(cell(rawRow, confirmedAmountCol))
+    const applyAmtParsed = parseNumberWithOptionalUnit(cell(rawRow, applyAmountCol))
 
     let quantityScaled = 0
     let unitPriceScaled = 0
@@ -2040,8 +2724,18 @@ function normalizeOtcFundRowsWithPreset(
     try {
       if (sharesParsed) quantityScaled = Math.abs(toScaledQty(sharesParsed.numStr))
       if (navParsed) unitPriceScaled = Math.abs(toScaledPrice(navParsed.numStr))
-      if (amtParsed) {
-        grossAmountMinor = Math.abs(toMinorUnits(amtParsed.numStr, currency))
+
+      const confirmedMinor = confirmedAmtParsed
+        ? Math.abs(toMinorUnits(confirmedAmtParsed.numStr, currency))
+        : 0
+      const applyMinor = applyAmtParsed
+        ? Math.abs(toMinorUnits(applyAmtParsed.numStr, currency))
+        : 0
+
+      if (confirmedMinor > 0) {
+        grossAmountMinor = confirmedMinor
+      } else if (applyMinor > 0) {
+        grossAmountMinor = applyMinor
       } else {
         grossAmountMinor = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
       }
@@ -2056,22 +2750,25 @@ function normalizeOtcFundRowsWithPreset(
       continue
     }
 
-    // Semantic classification for Alipay / Tiantian OTC Mutual Funds
+    // Semantic classification for OTC Mutual Funds (with Section D.2 Critical Guard on 分红方式)
     let eventType: LedgerEventType | null = null
-    if (containsAnyKeyword(rawType, ['红利再投', '份额分红']) || containsAnyKeyword(rawDivMode, ['红利再投'])) {
+    if (containsAnyKeyword(rawType, ['红利再投', '份额分红'])) {
       eventType = 'DRIP'
     } else if (containsAnyKeyword(rawType, ['现金分红', '分红', '派息', '收益发放'])) {
-      eventType = 'DIVIDEND'
-    } else if (containsAnyKeyword(rawType, ['赎回', '卖出', '取出'])) {
+      eventType =
+        containsAnyKeyword(rawDivMode, ['红利再投']) && !containsAnyKeyword(rawType, ['现金分红'])
+          ? 'DRIP'
+          : 'DIVIDEND'
+    } else if (containsAnyKeyword(rawType, ['赎回', '卖出', '取出', '计划卖出', '快速取出', '普通取出'])) {
       eventType = 'SELL'
     } else if (containsAnyKeyword(rawType, ['份额确认', '申购确认', '定投确认'])) {
       eventType = 'FUND_SUBSCRIBE_CONFIRM'
     } else if (containsAnyKeyword(rawType, ['申购扣款', '申购申请', '买入扣款'])) {
       eventType = 'FUND_SUBSCRIBE_PENDING'
-    } else if (containsAnyKeyword(rawType, ['申购', '定投', '买入', '认购'])) {
-      const isPendingStatus = containsAnyKeyword(rawStatus, ['待确认', '确认中', '在途', '已扣款', '受理'])
+    } else if (containsAnyKeyword(rawType, ['申购', '定投', '买入', '认购', '计划买入', '一键买入'])) {
+      const isPendingStatus = containsAnyKeyword(rawStatus, ['待确认', '确认中', '处理中', '在途', '已扣款', '受理'])
       const isConfirmedStatus = containsAnyKeyword(rawStatus, ['已确认', '确认成功', '交易成功'])
-      if (isPendingStatus || (!isConfirmedStatus && quantityScaled === 0)) {
+      if (isPendingStatus || quantityScaled === 0) {
         eventType = 'FUND_SUBSCRIBE_PENDING'
       } else if (isConfirmedStatus && quantityScaled > 0) {
         eventType = 'FUND_SUBSCRIBE_CONFIRM'
@@ -2117,6 +2814,7 @@ function normalizeOtcFundRowsWithPreset(
       eventType,
       rawEventType: rawType,
       symbol,
+      market: 'CN_OTC_FUND',
       quantityScaled,
       unitPriceScaled,
       grossAmountMinor,
@@ -2826,6 +3524,221 @@ export function suggestGenericColumnMapping(
   }
 }
 
+function normalizeSchwabCsvRows(
+  headers: ReadonlyArray<string>,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  options: PresetNormalizationOptions
+): PresetNormalizationResult {
+  const dateCol = findCol(headers, ['Date'])
+  const actionCol = findCol(headers, ['Action'])
+  const symbolCol = findCol(headers, ['Symbol'])
+  const descCol = findCol(headers, ['Description'])
+  const qtyCol = findCol(headers, ['Quantity'])
+  const priceCol = findCol(headers, ['Price'])
+  const feeCol = findCol(headers, ['Fees & Comm', 'Fees&Comm', 'Commission'])
+  const amountCol = findCol(headers, ['Amount'])
+
+  const institutionCode =
+    options.institutionCode?.trim() || IMPORT_PRESETS.schwab_csv.defaultInstitutionCode
+  const externalAccountRef = options.externalAccountRef?.trim() || 'SCHWAB_DEFAULT'
+  const currency: CurrencyCode = options.defaultCurrency ?? 'USD'
+
+  const normalizedRows: PresetNormalizedRow[] = []
+  const rejectedRows: PresetRejectedRow[] = []
+  const warnings: string[] = []
+
+  const cleanDollarNum = (raw: string): string =>
+    raw.trim().replace(/^\((.+)\)$/, '-$1').replace(/[$,\s]/g, '')
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const rawRow = [...rows[i]]
+    const rowIndex = i + 2
+    if (rawRow.every((c) => c.trim().length === 0)) continue
+
+    const rawDate = cell(rawRow, dateCol)
+    const rawAction = cell(rawRow, actionCol)
+    // Skip Schwab summary/footer rows like "Transactions Total"
+    if (
+      rawDate.toLowerCase().includes('transactions total') ||
+      rawAction.toLowerCase() === 'total'
+    ) {
+      continue
+    }
+
+    const eventDate = normalizeCsvDate(rawDate)
+    if (!eventDate) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvDate'),
+        errorCode: 'INVALID_DATE',
+        errorField: 'eventDate'
+      })
+      continue
+    }
+
+    const rawSym = cell(rawRow, symbolCol).trim().toUpperCase()
+    const rawDesc = cell(rawRow, descCol)
+    const actionLow = rawAction.toLowerCase()
+    const descLow = rawDesc.toLowerCase()
+
+    // Reject option/derivative actions & OCC option symbols fail-closed
+    const isOptionAction =
+      actionLow.includes('to open') ||
+      actionLow.includes('to close') ||
+      actionLow.includes('option') ||
+      actionLow.includes('assigned') ||
+      actionLow.includes('expired') ||
+      actionLow.includes('sell short') ||
+      actionLow.includes('buy to cover') ||
+      /\s\d{2}\/\d{2}\/\d{4}\s[\d.]+\s[CP]$/.test(rawSym)
+    if (isOptionAction) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: localizedPresetText(
+          'ledger:futuUnsupported',
+          '暂不支持期权或卖空衍生品条目，已自动拦截。',
+          'Options and short/derivative actions are rejected fail-closed to protect spot ledger accuracy.'
+        ),
+        errorCode: 'UNSUPPORTED_ASSET',
+        errorField: 'assetType'
+      })
+      continue
+    }
+
+    const rawAmtStr = cleanDollarNum(cell(rawRow, amountCol))
+    let signedAmountMinor: number | null = null
+    if (rawAmtStr.length > 0) {
+      try {
+        signedAmountMinor = toMinorUnits(rawAmtStr, currency)
+      } catch {
+        signedAmountMinor = null
+      }
+    }
+
+    let eventType: LedgerEventType | null = null
+    if (actionLow === 'buy') eventType = 'BUY'
+    else if (actionLow === 'sell') eventType = 'SELL'
+    else if (actionLow.includes('reinvest shares') || actionLow.includes('reinvest dividend')) {
+      eventType = 'DRIP'
+    } else if (
+      actionLow.includes('foreign tax') ||
+      actionLow.includes('nra tax') ||
+      actionLow.includes('tax withholding')
+    ) {
+      eventType = 'DIVIDEND_TAX_ADJUSTMENT'
+    } else if (actionLow.includes('dividend') || actionLow.includes('qual div')) {
+      eventType = 'DIVIDEND'
+    } else if (actionLow.includes('interest')) {
+      eventType = 'INTEREST'
+    } else if (actionLow.includes('wire received') || actionLow.includes('deposit')) {
+      eventType = 'DEPOSIT'
+    } else if (actionLow.includes('wire sent') || actionLow.includes('withdraw')) {
+      eventType = 'WITHDRAW'
+    } else if (
+      actionLow.includes('moneylink') ||
+      actionLow.includes('ach') ||
+      actionLow.includes('journal') ||
+      actionLow.includes('transfer')
+    ) {
+      eventType = descLow.includes('withdraw') || (signedAmountMinor ?? 0) < 0 ? 'WITHDRAW' : 'DEPOSIT'
+    } else if (actionLow.includes('fee') || actionLow.includes('adr mgmt')) {
+      eventType = 'FEE'
+    } else if (actionLow.includes('split')) {
+      eventType = 'SPLIT'
+    }
+
+    if (!eventType) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: localizedPresetText(
+          'ledger:schwabUnsupportedAction',
+          `无法识别的嘉信理财交易类型 "${rawAction}"。`,
+          `Unrecognized Charles Schwab action "${rawAction}".`
+        ),
+        errorCode: 'UNSUPPORTED_EVENT_TYPE',
+        errorField: 'eventType'
+      })
+      continue
+    }
+
+    const symbol = rawSym.replace(/[^A-Z0-9.-]/g, '')
+    if (symbol.length === 0 && !SYMBOL_OPTIONAL_SET.has(eventType)) {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:csvSymbol'),
+        errorCode: 'MISSING_SYMBOL',
+        errorField: 'symbol'
+      })
+      continue
+    }
+
+    let quantityScaled = 0
+    let unitPriceScaled = 0
+    let grossAmountMinor = 0
+    let feeMinor = 0
+    let taxMinor = 0
+    try {
+      const qtyStr = cleanDollarNum(cell(rawRow, qtyCol))
+      const priceStr = cleanDollarNum(cell(rawRow, priceCol))
+      const feeStr = cleanDollarNum(cell(rawRow, feeCol))
+      if (qtyStr.length > 0) quantityScaled = Math.abs(toScaledQty(qtyStr))
+      if (priceStr.length > 0) unitPriceScaled = Math.abs(toScaledPrice(priceStr))
+      if (feeStr.length > 0) feeMinor = Math.abs(toMinorUnits(feeStr, currency))
+
+      if (eventType === 'DIVIDEND_TAX_ADJUSTMENT') {
+        taxMinor = signedAmountMinor !== null ? Math.abs(signedAmountMinor) : 0
+        grossAmountMinor = taxMinor
+      } else if (quantityScaled > 0 && unitPriceScaled > 0 && (eventType === 'BUY' || eventType === 'SELL' || eventType === 'DRIP')) {
+        grossAmountMinor = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
+      } else if (signedAmountMinor !== null) {
+        grossAmountMinor = Math.abs(signedAmountMinor)
+      }
+    } catch {
+      rejectedRows.push({
+        rowIndex,
+        rawRow,
+        error: tShared(getAppLocale(), 'ledger:tradeValues'),
+        errorCode: 'PARSE_ERROR',
+        errorField: 'amount'
+      })
+      continue
+    }
+
+    normalizedRows.push({
+      rowIndex,
+      rawRow,
+      eventDate,
+      eventType,
+      rawEventType: rawAction,
+      symbol,
+      quantityScaled,
+      unitPriceScaled,
+      grossAmountMinor,
+      feeMinor,
+      taxMinor,
+      currency,
+      externalTxId: null,
+      note: rawDesc.trim().length > 0 ? rawDesc.trim() : null,
+      counterparty: institutionCode,
+      explicitTxFxRateMicros: null,
+      institutionCode,
+      externalAccountRef
+    })
+  }
+
+  return {
+    presetId: 'schwab_csv',
+    headers: [...headers],
+    normalizedRows,
+    rejectedRows,
+    warnings
+  }
+}
+
 export function normalizePresetTable(
   presetId: ImportPresetId,
   headers: ReadonlyArray<string>,
@@ -2837,18 +3750,32 @@ export function normalizePresetTable(
       return normalizeFutuRows(headers, rows, options)
     case 'tiger_brokers':
       return normalizeTigerRows(headers, rows, options)
+    case 'snowball_x':
+      return normalizeSnowballXRows(headers, rows, options)
     case 'ibkr_activity':
       return normalizeIbkrRows(headers, rows, options)
+    case 'schwab_csv':
+      return normalizeSchwabCsvRows(headers, rows, options)
     case 'cn_broker_gb':
       return normalizeCnBrokerRowsWithPreset('cn_broker_gb', headers, rows, options)
     case 'eastmoney_cn':
       return normalizeCnBrokerRowsWithPreset('eastmoney_cn', headers, rows, options)
     case 'tonghuashun_cn':
       return normalizeCnBrokerRowsWithPreset('tonghuashun_cn', headers, rows, options)
+    case 'huatai_cn':
+      return normalizeCnBrokerRowsWithPreset('huatai_cn', headers, rows, options)
+    case 'cmb_sec_cn':
+      return normalizeCnBrokerRowsWithPreset('cmb_sec_cn', headers, rows, options)
+    case 'citic_cn':
+      return normalizeCnBrokerRowsWithPreset('citic_cn', headers, rows, options)
     case 'tiantian_fund':
       return normalizeOtcFundRowsWithPreset('tiantian_fund', headers, rows, options)
     case 'alipay_fund':
       return normalizeOtcFundRowsWithPreset('alipay_fund', headers, rows, options)
+    case 'wechat_lct':
+      return normalizeOtcFundRowsWithPreset('wechat_lct', headers, rows, options)
+    case 'danjuan_fund':
+      return normalizeOtcFundRowsWithPreset('danjuan_fund', headers, rows, options)
     case 'okx_spot':
       return normalizeOkxSpotRows(headers, rows, options)
     case 'binance_spot':
@@ -2864,6 +3791,105 @@ export function normalizePresetTable(
         warnings: []
       }
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Sample CSV Template Generator (All Presets)
+// ---------------------------------------------------------------------------
+
+export interface ImportSampleCsvTemplate {
+  presetId: ImportPresetId
+  presetName: string
+  fileName: string
+  headers: string[]
+  csvText: string
+  notes: string
+}
+
+const PRESET_SAMPLE_ROWS: Readonly<Record<ImportPresetId, ReadonlyArray<ReadonlyArray<string>>>> = {
+  generic: [
+    ['2026-10-15', 'BUY', 'AAPL', '10', '225.50', '2255.00', '1.00', '0.00', 'USD', 'GEN-001', 'Core US add'],
+    ['2026-10-20', 'BUY', '510300', '1000', '4.12', '4120.00', '1.20', '0.00', 'CNY', 'GEN-002', 'CSI300 ETF']
+  ],
+  futu_cn: [
+    ['2026-10-15 21:35:00', '买入', '美股', 'US.AAPL', '苹果', '10', '225.50', '2255.00', 'USD', '0.99', '1.00', '0.00', 'FT-001'],
+    ['2026-10-18 10:15:00', '卖出', '港股', '00700', '腾讯控股', '100', '410.00', '41000.00', 'HKD', '12.30', '15.00', '41.00', 'FT-002']
+  ],
+  tiger_brokers: [
+    ['2026-10-15 21:35:00', '买入', '美股', '正股', 'AAPL', '苹果', '10', '225.50', '2255.00', 'USD', '0.99', '1.00', '0.02', '0.03', '0.00', 'TG-001']
+  ],
+  snowball_x: [
+    ['2026-08-12 21:35:10', '美股', '正股', 'US.AAPL', '苹果', '买入', '15', '218.40', '3276.00', 'USD', '0.99', '0.50', '0.03', '0.00', 'SBX20260812001'],
+    ['2026-08-14 10:15:00', '港股', '正股', '700.HK', '腾讯控股', '卖出', '100', '388.20', '38820.00', 'HKD', '11.65', '15.00', '4.20', '39.00', 'SBX20260814002']
+  ],
+  ibkr_activity: [
+    ['Stocks', 'USD', 'VOO', '2026-10-15, 10:00:00', '5', '530.20', '-2651.00', '-1.00', '7.20']
+  ],
+  schwab_csv: [
+    ['10/15/2026', 'Buy', 'VOO', 'VANGUARD S&P 500 ETF', '5', '$530.20', '$0.00', '-$2,651.00'],
+    ['10/20/2026', 'Cash Dividend', 'SCHD', 'SCHWAB US DIVIDEND EQUITY ETF', '', '', '', '$85.40']
+  ],
+  cn_broker_gb: [
+    ['2026-10-15', '600519', '贵州茅台', '证券买入', '1520.00', '100', '-152020.00', '18.50', '0.00', '1.50', 'CN-001']
+  ],
+  eastmoney_cn: [
+    ['2026-10-15', '09:45:00', '600519', '贵州茅台', '证券买入', '1520.00', '100', '152000.00', '-152020.00', '18.50', '0.00', '1.50', 'A123456789', 'EM-001']
+  ],
+  tonghuashun_cn: [
+    ['2026-10-15', '510300', '沪深300ETF', '买入', '2000', '4.125', '8250.00', '-8251.08', '1.00', '0.00', '0.08', 'A123456789', '沪A', 'THS-001']
+  ],
+  huatai_cn: [
+    ['20260903', '09:42:18', 'SH600519', '贵州茅台', '证券买入', '1520.00', '100', '152000.00', '-152021.82', '19.76', '0.00', '1.52', '0.54', 'A123456789', '88001234', 'HT202609030001', '沪A'],
+    ['20260918', '14:10:05', '510300', '沪深300ETF', '证券卖出', '4.125', '2000', '8250.00', '8248.92', '1.00', '0.00', '0.08', '0.00', 'A123456789', '88001234', 'HT202609180002', '沪A']
+  ],
+  cmb_sec_cn: [
+    ['2026-10-09', '09:31:00', '银证转入', '', '', '0.00', '0', '0.00', '50000.00', '0.00', '0.00', '0.00', '0.00', '0.00', 'CMB20261009001', '人民币'],
+    ['2026-10-09', '10:22:15', '证券买入', '000858.SZ', '五粮液', '135.60', '200', '27120.00', '-27125.95', '4.34', '0.00', '0.27', '0.92', '0.42', 'CMB20261009002', '人民币']
+  ],
+  citic_cn: [
+    ['2026/10/15', '上海A', '600036', '招商银行', '证券卖出', '500', '38.40', '19200.00', '19186.17', '3.84', '9.60', '0.19', '0.20', 'CITIC2026101501', 'CNY'],
+    ['2026/10/16', '北交所', '920002', '北交所示范', '证券买入', '300', '18.50', '5550.00', '-5551.80', '1.50', '0.00', '0.10', '0.20', 'CITIC2026101602', 'CNY']
+  ],
+  tiantian_fund: [
+    ['2026-11-02', '2026-11-03', '110011', '易方达中小盘', '申购', '确认成功', '4992.50', '1248.12', '4.0000', '7.50', '天天基金App', 'TT-001']
+  ],
+  alipay_fund: [
+    ['2026-11-02', '110011', '易方达中小盘', '买入', '已确认', '5000.00', '1248.12', '4.0000', '7.50', 'ALP-001']
+  ],
+  wechat_lct: [
+    ['2026-11-02 14:10:00', '2026-11-03', '110011', '易方达中小盘', '买入', '已确认', '5000.00', '1248.12', '4.0000', '7.50', 'WXLCT20261102001', '现金分红'],
+    ['2026-11-05 15:20:00', '', '000311', '景顺长城沪深300', '定投', '待确认', '1000.00', '', '', '0.00', 'WXLCT20261105002', '红利再投']
+  ],
+  danjuan_fund: [
+    ['2026-11-12', '2026-11-13', '519736', '交银新成长', '螺丝钉指数定投', '计划买入', '确认成功', '2000.00', '1997.00', '665.67', '3.0000', '3.00', 'DJ202611120001'],
+    ['2026-11-20', '2026-11-20', '161005', '富国天惠成长', '核心宽基组合', '红利再投', '确认成功', '0.00', '156.80', '62.72', '2.5000', '0.00', 'DJ202611200002']
+  ],
+  okx_spot: [
+    ['2026-10-15 12:00:00', 'BTC-USD', 'SPOT', '买入', '65000.00', '0.05', '3250.00', '3.25', 'USD', 'OKX-001']
+  ],
+  binance_spot: [
+    ['2026-10-15 12:00:00', 'BTCUSD', 'BUY', '65000.00', '0.05BTC', '3250.00USD', '3.25USD']
+  ]
+}
+
+export function generateImportSampleCsv(presetId: ImportPresetId): ImportSampleCsvTemplate {
+  const preset = IMPORT_PRESETS[presetId] ?? IMPORT_PRESETS.generic
+  const headers = [...preset.sampleHeaders]
+  const sampleRows = PRESET_SAMPLE_ROWS[preset.id] ?? PRESET_SAMPLE_ROWS.generic
+  const escapeCell = (v: string): string =>
+    /[,"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+  const lines = [
+    headers.map(escapeCell).join(','),
+    ...sampleRows.map((row) => row.map(escapeCell).join(','))
+  ]
+  return {
+    presetId: preset.id,
+    presetName: preset.name,
+    fileName: `gildstep-sample-${preset.id}.csv`,
+    headers,
+    csvText: lines.join('\n'),
+    notes: preset.notes
   }
 }
 

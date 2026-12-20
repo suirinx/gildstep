@@ -54,6 +54,7 @@ const EXPLICIT_PORT_RE = /^https:\/\/[^/?#]*:\d+(?:[/?#]|$)/i
 const URL_FORBIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\\]/
 const SAFE_INSTALLER_ASSET_RE = /^Gildstep(?:Lab)?-Setup-[A-Za-z0-9._-]+\.exe$/i
 const SAFE_PORTABLE_ASSET_RE = /^Gildstep(?:Lab)?-[A-Za-z0-9._-]+-portable\.exe$/i
+const SAFE_MAC_DMG_ASSET_RE = /^Gildstep(?:Lab)?-[A-Za-z0-9._-]+-mac-(?:arm64|x64)\.dmg$/i
 const SHA256_LINE_RE = /^([0-9a-fA-F]{64})[ \t]+\*?(.+?)$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 
@@ -82,6 +83,8 @@ export interface AppUpdaterServiceDeps {
   spawnInstaller?: (exePath: string, args: string[]) => void | Promise<void>
   openFolder?: (dirPath: string) => Promise<string>
   requestQuit?: () => void
+  platform?: NodeJS.Platform
+  arch?: string
   now?: () => Date
 }
 
@@ -215,11 +218,18 @@ export function computeFileSha256Bounded(filePath: string, maxBytes: number): st
   }
 }
 
-function isSafeTargetAssetName(assetName: string | null | undefined, isPortable: boolean): assetName is string {
+function isSafeTargetAssetName(
+  assetName: string | null | undefined,
+  isPortable: boolean,
+  platform: NodeJS.Platform = process.platform
+): assetName is string {
   if (typeof assetName !== 'string') return false
   const trimmed = assetName.trim()
   if (!trimmed || trimmed !== assetName || path.basename(trimmed) !== trimmed || trimmed.includes('..')) {
     return false
+  }
+  if (platform === 'darwin') {
+    return SAFE_MAC_DMG_ASSET_RE.test(trimmed)
   }
   return isPortable ? SAFE_PORTABLE_ASSET_RE.test(trimmed) : SAFE_INSTALLER_ASSET_RE.test(trimmed)
 }
@@ -369,6 +379,10 @@ function removeFileQuietly(filePath: string): void {
 
 export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdaterService {
   const now = deps.now ?? (() => new Date())
+  const platform = deps.platform ?? process.platform
+  const arch = deps.arch ?? process.arch
+  const isMac = platform === 'darwin'
+  const macArch = arch === 'arm64' ? 'arm64' : 'x64'
   const settingsPath = path.join(deps.securityDir, APP_UPDATE_SETTINGS_FILE_NAME)
   const resolvedUpdatesDir = path.resolve(deps.updatesDir)
   const fetchAsset: AppUpdateFetchAsset =
@@ -601,8 +615,12 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
 
       const prefix = deps.labBuild ? 'GildstepLab' : 'Gildstep'
       const version = check.latestVersion ?? ''
-      const expectedName = isPortable ? `${prefix}-${version}-portable.exe` : `${prefix}-Setup-${version}.exe`
-      if (!isSafeTargetAssetName(assetName, isPortable) || assetName !== expectedName) {
+      const expectedName = isMac
+        ? `${prefix}-${version}-mac-${macArch}.dmg`
+        : isPortable
+          ? `${prefix}-${version}-portable.exe`
+          : `${prefix}-Setup-${version}.exe`
+      if (!isSafeTargetAssetName(assetName, isPortable, platform) || assetName !== expectedName) {
         verifiedExpectedSha256 = null
         touchDownloadState({
           status: 'error',
@@ -610,9 +628,11 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
           assetName: null,
           sha256Verified: false,
           downloadedPath: null,
-          errorMessage: isPortable
-            ? 'Latest release does not publish a valid portable Windows executable asset.'
-            : 'Latest release does not publish a valid Windows NSIS installer asset.'
+          errorMessage: isMac
+            ? `Latest release does not publish a valid macOS (${macArch}) DMG asset.`
+            : isPortable
+              ? 'Latest release does not publish a valid portable Windows executable asset.'
+              : 'Latest release does not publish a valid Windows NSIS installer asset.'
         })
         return snapshot()
       }
@@ -906,23 +926,28 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
         return { launched: false, isPortable, backupPath, targetPath: null, message }
       }
 
-      if (isPortable) {
+      if (isPortable || isMac) {
         try {
-          const openError = await openFolder(path.dirname(targetPath))
+          const openTarget = isMac ? targetPath : path.dirname(targetPath)
+          const openError = await openFolder(openTarget)
           if (openError) throw new Error('Please try again.')
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
           touchDownloadState({
             status: 'ready_to_install',
             backupPathBeforeUpgrade: backupPath,
-            errorMessage: `Failed to open update folder: ${msg}`
+            errorMessage: isMac
+              ? `Failed to open verified macOS DMG: ${msg}`
+              : `Failed to open update folder: ${msg}`
           })
           return {
             launched: false,
-            isPortable: true,
+            isPortable: !isMac,
             backupPath,
             targetPath,
-            message: `Verified portable binary is ready, but opening folder failed: ${msg}`
+            message: isMac
+              ? `Verified macOS DMG is ready, but opening it failed: ${msg}`
+              : `Verified portable binary is ready, but opening folder failed: ${msg}`
           }
         }
         touchDownloadState({
@@ -931,13 +956,14 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
           errorMessage: null
         })
         return {
-          launched: false,
+          launched: isMac,
           folderOpened: true,
-          isPortable: true,
+          isPortable: !isMac,
           backupPath,
           targetPath,
-          message:
-            'Portable runtime detected: opened the verified update folder. Close Gildstep and replace your portable EXE safely.'
+          message: isMac
+            ? 'Verified macOS DMG opened. Drag Gildstep into Applications to complete the update.'
+            : 'Portable runtime detected: opened the verified update folder. Close Gildstep and replace your portable EXE safely.'
         }
       }
 

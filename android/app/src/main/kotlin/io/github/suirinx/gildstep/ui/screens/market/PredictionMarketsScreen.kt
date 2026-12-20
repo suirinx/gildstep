@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens.market
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
@@ -20,12 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -125,7 +121,7 @@ fun PredictionMarketsScreen(
                 ),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
+                        Icon(GildstepIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
                 title = { Text(if (isZh) "事件概率" else "Event Probabilities") },
@@ -136,7 +132,7 @@ fun PredictionMarketsScreen(
                         }
                     }
                     IconButton(onClick = { viewModel.loadPredictionMarkets() }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
+                        Icon(GildstepIcons.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
                     }
                 },
             )
@@ -220,7 +216,7 @@ fun PredictionMarketsScreen(
                                     modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        imageVector = if (bookmarked) GildstepIcons.Bookmark else GildstepIcons.BookmarkBorder,
                                         contentDescription = if (isZh) "收藏" else "Bookmark",
                                         tint = if (bookmarked) colors.accent else colors.inkMuted,
                                     )
@@ -363,7 +359,7 @@ fun PredictionMarketsScreen(
                         onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, ev.officialUrl.toUri())) } },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Icon(GildstepIcons.OpenInNew, null, modifier = Modifier.size(16.dp))
                         Text(if (isZh) " 打开 Polymarket 原页面" else " Open Official Polymarket Page")
                     }
                 }

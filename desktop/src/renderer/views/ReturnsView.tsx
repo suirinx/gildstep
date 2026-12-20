@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  Activity,
   ArrowRight,
   Calendar,
   CalendarDays,
@@ -19,7 +20,6 @@ import { Badge } from '../components/common/Badge'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { evaluateXirrDisplayEligibility } from '../components/onboarding/overlapCalibration'
-import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
 import {
   PortfolioHeatmapPanel,
   type HeatmapTileItem,
@@ -38,6 +38,16 @@ const AnnualAttributionPanel = lazy(() =>
     default: m.AnnualAttributionPanel
   }))
 )
+const ReturnCalendarPanel = lazy(() =>
+  import('../components/v194/ReturnCalendarPanel').then((m) => ({
+    default: m.ReturnCalendarPanel
+  }))
+)
+const DeepAnalyticsPanel = lazy(() =>
+  import('../components/v14/DeepAnalyticsPanel').then((m) => ({
+    default: m.DeepAnalyticsPanel
+  }))
+)
 
 export interface PlainAttributionWaterfall {
   netContributionsMinor: number
@@ -49,7 +59,13 @@ export interface PlainAttributionWaterfall {
   hasMissingPrices: boolean
 }
 
-export type ReturnsSubTabId = 'waterfall' | 'calendar' | 'annual' | 'heatmap' | 'market_calendar'
+export type ReturnsSubTabId =
+  | 'waterfall'
+  | 'deep_analytics'
+  | 'calendar'
+  | 'annual'
+  | 'heatmap'
+  | 'market_calendar'
 
 const MARKET_SESSION_TIMEZONES: Readonly<Record<MarketSessionStatusItem['region'], string>> = {
   CN: 'Asia/Shanghai',
@@ -159,6 +175,7 @@ export function ReturnsView({
       const target = pendingViewTab.tab as ReturnsSubTabId
       if (
         target === 'waterfall' ||
+        target === 'deep_analytics' ||
         target === 'calendar' ||
         target === 'annual' ||
         target === 'heatmap' ||
@@ -185,6 +202,7 @@ export function ReturnsView({
     const target = pendingViewTab.tab as ReturnsSubTabId
     if (
       target === 'waterfall' ||
+      target === 'deep_analytics' ||
       target === 'calendar' ||
       target === 'annual' ||
       target === 'heatmap' ||
@@ -577,6 +595,16 @@ export function ReturnsView({
         </button>
         <button
           type="button"
+          data-testid="returns-tab-deep-analytics"
+          data-active={activeTab === 'deep_analytics' ? 'true' : 'false'}
+          onClick={() => setActiveTab('deep_analytics')}
+          className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
+        >
+          <Activity size={13} strokeWidth={1.85} />
+          <span>{t('v14:analytics.tabLabel')}</span>
+        </button>
+        <button
+          type="button"
           data-testid="returns-tab-calendar"
           data-active={activeTab === 'calendar' ? 'true' : 'false'}
           onClick={() => setActiveTab('calendar')}
@@ -728,17 +756,23 @@ export function ReturnsView({
             ))}
           </div>
         </section>
+      ) : activeTab === 'deep_analytics' ? (
+        <Suspense fallback={<div className="fv-panel h-64 p-4" />}>
+          <DeepAnalyticsPanel viewScope={viewScope} groupScopeKey={groupScopeKey} />
+        </Suspense>
       ) : activeTab === 'calendar' ? (
         <div ref={chartContainerRef}>
           {chartInViewport ? (
-            <ReturnCalendarPanel
-              viewScope={viewScope}
-              groupScopeKey={groupScopeKey}
-              displayCurrency={displayCurrency}
-              baseCurrency={baseCurrency}
-              displayFxRateMicros={displayFxInfo.rateMicros}
-              displayFxMissing={displayFxInfo.missing}
-            />
+            <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+              <ReturnCalendarPanel
+                viewScope={viewScope}
+                groupScopeKey={groupScopeKey}
+                displayCurrency={displayCurrency}
+                baseCurrency={baseCurrency}
+                displayFxRateMicros={displayFxInfo.rateMicros}
+                displayFxMissing={displayFxInfo.missing}
+              />
+            </Suspense>
           ) : (
             <div className="fv-panel h-56 p-4" />
           )}

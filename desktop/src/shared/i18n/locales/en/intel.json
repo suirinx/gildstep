@@ -722,6 +722,7 @@
     "triggersHeading": "Invalidation Triggers ({{count}})"
   },
   "providerOllama": "Local Ollama (127.0.0.1)",
+  "providerApiKey": "Direct API Key (HTTPS)",
   "thesisDrift": {
     "empty": "Run 2 or more research reports for this symbol to track stance & score evolution over time.",
     "flipsCount": "Stance shifts: {{count}}",

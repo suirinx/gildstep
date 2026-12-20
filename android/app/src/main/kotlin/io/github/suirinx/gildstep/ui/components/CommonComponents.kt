@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -37,16 +39,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -328,7 +320,7 @@ fun QuoteFreshnessStrip(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Icon(
-            imageVector = Icons.Rounded.Refresh,
+            imageVector = GildstepIcons.Refresh,
             contentDescription = if (isZh) "刷新行情" else "Refresh quotes",
             tint = colors.accent,
             modifier = Modifier.size(16.dp),
@@ -530,43 +522,43 @@ fun SyncBadgeChip(
     val cd = stringResource(R.string.cd_sync_status)
     val (icon, label, fg, bg) = when (status) {
         SyncBadgeStatus.OFFLINE_LOCAL -> Quad(
-            Icons.Rounded.CloudOff,
+            GildstepIcons.CloudOff,
             stringResource(R.string.sync_badge_offline),
             colors.inkSecondary,
             colors.elevated,
         )
         SyncBadgeStatus.SYNCING -> Quad(
-            Icons.Rounded.Sync,
+            GildstepIcons.Sync,
             stringResource(R.string.sync_badge_syncing),
             colors.accent,
             colors.accentSoft,
         )
         SyncBadgeStatus.SYNCED -> Quad(
-            Icons.Rounded.CloudDone,
+            GildstepIcons.CloudDone,
             stringResource(R.string.sync_badge_synced),
             colors.statusOk,
             colors.statusOkSoft,
         )
         SyncBadgeStatus.PENDING_CHANGES -> Quad(
-            Icons.Rounded.Sync,
+            GildstepIcons.Sync,
             pluralStringResource(R.plurals.sync_badge_pending, pendingCount, pendingCount),
             colors.accent,
             colors.accentSoft,
         )
         SyncBadgeStatus.CONFLICT -> Quad(
-            Icons.Rounded.WarningAmber,
+            GildstepIcons.WarningAmber,
             stringResource(R.string.sync_badge_conflict),
             colors.statusWarn,
             colors.statusWarnSoft,
         )
         SyncBadgeStatus.ERROR -> Quad(
-            Icons.Rounded.ErrorOutline,
+            GildstepIcons.ErrorOutline,
             stringResource(R.string.sync_badge_error),
             colors.statusDanger,
             colors.statusDangerSoft,
         )
         SyncBadgeStatus.KEYSTORE_LOCKED -> Quad(
-            Icons.Rounded.Lock,
+            GildstepIcons.Lock,
             stringResource(R.string.sync_badge_locked),
             colors.statusWarn,
             colors.statusWarnSoft,
@@ -645,7 +637,7 @@ fun StatusPill(
     ) {
         if (leadingCheck) {
             Icon(
-                imageVector = Icons.Rounded.CheckCircle,
+                imageVector = GildstepIcons.CheckCircle,
                 contentDescription = null,
                 tint = color,
                 modifier = Modifier.size(12.dp),
@@ -792,7 +784,7 @@ fun FailClosedLockOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Lock,
+                    imageVector = GildstepIcons.Lock,
                     contentDescription = null,
                     tint = colors.accent,
                     modifier = Modifier.size(34.dp),
@@ -899,7 +891,7 @@ fun FailClosedLockOverlay(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Fingerprint,
+                        imageVector = GildstepIcons.Fingerprint,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                     )

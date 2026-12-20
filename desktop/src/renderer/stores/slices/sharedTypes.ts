@@ -1,4 +1,8 @@
 import type { LocalePreference, LocaleState } from '@shared/i18n/types'
+import type {
+  DemoSandboxStatusIpc,
+  DemoSandboxTransitionIpcResult
+} from '@shared/types/v14Contracts'
 import type { UnifiedMarketQuoteSnapshot } from '@shared/engine/marketQuoteNormalizer'
 import { setRendererLocale, tRenderer } from '../../i18n/instance'
 import {
@@ -909,6 +913,7 @@ export type ActiveModalType =
   | 'tailscale_pairing'
   | 'gdrive_byo'
   | 'find_fund'
+  | 'nl_quick_entry'
   | null
 
 export type ToastTone = 'ok' | 'info' | 'warn' | 'danger'
@@ -1614,6 +1619,9 @@ export interface AppStoreState extends SensitiveDataSlice {
   downloadingUpdate: boolean
   installingUpdate: boolean
   updateBannerDismissedVersion: string | null
+  // v1.4.0 Physically isolated Demo Sandbox state
+  demoSandboxStatus: DemoSandboxStatusIpc | null
+  switchingDemoSandbox: boolean
 }
 
 export interface WatchlistBatchAnalysisResult {
@@ -2341,6 +2349,10 @@ export interface AppStoreActions {
   dismissToast: (id: string) => void
 
   // Main-process push event handlers
+  loadDemoSandboxStatus: () => Promise<IpcResult<DemoSandboxStatusIpc> | null>
+  enterDemoSandbox: () => Promise<IpcResult<DemoSandboxTransitionIpcResult> | null>
+  exitDemoSandbox: () => Promise<IpcResult<DemoSandboxTransitionIpcResult> | null>
+  resetDemoSandbox: () => Promise<IpcResult<DemoSandboxTransitionIpcResult> | null>
   handleLockStateChanged: (status: SecurityStatus) => void
   handleDbHealthChanged: (payload: DbHealthStatus | DbHealthChangedEvent) => void
   handleQuotesUpdated: (result: QuoteRefreshResult) => void
@@ -2399,7 +2411,9 @@ export function createInitialAppState(): AppStoreState {
     appUpdateState: null,
     downloadingUpdate: false,
     installingUpdate: false,
-    updateBannerDismissedVersion: null
+    updateBannerDismissedVersion: null,
+    demoSandboxStatus: null,
+    switchingDemoSandbox: false
   }
 }
 

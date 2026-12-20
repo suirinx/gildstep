@@ -75,29 +75,25 @@ export const STRATEGY_LENS_LIST: StrategyLensDefinition[] = [
   STRATEGY_LENSES.dividend_cashflow
 ]
 
-export const WATCHLIST_AUTO_BATCH_SIZE = 8
-export const WATCHLIST_IPC_MAX_SYMBOLS = 30
+import {
+  WATCHLIST_AUTO_BATCH_SIZE,
+  WATCHLIST_IPC_MAX_SYMBOLS,
+  chunkWatchlistSymbols,
+  resolveAgentPrivacyFlags
+} from './agentContextHelpers'
 
-export function chunkWatchlistSymbols(
-  symbols: readonly string[],
-  chunkSize = WATCHLIST_AUTO_BATCH_SIZE
-): string[][] {
-  const deduped = Array.from(
-    new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
-  )
-  if (deduped.length === 0) return []
-  const size = Math.max(1, Math.min(WATCHLIST_IPC_MAX_SYMBOLS, Math.trunc(chunkSize)))
-  const chunks: string[][] = []
-  for (let i = 0; i < deduped.length; i += size) {
-    chunks.push(deduped.slice(i, i + size))
-  }
-  return chunks
+export {
+  WATCHLIST_AUTO_BATCH_SIZE,
+  WATCHLIST_IPC_MAX_SYMBOLS,
+  chunkWatchlistSymbols,
+  resolveAgentPrivacyFlags
 }
 
 export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfigRecord = {
   preferredProvider: 'agy',
   includeAmounts: false,
   privacyMode: 'privacy_ratio_only',
+  dataSharingMode: 'redacted',
   defaultStrategyLens: 'rebalance_value',
   customCliLabel: null,
   customCliConfigured: false,
@@ -105,6 +101,10 @@ export const DEFAULT_LOCAL_AGENT_CONFIG: LocalAgentConfigRecord = {
   marketCloseReminderEnabled: false,
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   ollamaModel: null,
+  apiKeyProtocol: 'openai_compatible',
+  apiKeyBaseUrl: 'https://api.openai.com/v1',
+  apiKeyModel: 'gpt-4.1-mini',
+  hasStoredApiKey: false,
   defaultModelOverride: null,
   autoPostMarketReview: false,
   timeoutSeconds: 180,
@@ -291,25 +291,6 @@ export function singleAgentSymbol(
     throw new TypeError(tShared(locale, 'agent:cli_invalidFocus'))
   }
   return symbol
-}
-
-export function resolveAgentPrivacyFlags(
-  input?: { includeAmounts?: boolean; privacyRatioOnly?: boolean },
-  fallbackIncludeAmounts = DEFAULT_LOCAL_AGENT_CONFIG.includeAmounts
-): { includeAmounts: boolean; privacyRatioOnly: boolean; privacyMode: AgentPrivacyMode } {
-  const privacyRatioOnly =
-    input?.privacyRatioOnly === true
-      ? true
-      : input?.includeAmounts === false
-        ? true
-        : input?.privacyRatioOnly === false || input?.includeAmounts === true
-          ? false
-          : !fallbackIncludeAmounts
-  return {
-    includeAmounts: !privacyRatioOnly,
-    privacyRatioOnly,
-    privacyMode: privacyRatioOnly ? 'privacy_ratio_only' : 'full_amounts'
-  }
 }
 
 /**

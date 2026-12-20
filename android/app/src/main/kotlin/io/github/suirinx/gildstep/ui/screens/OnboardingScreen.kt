@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,14 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.AddCircleOutline
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -235,7 +229,7 @@ fun OnboardingScreen(
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ArrowBack,
+                                imageVector = GildstepIcons.ArrowBack,
                                 contentDescription = stringResource(R.string.action_back),
                                 tint = colors.inkPrimary,
                             )
@@ -310,7 +304,7 @@ fun OnboardingScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Shield,
+                                imageVector = GildstepIcons.Shield,
                                 contentDescription = null,
                                 tint = colors.accent,
                                 modifier = Modifier.size(22.dp),
@@ -336,7 +330,7 @@ fun OnboardingScreen(
                             contentColor = colors.onAccent,
                         ),
                     ) {
-                        Icon(Icons.Rounded.AddCircleOutline, contentDescription = null)
+                        Icon(GildstepIcons.AddCircleOutline, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.onboard_create_new),
@@ -358,7 +352,7 @@ fun OnboardingScreen(
                         border = BorderStroke(1.dp, colors.borderStrong),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                     ) {
-                        Icon(Icons.Rounded.Restore, contentDescription = null)
+                        Icon(GildstepIcons.Restore, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(text = stringResource(R.string.onboard_open_restore))
                     }
@@ -466,7 +460,7 @@ fun OnboardingScreen(
                     )
 
                     OnboardingTaskCard(
-                        icon = Icons.Rounded.AccountBalanceWallet,
+                        icon = GildstepIcons.AccountBalanceWallet,
                         title = stringResource(R.string.onboard_action_add_holding),
                         subtitle = if (isZh) "填写当前股数和成本价，无需补录历史交易" else "Enter current shares & cost without backfilling history",
                         selected = selectedTask == "OPENING_POSITION",
@@ -474,7 +468,7 @@ fun OnboardingScreen(
                         testTag = "card_onboard_task_holding",
                     )
                     OnboardingTaskCard(
-                        icon = Icons.Rounded.SwapHoriz,
+                        icon = GildstepIcons.SwapHoriz,
                         title = stringResource(R.string.onboard_action_record_trade),
                         subtitle = if (isZh) "记录一笔买入、卖出、分红或存取款" else "Record a buy, sell, dividend, or transfer",
                         selected = selectedTask == "BUY",
@@ -482,7 +476,7 @@ fun OnboardingScreen(
                         testTag = "card_onboard_task_trade",
                     )
                     OnboardingTaskCard(
-                        icon = Icons.Rounded.DocumentScanner,
+                        icon = GildstepIcons.DocumentScanner,
                         title = stringResource(R.string.onboard_action_import_records),
                         subtitle = if (isZh) "离线截图识别或券商表格账单批量导入" else "Offline screenshot OCR or broker CSV batch import",
                         selected = selectedTask == "IMPORT",

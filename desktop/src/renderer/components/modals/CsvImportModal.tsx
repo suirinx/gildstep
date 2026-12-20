@@ -10,6 +10,7 @@ import {
   ChevronRight,
   ChevronUp,
   ClipboardPaste,
+  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -194,6 +195,13 @@ export function CsvImportModal({
   const [revalidating, setRevalidating] = useState(false)
   const [committing, setCommitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [samplePreview, setSamplePreview] = useState<{
+    presetId: ImportPresetId
+    fileName: string
+    csvContent: string
+    description: string
+  } | null>(null)
+  const [loadingSample, setLoadingSample] = useState(false)
 
   // A language change must not discard the source, mapping, overrides or preview token.
   useEffect(() => setError(null), [locale])
@@ -256,6 +264,7 @@ export function CsvImportModal({
     setAppliedFxOverrides({})
     setBucketTab('valid')
     setCurrentPage(1)
+    setSamplePreview(null)
 
     const defaultAcct = activeAccounts[0]
     setMapping((prev) => ({
@@ -276,6 +285,35 @@ export function CsvImportModal({
 
   const effectivePresetId: ImportPresetId =
     presetSelection === 'auto' ? (preview?.presetId ?? 'generic') : presetSelection
+
+  const handleLoadSampleCsv = async (mode: 'preview' | 'download') => {
+    const api = window.folioApi
+    if (!api || typeof api.getImportSampleCsv !== 'function') return
+    setLoadingSample(true)
+    try {
+      const res = await api.getImportSampleCsv({ presetId: effectivePresetId })
+      if (!res.ok) {
+        pushToast({ tone: 'danger', title: t('v14:csvSample.loadError') })
+        return
+      }
+      if (mode === 'preview') {
+        setSamplePreview(res.data)
+      } else {
+        const blob = new Blob([res.data.csvContent], { type: 'text/csv;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = res.data.fileName
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        URL.revokeObjectURL(url)
+        pushToast({ tone: 'ok', title: t('v14:csvSample.downloadedToast') })
+      }
+    } finally {
+      setLoadingSample(false)
+    }
+  }
 
   const pasteStats = useMemo(() => {
     const trimmed = pasteText.trim()
@@ -1280,10 +1318,79 @@ export function CsvImportModal({
             ) : null}
           </div>
 
-          <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {IMPORT_PRESETS[effectivePresetId].notes}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+              {IMPORT_PRESETS[effectivePresetId].notes}
+            </span>
+            <button
+              type="button"
+              data-testid="csv-sample-preview-btn"
+              disabled={loadingSample}
+              onClick={() => void handleLoadSampleCsv('preview')}
+              className="fv-btn !h-6 !px-2 !text-[11px]"
+            >
+              <FileSpreadsheet size={11.5} strokeWidth={1.85} />
+              <span>{t('v14:csvSample.previewBtn')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="csv-sample-download-btn"
+              disabled={loadingSample}
+              onClick={() => void handleLoadSampleCsv('download')}
+              className="fv-btn !h-6 !px-2 !text-[11px]"
+            >
+              <Download size={11.5} strokeWidth={1.85} />
+              <span>{t('v14:csvSample.downloadBtn')}</span>
+            </button>
+          </div>
         </div>
+
+        {samplePreview ? (
+          <div
+            data-testid="csv-sample-preview-box"
+            className="space-y-2 rounded-[10px] border px-3.5 py-2.5 text-[11.5px]"
+            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--accent-border)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v14:csvSample.previewHeading', { fileName: samplePreview.fileName })}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="csv-sample-load-paste-btn"
+                  onClick={() => {
+                    setPasteText(samplePreview.csvContent)
+                    setInputMode('paste')
+                    setPresetSelection(samplePreview.presetId)
+                    invalidateCurrentPreview(false)
+                    pushToast({ tone: 'ok', title: t('v14:csvSample.loadedPasteToast') })
+                  }}
+                  className="fv-btn fv-btn-primary !h-6 !px-2 !text-[11px]"
+                >
+                  {t('v14:csvSample.loadToPasteBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSamplePreview(null)}
+                  className="fv-btn !h-6 !px-2 !text-[11px]"
+                >
+                  {t('v14:csvSample.hidePreviewBtn')}
+                </button>
+              </div>
+            </div>
+            <pre
+              className="m-0 max-h-[120px] overflow-auto rounded-[6px] border p-2 font-mono text-[11px]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-secondary)'
+              }}
+            >
+              {privacyBlur ? '••••••' : samplePreview.csvContent}
+            </pre>
+          </div>
+        ) : null}
 
         {/* Saved Custom CSV Mapping Profiles Bar (v1.9.5) */}
         <div

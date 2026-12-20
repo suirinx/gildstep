@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,10 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -130,7 +128,7 @@ fun QrScannerScreen(
                         .testTag("btn_qr_back"),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        imageVector = GildstepIcons.ArrowBack,
                         contentDescription = stringResource(R.string.action_back),
                         tint = colors.inkPrimary,
                     )
@@ -214,7 +212,7 @@ fun QrScannerScreen(
                         ),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CameraAlt,
+                            imageVector = GildstepIcons.CameraAlt,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -275,7 +273,7 @@ fun QrScannerScreen(
                     ),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
+                        imageVector = GildstepIcons.QrCodeScanner,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )

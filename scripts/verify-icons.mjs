@@ -7,6 +7,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 
 const EXPECTED_ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+const EXPECTED_ICNS_CHUNKS = Object.freeze({
+  icp4: 16,
+  icp5: 32,
+  ic11: 32,
+  icp6: 64,
+  ic12: 64,
+  ic07: 128,
+  ic13: 256,
+  ic08: 256,
+  ic14: 512,
+  ic09: 512,
+  ic10: 1024
+})
+const REQUIRED_ICNS_HI_RES_CHUNKS = ['ic09', 'ic14', 'ic10']
 const EXPECTED_MIPMAPS = [
   { dir: 'mipmap-mdpi', size: 48 },
   { dir: 'mipmap-hdpi', size: 72 },
@@ -301,6 +315,70 @@ function checkWindowsIcoAndPng() {
   }
 }
 
+function checkMacOsIcns() {
+  const icnsPath = path.join(REPO_ROOT, 'desktop', 'resources', 'icon.icns')
+  if (!fs.existsSync(icnsPath)) {
+    errors.push('Missing desktop/resources/icon.icns')
+    return
+  }
+
+  const icns = fs.readFileSync(icnsPath)
+  assert(icns.length >= 16, `icon.icns is empty or too small (${icns.length} bytes)`)
+  if (icns.length < 16) return
+
+  const magic = icns.subarray(0, 4).toString('ascii')
+  const declaredLen = icns.readUInt32BE(4)
+  assert(magic === 'icns', `icon.icns invalid magic header '${magic}' (expected 'icns')`)
+  assert(
+    declaredLen === icns.length,
+    `icon.icns declared length ${declaredLen} does not match file size ${icns.length}`
+  )
+
+  const seenTypes = new Set()
+  let offset = 8
+  let pngChunkCount = 0
+
+  while (offset + 8 <= icns.length) {
+    const type = icns.subarray(offset, offset + 4).toString('ascii')
+    const chunkLen = icns.readUInt32BE(offset + 4)
+    if (chunkLen < 8 || offset + chunkLen > icns.length) {
+      errors.push(`icon.icns malformed chunk '${type}' at offset ${offset} (length=${chunkLen})`)
+      break
+    }
+
+    if (seenTypes.has(type)) {
+      errors.push(`icon.icns duplicate chunk '${type}'`)
+    }
+    seenTypes.add(type)
+
+    const payload = icns.subarray(offset + 8, offset + chunkLen)
+    const expectedSize = EXPECTED_ICNS_CHUNKS[type]
+    if (expectedSize !== undefined) {
+      const hdr = parsePngHeader(payload, `icon.icns[${type}/${expectedSize}px]`)
+      if (hdr) {
+        pngChunkCount += 1
+        assert(
+          hdr.width === expectedSize && hdr.height === expectedSize,
+          `icon.icns[${type}] PNG IHDR mismatch: expected ${expectedSize}x${expectedSize}, got ${hdr.width}x${hdr.height}`
+        )
+        assert(hdr.colorType === 6 && hdr.bitDepth === 8, `icon.icns[${type}] PNG must be 8-bit RGBA`)
+      }
+    }
+
+    offset += chunkLen
+  }
+
+  assert(offset === icns.length, `icon.icns has trailing bytes (parsed ${offset} of ${icns.length})`)
+  assert(pngChunkCount > 0, 'icon.icns contains no valid PNG chunks')
+
+  for (const [type, size] of Object.entries(EXPECTED_ICNS_CHUNKS)) {
+    assert(seenTypes.has(type), `icon.icns missing expected ${size}px chunk '${type}'`)
+  }
+  for (const hiRes of REQUIRED_ICNS_HI_RES_CHUNKS) {
+    assert(seenTypes.has(hiRes), `icon.icns missing required 512px/1024px chunk '${hiRes}'`)
+  }
+}
+
 function checkAndroidAdaptiveVector(relPath, { requireSafeZone = false, requireMonochrome = false } = {}) {
   const fullPath = path.join(REPO_ROOT, ...relPath.split('/'))
   if (!fs.existsSync(fullPath)) {
@@ -390,6 +468,7 @@ function checkAndroidIcons() {
 
 checkSvgMaster()
 checkWindowsIcoAndPng()
+checkMacOsIcns()
 checkAndroidIcons()
 
 if (errors.length > 0) {
@@ -401,5 +480,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `[verify-icons] PASS: K2 1024px SVG master, 9-size Windows ICO (${EXPECTED_ICO_SIZES.join(',')}), 512px PNG, Android 66dp-safe Adaptive/Monochrome XMLs, and 10 WebP mipmaps verified.`
+  `[verify-icons] PASS: K2 1024px SVG master, 9-size Windows ICO (${EXPECTED_ICO_SIZES.join(',')}), 512px PNG, 11-chunk macOS ICNS (16..1024px), Android 66dp-safe Adaptive/Monochrome XMLs, and 10 WebP mipmaps verified.`
 )

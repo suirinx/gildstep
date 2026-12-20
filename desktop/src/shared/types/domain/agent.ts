@@ -136,9 +136,17 @@ export interface StrategyLensDefinition {
   defaultHorizonDays: number
 }
 
-export const AGENT_PROVIDER_IDS = ['agy', 'codex', 'claude', 'ollama', 'custom_cli', 'manual_paste'] as const
+export const AGENT_PROVIDER_IDS = ['agy', 'codex', 'claude', 'ollama', 'api_key', 'custom_cli', 'manual_paste'] as const
 
 export type AgentProviderId = (typeof AGENT_PROVIDER_IDS)[number]
+
+export const AGENT_API_KEY_PROTOCOLS = ['openai_compatible', 'anthropic', 'gemini'] as const
+
+export type AgentApiKeyProtocol = (typeof AGENT_API_KEY_PROTOCOLS)[number]
+
+export const AGENT_DATA_SHARING_MODES = ['full', 'redacted'] as const
+
+export type AgentDataSharingMode = (typeof AGENT_DATA_SHARING_MODES)[number]
 
 export const BINDABLE_AGENT_PROVIDER_IDS = ['claude', 'codex', 'agy'] as const
 
@@ -215,6 +223,16 @@ export interface LocalAgentConfigRecord {
   defaultModelOverride?: string | null
   /** Optional post-market auto-review preference (OFF by default) */
   autoPostMarketReview?: boolean
+  /** v1.4 data sharing policy: 'full' (default once actively configured) or 'redacted' (ratio-only). */
+  dataSharingMode?: AgentDataSharingMode
+  /** v1.4 Direct API Key provider protocol (non-secret metadata; secret lives exclusively in OS safeStorage). */
+  apiKeyProtocol?: AgentApiKeyProtocol
+  /** v1.4 Direct API Key provider HTTPS base URL (or loopback HTTP). */
+  apiKeyBaseUrl?: string
+  /** v1.4 Direct API Key provider model identifier. */
+  apiKeyModel?: string | null
+  /** Read-only indicator showing whether an encrypted API key is stored in OS safeStorage. */
+  hasStoredApiKey?: boolean
   timeoutSeconds: number
   maxIntelHeadlines: number
   updatedAt: string
@@ -224,6 +242,10 @@ export interface UpdateLocalAgentConfigInput {
   preferredProvider?: AgentProviderId
   includeAmounts?: boolean
   privacyMode?: AgentPrivacyMode
+  dataSharingMode?: AgentDataSharingMode
+  apiKeyProtocol?: AgentApiKeyProtocol
+  apiKeyBaseUrl?: string
+  apiKeyModel?: string | null
   defaultStrategyLens?: StrategyLensId
   customCliArgsPreset?: CustomCliArgsPreset
   marketCloseReminderEnabled?: boolean

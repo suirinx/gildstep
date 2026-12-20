@@ -41,6 +41,8 @@ export interface UpdateCheckServiceOptions {
   /** Production transport: isolated `persist:market-intel` Electron session. */
   getSession?: () => UpdateCheckSessionLike
   getCurrentVersion?: () => string
+  platform?: NodeJS.Platform
+  arch?: string
   now?: () => Date
 }
 
@@ -164,6 +166,7 @@ const URL_FORBIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u
 const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
 const INSTALLER_ASSET_NAME_RE = /^Gildstep-Setup-[A-Za-z0-9._-]+\.exe$/i
 const PORTABLE_ASSET_NAME_RE = /^Gildstep-[A-Za-z0-9._-]+-portable\.exe$/i
+const MAC_DMG_ASSET_NAME_RE = /^Gildstep(?:Lab)?-[A-Za-z0-9._-]+-mac-(?:arm64|x64)\.dmg$/i
 
 /**
  * Strictly validates a GitHub Release asset `browser_download_url`:
@@ -215,7 +218,13 @@ export interface ParsedReleaseAssets {
   sha256SumsUrl: string | null
 }
 
-export function parseReleaseAssets(rawAssets: unknown, version?: string, labBuild = false): ParsedReleaseAssets {
+export function parseReleaseAssets(
+  rawAssets: unknown,
+  version?: string,
+  labBuild = false,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): ParsedReleaseAssets {
   const result: ParsedReleaseAssets = {
     installerAssetName: null,
     installerAssetUrl: null,
@@ -224,6 +233,9 @@ export function parseReleaseAssets(rawAssets: unknown, version?: string, labBuil
     sha256SumsUrl: null
   }
   if (!Array.isArray(rawAssets)) return result
+
+  const isMac = platform === 'darwin'
+  const macArch = arch === 'arm64' ? 'arm64' : 'x64'
 
   for (const item of rawAssets) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
@@ -236,8 +248,18 @@ export function parseReleaseAssets(rawAssets: unknown, version?: string, labBuil
 
     const prefix = labBuild ? 'GildstepLab' : 'Gildstep'
     if (version && downloadUrl !== releaseFileUrl(version, name)) continue
-    const installer = version ? name === `${prefix}-Setup-${version}.exe` : INSTALLER_ASSET_NAME_RE.test(name)
-    const portable = version ? name === `${prefix}-${version}-portable.exe` : PORTABLE_ASSET_NAME_RE.test(name)
+    const installer = isMac
+      ? version
+        ? name === `${prefix}-${version}-mac-${macArch}.dmg`
+        : MAC_DMG_ASSET_NAME_RE.test(name) && name.toLowerCase().includes(`-mac-${macArch}.dmg`)
+      : version
+        ? name === `${prefix}-Setup-${version}.exe`
+        : INSTALLER_ASSET_NAME_RE.test(name)
+    const portable = isMac
+      ? false
+      : version
+        ? name === `${prefix}-${version}-portable.exe`
+        : PORTABLE_ASSET_NAME_RE.test(name)
     if (!result.installerAssetUrl && installer) {
       result.installerAssetName = name
       result.installerAssetUrl = downloadUrl
@@ -473,7 +495,13 @@ export function createUpdateCheckService(options: UpdateCheckServiceOptions): Up
 
       if (!current) throw new UpdateCheckError(tShared(getAppLocale(), 'services:updateCurrentVersion'))
       const updateAvailable = compareSemver(latest, current) > 0
-      const parsedAssets = parseReleaseAssets(release.assets, latestVersion, options.labBuild)
+      const parsedAssets = parseReleaseAssets(
+        release.assets,
+        latestVersion,
+        options.labBuild,
+        options.platform ?? process.platform,
+        options.arch ?? process.arch
+      )
       return {
         ...base,
         latestVersion,

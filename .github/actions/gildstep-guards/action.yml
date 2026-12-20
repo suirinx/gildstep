@@ -1,0 +1,23 @@
+name: 'Gildstep Hygiene & Clean-Room Guards'
+description: 'Runs sensitive-file guard, guard self-test, clean-room scanner (with self-test), and cross-platform icon verifier.'
+runs:
+  using: 'composite'
+  steps:
+    - name: Guard sensitive tracked files
+      shell: pwsh
+      run: ./desktop/scripts/guard-sensitive-files.ps1
+
+    - name: Test sensitive file guard
+      shell: pwsh
+      run: ./desktop/tests/release/guard-sensitive-files.ps1
+
+    - name: Run clean-room self-test and repository scan
+      shell: bash
+      run: |
+        set -euo pipefail
+        node scripts/check-clean-room.mjs --self-test
+        node scripts/check-clean-room.mjs
+
+    - name: Verify cross-platform icons (SVG, ICO, PNG, ICNS, Android)
+      shell: bash
+      run: node scripts/verify-icons.mjs

@@ -927,6 +927,10 @@ export class SymbolCatalystService {
     this.secTickerDirectory = null
   }
 
+  public trimIdleCaches(): void {
+    this.secTickerDirectory = null
+  }
+
   public getCachedCatalysts(symbol: string, market: Market): SymbolCatalystResponse | null {
     const canonical = canonicalizeSymbol(symbol, market)
     const entry = this.cache.get(`${market}:${canonical}`)

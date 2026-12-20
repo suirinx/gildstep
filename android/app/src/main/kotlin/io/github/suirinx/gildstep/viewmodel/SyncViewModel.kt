@@ -3,20 +3,29 @@ package io.github.suirinx.gildstep.viewmodel
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.net.toUri
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.SyncCursorRecord
 import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
 import io.github.suirinx.gildstep.security.KeystoreResult
+import io.github.suirinx.gildstep.sync.CloudDriveSyncPreset
 import io.github.suirinx.gildstep.sync.DirectPeerEligibility
 import io.github.suirinx.gildstep.sync.DirectPeerTargetValidator
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
+import io.github.suirinx.gildstep.sync.OverwriteSnapshotSyncEngine
+import io.github.suirinx.gildstep.sync.SyncOverwriteDirection
+import io.github.suirinx.gildstep.sync.SyncOverwritePreview
 import io.github.suirinx.gildstep.sync.conflicts.ConflictResolutionChoice
 import io.github.suirinx.gildstep.sync.pairing.DevicePairingQrPayload
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.PairingInitiateResult
+import io.github.suirinx.gildstep.sync.transports.S3AddressingStyle
+import io.github.suirinx.gildstep.sync.transports.S3CompatibleSyncClient
+import io.github.suirinx.gildstep.sync.transports.S3CompatibleSyncConfig
+import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransportErrorCode
 import io.github.suirinx.gildstep.sync.transports.SyncTransportException
@@ -65,6 +74,14 @@ data class SyncUiState(
     val destinationProgress: List<SyncDestinationProgress> = emptyList(),
     val syncAndOAuthLockedByKeystore: Boolean = false,
     val googleDriveClientConfigured: Boolean = false,
+    val isDemoMode: Boolean = false,
+    val syncMode: String = OverwriteSnapshotSyncEngine.SYNC_MODE_LOCKED,
+    val selectedCloudDrivePreset: CloudDriveSyncPreset = CloudDriveSyncPreset.GOOGLE_DRIVE,
+    val s3Config: S3CompatibleSyncConfig = S3CompatibleSyncConfig(),
+    val safTreeUri: String? = null,
+    val safFileUri: String? = null,
+    val protectedBrokerAccounts: List<String> = emptyList(),
+    val pendingOverwritePreview: SyncOverwritePreview? = null,
     val pendingSasCode: String? = null,
     val pendingPeerEndpoint: String? = null,
     val lastBackupAt: String? = null,
@@ -90,6 +107,8 @@ class SyncViewModel(
     private var activePairingQr: DevicePairingQrPayload? = null
     private var activePairingTransport: DirectHttpTransport? = null
     private var activePairingInit: PairingInitiateResult? = null
+    private var pendingOverwritePassphrase: String? = null
+    private var pendingOverwriteRemoteBytes: ByteArray? = null
     private val manualTrigger = MutableStateFlow(0L)
 
     init {
@@ -116,6 +135,10 @@ class SyncViewModel(
      */
     fun startQrPairing(rawQrUri: String) {
         viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
             if (container.lockManager.state.value.syncAndOAuthLocked) {
                 _uiState.update { it.copy(statusNotice = "KEYSTORE_LOCKED") }
                 return@launch
@@ -167,6 +190,10 @@ class SyncViewModel(
      */
     fun confirmSasAndCompletePairing() {
         viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
             val qr = activePairingQr ?: return@launch
             val transport = activePairingTransport ?: return@launch
             val initiated = activePairingInit ?: return@launch
@@ -288,6 +315,10 @@ class SyncViewModel(
         buildTransport: suspend (ledgerId: String, localDeviceId: String) -> SyncTransport,
     ) {
         viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
             if (container.recoveryGuard.isWriteBlocked) return@launch
             if (_uiState.value.isSyncing) return@launch
             _uiState.update { it.copy(isSyncing = true, syncingTransportId = transportId, statusNotice = null) }
@@ -328,6 +359,352 @@ class SyncViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun saveS3Config(
+        endpointUrl: String,
+        region: String,
+        bucket: String,
+        prefix: String,
+        addressingStyle: S3AddressingStyle,
+        accessKeyId: String,
+        secretAccessKeyInput: String?,
+        enabled: Boolean = true,
+    ) {
+        viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
+            if (container.lockManager.state.value.syncAndOAuthLocked) {
+                _uiState.update { it.copy(statusNotice = "KEYSTORE_LOCKED") }
+                return@launch
+            }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val trimmedEndpoint = endpointUrl.trim().trimEnd('/')
+                    val trimmedBucket = bucket.trim()
+                    val trimmedRegion = region.trim().ifEmpty { "auto" }
+                    val trimmedKey = accessKeyId.trim()
+                    NetworkPolicies.assertOutboundUrl(NetworkPolicyId.S3_COMPATIBLE_POLICY, trimmedEndpoint)
+                    io.github.suirinx.gildstep.sync.transports.AwsSigV4Signer.validateBucket(trimmedBucket, addressingStyle)
+                    if (!secretAccessKeyInput.isNullOrBlank()) {
+                        container.s3SecretStore.saveSecretAccessKey(secretAccessKeyInput.trim())
+                    }
+                    val hasSecret = container.s3SecretStore.hasSecretAccessKey()
+                    require(trimmedKey.isNotEmpty() && hasSecret) { "S3_CREDENTIALS_REQUIRED" }
+                    val cleanCfg = S3CompatibleSyncConfig(
+                        endpointUrl = trimmedEndpoint,
+                        region = trimmedRegion,
+                        bucket = trimmedBucket,
+                        prefix = prefix.trim().ifEmpty { "gildstep/" },
+                        addressingStyle = addressingStyle.wireValue,
+                        accessKeyId = trimmedKey,
+                        hasSecretAccessKey = true,
+                    )
+                    container.syncStateRepo.upsertTransportConfig(
+                        SyncTransportConfigRecord(
+                            transportId = "s3_compatible",
+                            enabled = enabled,
+                            configJson = json.encodeToString(S3CompatibleSyncConfig.serializer(), cleanCfg),
+                            lastStatus = "idle",
+                            updatedAt = Instant.now().toString(),
+                        ),
+                    )
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(statusNotice = "S3_CONFIG_SAVED") }
+                refresh()
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusNotice = "S3_CONFIG_INVALID:${err.message?.take(48).orEmpty()}") }
+            }
+        }
+    }
+
+    fun syncS3Now() {
+        launchSync(transportId = "s3_compatible") { ledgerId, _ ->
+            val cfg = _uiState.value.s3Config
+            val secret = container.s3SecretStore.loadSecretAccessKey()
+                ?: throw SyncTransportException(SyncTransportErrorCode.AUTH_REQUIRED, "S3 secret missing", retryable = false)
+            S3CompatibleSyncClient(
+                rawEndpointUrl = cfg.endpointUrl,
+                region = cfg.region,
+                bucket = cfg.bucket,
+                rawPrefix = cfg.prefix,
+                addressingStyle = S3AddressingStyle.fromWire(cfg.addressingStyle),
+                accessKeyId = cfg.accessKeyId,
+                secretAccessKey = secret,
+                ledgerId = ledgerId,
+            )
+        }
+    }
+
+    fun selectCloudDrivePreset(preset: CloudDriveSyncPreset) {
+        _uiState.update { it.copy(selectedCloudDrivePreset = preset) }
+        viewModelScope.launch {
+            if (container.isDemoMode.value) return@launch
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val cur = _uiState.value
+                    val cfgJson = buildJsonObject {
+                        cur.safTreeUri?.let { put("treeUri", JsonPrimitive(it)) }
+                        cur.safFileUri?.let { put("fileUri", JsonPrimitive(it)) }
+                        put("cloudDrivePreset", JsonPrimitive(preset.id))
+                        put("syncMode", JsonPrimitive(OverwriteSnapshotSyncEngine.SYNC_MODE_LOCKED))
+                    }.toString()
+                    container.syncStateRepo.upsertTransportConfig(
+                        SyncTransportConfigRecord(
+                            transportId = "folder_saf",
+                            enabled = !cur.safTreeUri.isNullOrBlank() || !cur.safFileUri.isNullOrBlank(),
+                            configJson = cfgJson,
+                            lastStatus = "idle",
+                            updatedAt = Instant.now().toString(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveSafFolderUri(treeUri: String) {
+        viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
+            val clean = treeUri.trim()
+            if (clean.isEmpty()) return@launch
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val preset = _uiState.value.selectedCloudDrivePreset
+                    val cfgJson = buildJsonObject {
+                        put("treeUri", JsonPrimitive(clean))
+                        put("cloudDrivePreset", JsonPrimitive(preset.id))
+                        put("syncMode", JsonPrimitive(OverwriteSnapshotSyncEngine.SYNC_MODE_LOCKED))
+                    }.toString()
+                    container.syncStateRepo.upsertTransportConfig(
+                        SyncTransportConfigRecord(
+                            transportId = "folder_saf",
+                            enabled = true,
+                            configJson = cfgJson,
+                            lastStatus = "idle",
+                            updatedAt = Instant.now().toString(),
+                        ),
+                    )
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(statusNotice = "SAF_FOLDER_SAVED") }
+                refresh()
+            }.onFailure {
+                _uiState.update { it.copy(statusNotice = "SAF_FOLDER_SAVE_FAILED") }
+            }
+        }
+    }
+
+    fun saveSafFileUri(fileUri: String) {
+        viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
+            val clean = fileUri.trim()
+            if (clean.isEmpty()) return@launch
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val preset = _uiState.value.selectedCloudDrivePreset
+                    val cfgJson = buildJsonObject {
+                        put("fileUri", JsonPrimitive(clean))
+                        put("cloudDrivePreset", JsonPrimitive(preset.id))
+                        put("syncMode", JsonPrimitive(OverwriteSnapshotSyncEngine.SYNC_MODE_LOCKED))
+                    }.toString()
+                    container.syncStateRepo.upsertTransportConfig(
+                        SyncTransportConfigRecord(
+                            transportId = "folder_saf",
+                            enabled = true,
+                            configJson = cfgJson,
+                            lastStatus = "idle",
+                            updatedAt = Instant.now().toString(),
+                        ),
+                    )
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(statusNotice = "SAF_FILE_SAVED") }
+                refresh()
+            }.onFailure {
+                _uiState.update { it.copy(statusNotice = "SAF_FOLDER_SAVE_FAILED") }
+            }
+        }
+    }
+
+    fun prepareCloudOverwritePush(passphrase: String) {
+        viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
+            if (passphrase.length < 8) {
+                _uiState.update { it.copy(statusNotice = "PASSPHRASE_TOO_SHORT") }
+                return@launch
+            }
+            val st = _uiState.value
+            if (st.safTreeUri.isNullOrBlank() && st.safFileUri.isNullOrBlank()) {
+                _uiState.update { it.copy(statusNotice = "SAF_FOLDER_NOT_CONFIGURED") }
+                return@launch
+            }
+            _uiState.update { it.copy(isSyncing = true, statusNotice = null) }
+            runCatching {
+                val existingBytes = withContext(Dispatchers.IO) { readCurrentSafSnapshotBytes(st) }
+                val targetLabel = "${st.selectedCloudDrivePreset.labelEn} (${OverwriteSnapshotSyncEngine.SNAPSHOT_FILE_NAME})"
+                container.overwriteSyncEngine.previewPushOverwrite(
+                    targetLabel = targetLabel,
+                    existingRemoteBytes = existingBytes,
+                    passphrase = passphrase,
+                )
+            }.onSuccess { preview ->
+                pendingOverwritePassphrase = passphrase
+                pendingOverwriteRemoteBytes = null
+                _uiState.update { it.copy(isSyncing = false, pendingOverwritePreview = preview) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        statusNotice = if (err.message == "DEMO_MODE_SYNC_BLOCKED") "DEMO_MODE_SYNC_BLOCKED" else "OVERWRITE_PREVIEW_FAILED",
+                    )
+                }
+            }
+        }
+    }
+
+    fun prepareCloudOverwritePull(passphrase: String) {
+        viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
+            if (passphrase.isBlank()) {
+                _uiState.update { it.copy(statusNotice = "PASSPHRASE_TOO_SHORT") }
+                return@launch
+            }
+            val st = _uiState.value
+            if (st.safTreeUri.isNullOrBlank() && st.safFileUri.isNullOrBlank()) {
+                _uiState.update { it.copy(statusNotice = "SAF_FOLDER_NOT_CONFIGURED") }
+                return@launch
+            }
+            _uiState.update { it.copy(isSyncing = true, statusNotice = null) }
+            runCatching {
+                val remoteBytes = withContext(Dispatchers.IO) { readCurrentSafSnapshotBytes(st) }
+                    ?: error("REMOTE_SNAPSHOT_NOT_FOUND")
+                val targetLabel = "${st.selectedCloudDrivePreset.labelEn} (${OverwriteSnapshotSyncEngine.SNAPSHOT_FILE_NAME})"
+                val preview = container.overwriteSyncEngine.previewPullOverwrite(
+                    targetLabel = targetLabel,
+                    remoteBytes = remoteBytes,
+                    passphrase = passphrase,
+                )
+                preview to remoteBytes
+            }.onSuccess { (preview, remoteBytes) ->
+                pendingOverwritePassphrase = passphrase
+                pendingOverwriteRemoteBytes = remoteBytes
+                _uiState.update { it.copy(isSyncing = false, pendingOverwritePreview = preview) }
+            }.onFailure { err ->
+                val code = when (err.message) {
+                    "DEMO_MODE_SYNC_BLOCKED" -> "DEMO_MODE_SYNC_BLOCKED"
+                    "REMOTE_SNAPSHOT_NOT_FOUND" -> "REMOTE_SNAPSHOT_NOT_FOUND"
+                    else -> "OVERWRITE_DECRYPT_FAILED"
+                }
+                _uiState.update { it.copy(isSyncing = false, statusNotice = code) }
+            }
+        }
+    }
+
+    fun confirmAndExecutePendingOverwrite() {
+        val preview = _uiState.value.pendingOverwritePreview ?: return
+        val passphrase = pendingOverwritePassphrase
+        val remoteBytes = pendingOverwriteRemoteBytes
+        pendingOverwritePassphrase = null
+        pendingOverwriteRemoteBytes = null
+        _uiState.update { it.copy(pendingOverwritePreview = null, isSyncing = true, statusNotice = null) }
+
+        viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(isSyncing = false, statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
+            if (passphrase.isNullOrBlank()) {
+                _uiState.update { it.copy(isSyncing = false, statusNotice = "PASSPHRASE_TOO_SHORT") }
+                return@launch
+            }
+            val st = _uiState.value
+            runCatching {
+                when (preview.direction) {
+                    SyncOverwriteDirection.PUSH_OVERWRITE_REMOTE -> {
+                        container.overwriteSyncEngine.executePushOverwrite(
+                            passphrase = passphrase,
+                            confirmedOverwrite = true,
+                            sourceDeviceName = container.localDeviceDisplayName,
+                            writeEncryptedBytes = { bytes -> writeCurrentSafSnapshotBytes(st, bytes) },
+                        )
+                    }
+                    SyncOverwriteDirection.PULL_OVERWRITE_LOCAL -> {
+                        val bytes = remoteBytes ?: error("REMOTE_SNAPSHOT_NOT_FOUND")
+                        container.overwriteSyncEngine.executePullOverwrite(
+                            remoteBytes = bytes,
+                            passphrase = passphrase,
+                            confirmedOverwrite = true,
+                        )
+                    }
+                }
+            }.onSuccess { res ->
+                val notice = if (res.direction == SyncOverwriteDirection.PUSH_OVERWRITE_REMOTE) {
+                    "OVERWRITE_PUSH_OK:${res.syncedAccountCount}:${res.syncedEventCount}:${res.protectedBrokerAccountCount}"
+                } else {
+                    "OVERWRITE_PULL_OK:${res.syncedAccountCount}:${res.syncedEventCount}:${res.protectedBrokerAccountCount}"
+                }
+                _uiState.update { it.copy(isSyncing = false, statusNotice = notice) }
+                refresh()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        statusNotice = if (err.message == "DEMO_MODE_SYNC_BLOCKED") "DEMO_MODE_SYNC_BLOCKED" else "OVERWRITE_SYNC_FAILED",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelPendingOverwrite() {
+        pendingOverwritePassphrase = null
+        pendingOverwriteRemoteBytes = null
+        _uiState.update { it.copy(pendingOverwritePreview = null) }
+    }
+
+    private fun readCurrentSafSnapshotBytes(st: SyncUiState): ByteArray? = when {
+        !st.safFileUri.isNullOrBlank() ->
+            OverwriteSnapshotSyncEngine.readSnapshotFromSafDocument(container.appContext, st.safFileUri.toUri())
+        !st.safTreeUri.isNullOrBlank() ->
+            OverwriteSnapshotSyncEngine.readSnapshotFromSafTree(container.appContext, st.safTreeUri.toUri())
+        else -> null
+    }
+
+    private fun writeCurrentSafSnapshotBytes(st: SyncUiState, bytes: ByteArray) {
+        when {
+            !st.safFileUri.isNullOrBlank() ->
+                OverwriteSnapshotSyncEngine.writeSnapshotToSafDocument(container.appContext, st.safFileUri.toUri(), bytes)
+            !st.safTreeUri.isNullOrBlank() ->
+                OverwriteSnapshotSyncEngine.writeSnapshotToSafTree(container.appContext, st.safTreeUri.toUri(), bytes)
+            else -> error("SAF_FOLDER_NOT_CONFIGURED")
+        }
+    }
+
+    fun syncSafFolderNow() {
+        val tree = _uiState.value.safTreeUri
+        if (tree.isNullOrBlank()) {
+            _uiState.update { it.copy(statusNotice = "SAF_FOLDER_NOT_CONFIGURED") }
+            return
+        }
+        launchSync(transportId = "folder_saf") { ledgerId, _ ->
+            SafFolderTransport(container.appContext, tree.toUri(), ledgerId)
         }
     }
 
@@ -374,6 +751,10 @@ class SyncViewModel(
     /** Local unencrypted SQLite snapshot (`.sqlite.bak`, device-local only). */
     fun triggerLocalAutoBackup() {
         viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
             if (_uiState.value.isBackupBusy) return@launch
             _uiState.update { it.copy(isBackupBusy = true, statusNotice = null) }
             runCatching {
@@ -406,6 +787,10 @@ class SyncViewModel(
      */
     fun createPassphraseEncryptedGsbackup(passphrase: String) {
         viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
             if (_uiState.value.isBackupBusy) return@launch
             if (passphrase.length < 8) {
                 _uiState.update { it.copy(statusNotice = "PASSPHRASE_TOO_SHORT") }
@@ -441,6 +826,10 @@ class SyncViewModel(
     /** P0-18 + P1-9: Restores a portable `.gsbackup` archive using its passphrase under the centralized DB-swap lock. */
     fun restorePassphraseEncryptedGsbackup(archiveBytes: ByteArray, passphrase: String) {
         viewModelScope.launch {
+            if (container.isDemoMode.value) {
+                _uiState.update { it.copy(statusNotice = "DEMO_MODE_SYNC_BLOCKED") }
+                return@launch
+            }
             if (_uiState.value.isBackupBusy) return@launch
             _uiState.update { it.copy(isBackupBusy = true, statusNotice = null) }
             runCatching {
@@ -480,6 +869,12 @@ class SyncViewModel(
         val destinationProgress: List<SyncDestinationProgress>,
         val syncAndOAuthLockedByKeystore: Boolean,
         val googleDriveClientConfigured: Boolean,
+        val isDemoMode: Boolean,
+        val selectedCloudDrivePreset: CloudDriveSyncPreset,
+        val s3Config: S3CompatibleSyncConfig,
+        val safTreeUri: String?,
+        val safFileUri: String?,
+        val protectedBrokerAccounts: List<String>,
         val lastBackupAt: String?,
         val lastBackupFileName: String?,
         val recentBackups: List<File>,
@@ -580,6 +975,18 @@ class SyncViewModel(
                 configs = transportConfigs,
                 devices = trustedDevices,
             )
+            val s3Raw = transportConfigs.firstOrNull { it.transportId == "s3_compatible" }?.configJson
+            val parsedS3 = (s3Raw?.let { runCatching { json.decodeFromString(S3CompatibleSyncConfig.serializer(), it) }.getOrNull() }
+                ?: S3CompatibleSyncConfig()).copy(hasSecretAccessKey = container.s3SecretStore.hasSecretAccessKey())
+            val safRaw = transportConfigs.firstOrNull { it.transportId == "folder_saf" }?.configJson
+            val safObj = safRaw?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            val safUri = safObj?.get("treeUri")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val safFileUri = safObj?.get("fileUri")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val drivePreset = CloudDriveSyncPreset.fromId(safObj?.get("cloudDrivePreset")?.jsonPrimitive?.content)
+            val protectedBrokers = runCatching {
+                container.overwriteSyncEngine.listProtectedBrokerAccounts().map { it.second }
+            }.getOrDefault(emptyList())
+
             SyncDbSnapshot(
                 ledgerIdShort = ledgerId.take(8),
                 pendingOutboxCount = pendingOutbox,
@@ -590,6 +997,12 @@ class SyncViewModel(
                 destinationProgress = destinationProgress,
                 syncAndOAuthLockedByKeystore = container.lockManager.state.value.syncAndOAuthLocked,
                 googleDriveClientConfigured = container.googleDriveOAuth.isClientIdConfigured,
+                isDemoMode = container.isDemoMode.value,
+                selectedCloudDrivePreset = drivePreset,
+                s3Config = parsedS3,
+                safTreeUri = safUri,
+                safFileUri = safFileUri,
+                protectedBrokerAccounts = protectedBrokers,
                 lastBackupAt = prefs.lastBackupAt,
                 lastBackupFileName = prefs.lastBackupPath,
                 recentBackups = backups.take(8),
@@ -610,6 +1023,12 @@ class SyncViewModel(
                 destinationProgress = snapshot.destinationProgress,
                 syncAndOAuthLockedByKeystore = snapshot.syncAndOAuthLockedByKeystore,
                 googleDriveClientConfigured = snapshot.googleDriveClientConfigured,
+                isDemoMode = snapshot.isDemoMode,
+                selectedCloudDrivePreset = snapshot.selectedCloudDrivePreset,
+                s3Config = snapshot.s3Config,
+                safTreeUri = snapshot.safTreeUri,
+                safFileUri = snapshot.safFileUri,
+                protectedBrokerAccounts = snapshot.protectedBrokerAccounts,
                 lastBackupAt = snapshot.lastBackupAt,
                 lastBackupFileName = snapshot.lastBackupFileName,
                 recentBackups = snapshot.recentBackups,

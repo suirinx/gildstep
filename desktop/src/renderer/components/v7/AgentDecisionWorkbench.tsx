@@ -89,6 +89,7 @@ import { EmptyState } from '../common/EmptyState'
 import { MaskedValue } from '../common/MaskedValue'
 import { CrossAssetContextCard } from './CrossAssetContextCard'
 import { MultiLensSynthesisCard } from './MultiLensSynthesisCard'
+import { DirectApiKeyAndPatrolSection } from '../v14/DirectApiKeyAndPatrolSection'
 
 export interface AgentDecisionWorkbenchProps {
   /** Optional explicit overrides for unit tests */
@@ -247,6 +248,7 @@ export function AgentDecisionWorkbench({
     codex: 'Codex (codex)',
     claude: t('claudeDisplayName'),
     ollama: t('providerOllama', { defaultValue: 'Local Ollama (127.0.0.1)' }),
+    api_key: t('providerApiKey', { defaultValue: 'Direct API Key (HTTPS)' }),
     custom_cli: t('cliCustom'),
     manual_paste: tShared(locale, 'agent:cli_paste')
   }
@@ -356,6 +358,7 @@ export function AgentDecisionWorkbench({
   const loadCrossAssetContext = useAppStore((s) => s.loadCrossAssetContext)
   const loadAlertsData = useAppStore((s) => s.loadAlertsData)
   const setActiveView = useAppStore((s) => s.setActiveView)
+  const openModal = useAppStore((s) => s.openModal)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const clearAgentStream = useAppStore((s) => s.clearAgentStream)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -1331,6 +1334,15 @@ export function AgentDecisionWorkbench({
             reason: storeAgentConfig?.ollamaBaseUrl ?? 'http://127.0.0.1:11434'
           },
           {
+            provider: 'api_key',
+            displayName: t('providerApiKey', { defaultValue: 'Direct API Key (HTTPS)' }),
+            available: Boolean(storeAgentConfig?.hasStoredApiKey),
+            executablePath: null,
+            versionText: storeAgentConfig?.apiKeyModel ?? null,
+            supportsJsonSchema: true,
+            reason: storeAgentConfig?.apiKeyBaseUrl ?? null
+          },
+          {
             provider: 'custom_cli',
             displayName: t('cliCustom'),
             available: Boolean(storeAgentConfig?.customCliConfigured),
@@ -1434,6 +1446,16 @@ export function AgentDecisionWorkbench({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="agent-nl-quick-entry-btn"
+            onClick={() => openModal('nl_quick_entry')}
+            className="fv-btn !h-8"
+          >
+            <Plus size={13} strokeWidth={1.9} />
+            <span>{t('v14:ai.nlOpenBtn')}</span>
+          </button>
+
           <button
             type="button"
             data-testid="agent-engine-config-btn"
@@ -2183,6 +2205,9 @@ export function AgentDecisionWorkbench({
                 <span>{t('reminder')}</span>
               </label>
             </div>
+
+            {/* v1.4.0 Direct API Key, Data Sharing Mode & Weekly Patrol Brief */}
+            <DirectApiKeyAndPatrolSection compact />
           </div>
         </section>
       ) : null}

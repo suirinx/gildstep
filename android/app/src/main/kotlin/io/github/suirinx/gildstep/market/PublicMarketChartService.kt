@@ -779,7 +779,7 @@ class PublicMarketChartService(
                     fallbackZone = zone,
                 )
                 safeDaily?.let { doubleToPriceScaled(it) } ?: when {
-                    isMetaNewerSession -> lastBar!!.close
+                    isMetaNewerSession -> lastBar.close
                     bars.size >= 2 -> bars[bars.lastIndex - 1].close
                     else -> null
                 }

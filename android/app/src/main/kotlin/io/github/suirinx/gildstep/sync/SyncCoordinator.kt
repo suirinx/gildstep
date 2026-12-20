@@ -18,6 +18,7 @@ import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.EncryptedSyncObject
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectKind
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectRef
+import io.github.suirinx.gildstep.sync.transports.S3CompatibleSyncClient
 import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransportErrorCode
@@ -83,6 +84,7 @@ class SyncCoordinator(
     private val maxBatchTargetBytes: Int = 256 * 1024,
     private val installEpoch: ((EpochRotationBundle, DeviceIdentityKeys, VaultKeyManager) -> Unit)? = null,
     private val maxRemoteDownloadChunkSize: Int = 20,
+    private val isDemoModeProvider: () -> Boolean = { false },
 ) {
     private val json = Json {
         encodeDefaults = true
@@ -100,6 +102,15 @@ class SyncCoordinator(
         createCheckpointAndPruneIfEligible: Boolean = false,
     ): SyncRunSummary = executionMutex.withLock {
         val nowUtc = Instant.now().toString()
+        if (isDemoModeProvider()) {
+            return@withLock SyncRunSummary(
+                transportId = transport.id,
+                succeeded = false,
+                errorCode = "DEMO_MODE_SYNC_BLOCKED",
+                errorMessage = "Demo Sandbox Mode active; ALL sync transports are hard-blocked (DEMO_MODE_SYNC_BLOCKED)",
+                completedAtUtc = nowUtc,
+            )
+        }
         if (recoveryGuard.isWriteBlocked) {
             return@withLock SyncRunSummary(
                 transportId = transport.id,
@@ -587,6 +598,12 @@ class SyncCoordinator(
         )
         is WebDavTransport -> SyncStateRepository.webDavTargetScopeKey(transport.credentialBindingKey)
         is SafFolderTransport -> SyncStateRepository.safTargetScopeKey(transport.deliveryScope)
+        is S3CompatibleSyncClient -> SyncStateRepository.s3TargetScopeKey(
+            endpointUrl = transport.endpointUrl,
+            bucket = transport.bucket,
+            prefix = transport.normalizedPrefix,
+            addressingStyle = transport.addressingStyle.wireValue,
+        )
         else -> SyncStateRepository.genericTargetScopeKey(transport.id, transport.deliveryScope)
     }
 

@@ -1902,10 +1902,16 @@ export class DisclosureDirectoryService {
           throw new Error(`Missing ${year}FD.txt inside ${year}FD.zip`)
         }
         allRows = parseHouseFdIndexText(txtBuf.toString('utf8'), year)
+        this.houseFdIndexCache.delete(year)
         this.houseFdIndexCache.set(year, {
           rows: allRows,
           expiresAtMs: nowMs + 6 * 60 * 60 * 1000
         })
+        while (this.houseFdIndexCache.size > 2) {
+          const oldestYear = this.houseFdIndexCache.keys().next().value
+          if (oldestYear === undefined) break
+          this.houseFdIndexCache.delete(oldestYear)
+        }
       }
 
       // Build searchable directory aggregated by filer

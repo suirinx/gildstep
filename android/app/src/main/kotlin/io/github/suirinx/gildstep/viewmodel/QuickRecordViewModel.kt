@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.ai.NlQuickEntryDraftV1
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
 import io.github.suirinx.gildstep.domain.NlBookkeepingParser
@@ -66,6 +67,9 @@ data class QuickRecordFormState(
     val eventType: String = "BUY",
     val nlSentence: String = "",
     val nlConfidencePct: Int? = null,
+    val pendingNlDraftV1: NlQuickEntryDraftV1? = null,
+    val isParsingAiNl: Boolean = false,
+    val aiConfiguredForNl: Boolean = false,
     val symbol: String = "",
     val market: String = "CN_A",
     val assetName: String = "",
@@ -691,37 +695,79 @@ class QuickRecordViewModel(
     }
 
     fun parseNaturalLanguageSentence() {
+        previewNaturalLanguageDraft(useAiAssist = false)
+    }
+
+    /**
+     * Two-stage hybrid Natural Language Quick Bookkeeping (`nl_quick_entry_draft_v1`, Section B.4):
+     * Stage 1 offline rule parser, optional Stage 2 AI-assisted parser.
+     * NEVER blind-commits — ALWAYS populates `pendingNlDraftV1` for explicit user confirmation!
+     */
+    fun previewNaturalLanguageDraft(useAiAssist: Boolean = false) {
         val cur = _uiState.value
         if (cur.nlSentence.isBlank()) return
-        val parsed = NlBookkeepingParser.parse(
-            input = cur.nlSentence,
-            defaultCurrency = cur.currency,
-        )
+        val aiReady = runCatching { container.aiApiKeyStore.loadConfig().isReadyForRequests }.getOrDefault(false)
+        _uiState.update { it.copy(isParsingAiNl = useAiAssist, aiConfiguredForNl = aiReady, validationError = null) }
+        viewModelScope.launch {
+            val draft = container.mobileAiClient.parseNaturalLanguageQuickEntry(
+                userText = cur.nlSentence,
+                useAiAssist = useAiAssist && aiReady,
+                defaultCurrency = cur.currency,
+            )
+            val confPct = when (draft.confidence) {
+                "high" -> 92
+                "medium" -> 75
+                else -> 45
+            }
+            _uiState.update { state ->
+                state.copy(
+                    isParsingAiNl = false,
+                    aiConfiguredForNl = aiReady,
+                    pendingNlDraftV1 = draft,
+                    nlConfidencePct = confPct,
+                )
+            }
+        }
+    }
+
+    fun dismissNlDraftPreview() {
+        _uiState.update { it.copy(pendingNlDraftV1 = null) }
+    }
+
+    /**
+     * Applies user-reviewed `nl_quick_entry_draft_v1` into the Quick Record form (and optionally commits
+     * ONLY after explicit user tap inside the Confirmation Modal).
+     */
+    fun confirmNlDraft(commitImmediately: Boolean = false) {
+        val draft = _uiState.value.pendingNlDraftV1 ?: return
         _uiState.update { state ->
+            val matchedAccId = draft.accountHint?.let { hint ->
+                state.accounts.firstOrNull { it.name.contains(hint, ignoreCase = true) }?.id
+            } ?: state.selectedAccountId
             val next = state.copy(
-                eventType = if (parsed.eventType == "NOTE") state.eventType else parsed.eventType,
-                symbol = parsed.symbol ?: state.symbol,
-                symbolSearchQuery = parsed.symbol ?: state.symbolSearchQuery,
-                market = parsed.market ?: state.market,
-                quantityText = parsed.quantity?.stripTrailingZeros()?.toPlainString() ?: state.quantityText,
-                unitPriceText = parsed.unitPrice?.stripTrailingZeros()?.toPlainString() ?: state.unitPriceText,
-                amountText = if (parsed.amountMinor > 0L) {
-                    MoneyMath.formatCanonicalMinor(parsed.amountMinor, parsed.currency)
-                } else {
-                    state.amountText
-                },
-                priceManuallyEdited = parsed.unitPrice != null || state.priceManuallyEdited,
-                amountManuallyEdited = parsed.amountMinor > 0L || state.amountManuallyEdited,
+                pendingNlDraftV1 = null,
+                selectedAccountId = matchedAccId,
+                eventType = draft.eventType,
+                symbol = draft.symbol ?: state.symbol,
+                symbolSearchQuery = draft.symbol ?: state.symbolSearchQuery,
+                market = draft.market ?: state.market,
+                quantityText = draft.quantityStr ?: "",
+                unitPriceText = draft.unitPriceStr ?: "",
+                amountText = draft.grossAmountStr ?: "",
+                priceManuallyEdited = !draft.unitPriceStr.isNullOrBlank(),
+                amountManuallyEdited = !draft.grossAmountStr.isNullOrBlank(),
                 isAutoCalculatedAmount = false,
-                feeText = if (parsed.feeMinor > 0L) MoneyMath.formatCanonicalMinor(parsed.feeMinor, parsed.currency) else state.feeText,
-                taxText = if (parsed.taxMinor > 0L) MoneyMath.formatCanonicalMinor(parsed.taxMinor, parsed.currency) else state.taxText,
-                currency = parsed.currency,
-                businessDate = parsed.eventDate,
-                note = parsed.note,
-                nlConfidencePct = (parsed.confidence * 100).toInt(),
+                feeText = draft.feeStr.takeIf { it != "0" } ?: "",
+                taxText = draft.taxStr.takeIf { it != "0" } ?: "",
+                currency = draft.currency,
+                businessDate = draft.eventDate,
+                note = draft.note,
                 validationError = null,
             )
-            if (parsed.amountMinor <= 0L) recomputeAutoAmountIfValid(next) else next
+            if (draft.grossAmountStr.isNullOrBlank()) recomputeAutoAmountIfValid(next) else next
+        }
+        if (commitImmediately && draft.isValidForConfirm) {
+            submit()
         }
     }
 

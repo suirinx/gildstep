@@ -718,8 +718,9 @@ open class DirectHttpTransport(
             // Only confirm a checkpoint actually received, never a summary alone.
             val advertised = summary["latestCheckpoint"] as? JsonObject
             val serverLatestCpId = operationStore.getLatestCheckpoint()?.takeIf {
-                it.checkpointId == advertised?.get("checkpointId")?.jsonPrimitive?.content &&
-                    it.packetSha256 == advertised?.get("packetSha256")?.jsonPrimitive?.content
+                advertised != null &&
+                    it.checkpointId == advertised["checkpointId"]?.jsonPrimitive?.content &&
+                    it.packetSha256 == advertised["packetSha256"]?.jsonPrimitive?.content
             }?.checkpointId
             postAuthenticated(
                 "/v1/sync/ack",

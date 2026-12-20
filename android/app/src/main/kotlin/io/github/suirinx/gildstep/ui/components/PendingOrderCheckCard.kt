@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,10 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -78,7 +76,7 @@ fun PendingOrderCheckCard(
         modifier = modifier.testTag("card_pending_order_check"),
         trailing = {
             Icon(
-                imageVector = Icons.Rounded.WarningAmber,
+                imageVector = GildstepIcons.WarningAmber,
                 contentDescription = null,
                 tint = colors.statusWarn,
                 modifier = Modifier.size(20.dp),
@@ -133,7 +131,7 @@ fun PendingOrderCheckCard(
                         contentColor = colors.onAccent,
                     ),
                 ) {
-                    Icon(Icons.Rounded.AccountBalance, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(GildstepIcons.AccountBalance, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (isZh) "查看券商委托" else "View Broker Orders",
@@ -154,7 +152,7 @@ fun PendingOrderCheckCard(
                 border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.7f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
             ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.statusWarn)
+                Icon(GildstepIcons.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.statusWarn)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isZh) "我已在券商核对" else "I've Verified at Broker",

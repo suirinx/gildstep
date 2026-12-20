@@ -1,11 +1,11 @@
 package io.github.suirinx.gildstep.sync
 
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
-import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
@@ -17,6 +17,7 @@ enum class NetworkPolicyId {
     TAILSCALE_POLICY,
     LOCAL_LAN_POLICY,
     WEBDAV_POLICY,
+    S3_COMPATIBLE_POLICY,
     AI_PROVIDER_POLICY,
     BROKER_API_POLICY,
 }
@@ -30,6 +31,7 @@ data class PolicyValidationOptions(
     val allowLoopbackForTest: Boolean = false,
     val allowServeLoopback: Boolean = false,
     val allowPlaintextLanHttp: Boolean = false,
+    val allowPrivateOllamaHttp: Boolean = false,
 )
 
 /**
@@ -209,12 +211,38 @@ object NetworkPolicies {
                 }
             }
 
-            NetworkPolicyId.AI_PROVIDER_POLICY -> {
+            NetworkPolicyId.S3_COMPATIBLE_POLICY -> {
                 if (options.allowLoopbackForTest && isLoopback(rawHost) && (scheme == "http" || scheme == "https")) {
                     return uri
                 }
                 if (scheme != "https") {
-                    throw NetworkPolicyViolationException(policy, "AiProviderPolicy requires HTTPS")
+                    throw NetworkPolicyViolationException(policy, "S3CompatiblePolicy strictly requires HTTPS")
+                }
+                if (isLinkLocalOrMetadata(rawHost) || isLoopback(rawHost) || isPrivateLanHost(rawHost)) {
+                    throw NetworkPolicyViolationException(
+                        policy,
+                        "S3CompatiblePolicy blocks loopback, RFC1918, and link-local/metadata addresses ($rawHost)",
+                    )
+                }
+            }
+
+            NetworkPolicyId.AI_PROVIDER_POLICY -> {
+                if (isLinkLocalOrMetadata(rawHost)) {
+                    throw NetworkPolicyViolationException(
+                        policy,
+                        "AiProviderPolicy blocks link-local/metadata host '$rawHost'",
+                    )
+                }
+                if (isLoopback(rawHost) && (scheme == "http" || scheme == "https")) {
+                    return uri
+                }
+                if (scheme == "http" && options.allowPrivateOllamaHttp &&
+                    (isPrivateLanHost(rawHost) || isTailscaleCgnatOrUla(rawHost) || rawHost.endsWith(".local"))
+                ) {
+                    return uri
+                }
+                if (scheme != "https") {
+                    throw NetworkPolicyViolationException(policy, "AiProviderPolicy requires HTTPS (or loopback/explicit private Ollama)")
                 }
             }
 
@@ -249,49 +277,93 @@ object NetworkPolicies {
         return SyncCrypto.sha256Hex("$scheme|$host|$port|${username.trim()}|$path".toByteArray(Charsets.UTF_8))
     }
 
+    // Per-silo lazily initialized base OkHttpClients preserving strict network-policy isolation
+    // (zero cross-silo connection/proxy/cookie sharing) while consolidating redundant thread & connection pools!
+    private val siloBaseClients = ConcurrentHashMap<NetworkPolicyId, OkHttpClient>()
+
+    private fun canonicalSiloKey(policy: NetworkPolicyId): NetworkPolicyId = when (policy) {
+        NetworkPolicyId.MARKET_QUOTE_POLICY -> NetworkPolicyId.MARKET_DATA_POLICY
+        else -> policy
+    }
+
+    private fun baseClientFor(policy: NetworkPolicyId): OkHttpClient {
+        val key = canonicalSiloKey(policy)
+        return siloBaseClients.computeIfAbsent(key) { silo ->
+            val builder = OkHttpClient.Builder()
+                .retryOnConnectionFailure(false)
+            when (silo) {
+                NetworkPolicyId.LOCAL_LAN_POLICY,
+                NetworkPolicyId.TAILSCALE_POLICY,
+                -> {
+                    // Direct peer silos: NEVER route through system HTTP proxy, NEVER auto-follow redirects
+                    builder.proxy(Proxy.NO_PROXY)
+                    builder.followRedirects(false)
+                    builder.followSslRedirects(false)
+                }
+
+                NetworkPolicyId.WEBDAV_POLICY,
+                NetworkPolicyId.S3_COMPATIBLE_POLICY,
+                NetworkPolicyId.GOOGLE_DRIVE_POLICY,
+                NetworkPolicyId.BROKER_API_POLICY,
+                NetworkPolicyId.AI_PROVIDER_POLICY,
+                -> {
+                    // Strict zero-redirect policy prevents credential / API-key leakage across 3xx redirects
+                    builder.followRedirects(false)
+                    builder.followSslRedirects(false)
+                }
+
+                NetworkPolicyId.MARKET_DATA_POLICY,
+                NetworkPolicyId.MARKET_QUOTE_POLICY,
+                NetworkPolicyId.MARKET_INTEL_POLICY,
+                -> {
+                    builder.followRedirects(true)
+                    builder.followSslRedirects(true)
+                }
+            }
+            builder.build()
+        }
+    }
+
     /**
-     * Builds an isolated `OkHttpClient` enforcing the exact proxy, redirect, and timeout rules of [policy].
+     * Derives an isolated `OkHttpClient` from the policy's shared per-silo base client,
+     * preserving 100% network-policy isolation while reusing connection pools and HTTP/2 sockets.
      */
     fun buildClient(
         policy: NetworkPolicyId,
         connectTimeoutMs: Long = 10_000L,
         readTimeoutMs: Long = 20_000L,
-    ): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
+    ): OkHttpClient = baseClientFor(policy).newBuilder()
+        .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+        .writeTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+        .build()
 
-        when (policy) {
-            NetworkPolicyId.LOCAL_LAN_POLICY,
-            NetworkPolicyId.TAILSCALE_POLICY,
-            -> {
-                // Direct peer silos: NEVER route through system HTTP proxy, NEVER auto-follow redirects
-                builder.proxy(Proxy.NO_PROXY)
-                builder.followRedirects(false)
-                builder.followSslRedirects(false)
-            }
-
-            NetworkPolicyId.WEBDAV_POLICY,
-            NetworkPolicyId.GOOGLE_DRIVE_POLICY,
-            NetworkPolicyId.BROKER_API_POLICY,
-            -> {
-                // Strict zero-redirect policy prevents credential leakage across 3xx redirects
-                builder.followRedirects(false)
-                builder.followSslRedirects(false)
-            }
-
-            NetworkPolicyId.MARKET_DATA_POLICY,
-            NetworkPolicyId.MARKET_QUOTE_POLICY,
-            NetworkPolicyId.MARKET_INTEL_POLICY,
-            NetworkPolicyId.AI_PROVIDER_POLICY,
-            -> {
-                builder.followRedirects(true)
-                builder.followSslRedirects(true)
-            }
+    /**
+     * Evicts idle keep-alive sockets across all isolated silos under Android `onTrimMemory`.
+     */
+    fun evictIdleConnections() {
+        for (client in siloBaseClients.values) {
+            runCatching { client.connectionPool.evictAll() }
         }
-        return builder.build()
+    }
+
+    fun isLinkLocalOrMetadata(host: String): Boolean {
+        val ipv4 = parseLiteralIpv4(host)
+        if (ipv4 != null) {
+            val b0 = ipv4[0].toInt() and 0xFF
+            val b1 = ipv4[1].toInt() and 0xFF
+            // 169.254.0.0/16 (AWS/GCP/Azure metadata & IPv4 link-local)
+            return b0 == 169 && b1 == 254
+        }
+        if (host.contains(':')) {
+            val addr = runCatching { InetAddress.getByName(host) }.getOrNull() as? Inet6Address ?: return false
+            val b = addr.address
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            // fe80::/10 IPv6 link-local
+            return b0 == 0xFE && (b1 and 0xC0) == 0x80
+        }
+        return false
     }
 
     fun isLoopback(host: String): Boolean =

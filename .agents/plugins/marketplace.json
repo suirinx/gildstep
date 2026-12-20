@@ -1,6 +1,6 @@
 {
   "name": "gildstep-plugins",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Official agent plugin & skill marketplace for 星阶 · Gildstep — local-first personal wealth & investment portfolio workbench.",
   "owner": {
     "name": "Gildstep Contributors",
@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "gildstep-analyst",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "description": "Connect to Gildstep's guarded local MCP v2 server (http://127.0.0.1:19450/mcp, SSE /mcp/events, 4 gildstep:// resources, or mcp-stdio-bridge.js; 38 read-only + 21 opt-in full-control with snapshot Undo Journal + 2 approval-gated destructive + 2 Plan A human-confirmed broker tools, 11-rule contradiction audit, 5-domain permissions & emergency kill switch) or analyze exported AnalysisContextPack JSON with zero API keys.",
       "source": "./plugin",
       "license": "MIT",

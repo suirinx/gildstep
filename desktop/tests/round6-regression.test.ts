@@ -1103,8 +1103,8 @@ describe('Round 6 Wave 1 Backend Regression Suite (R6-01 .. R6-29)', () => {
       ...Object.values(ROUND5_IPC_CHANNELS)
     ]
     expect(Object.values(ROUND5_IPC_CHANNELS)).toHaveLength(54)
-    expect(new Set(allChannels).size).toBe(429)
-    expect(allChannels.length).toBe(429)
+    expect(new Set(allChannels).size).toBe(460)
+    expect(allChannels.length).toBe(460)
     expect(allChannels.some((ch) => ch.includes(':social:'))).toBe(false)
     expect(isMarketIntelHostAllowed('apewisdom.io')).toBe(false)
     expect(isMarketQuoteHostAllowed('api.x.com')).toBe(false)

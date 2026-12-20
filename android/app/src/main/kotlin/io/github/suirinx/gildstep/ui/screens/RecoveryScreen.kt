@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -24,11 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -165,7 +162,7 @@ fun RecoveryScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
+                        imageVector = GildstepIcons.WarningAmber,
                         contentDescription = null,
                         tint = colors.statusWarn,
                         modifier = Modifier.size(28.dp),
@@ -240,7 +237,7 @@ fun RecoveryScreen(
                     contentColor = colors.onAccent,
                 ),
             ) {
-                Icon(Icons.Rounded.Download, contentDescription = null)
+                Icon(GildstepIcons.Download, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = stringResource(R.string.recovery_export_btn))
             }
@@ -258,7 +255,7 @@ fun RecoveryScreen(
                 border = BorderStroke(1.dp, colors.accentBorder),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
             ) {
-                Icon(Icons.Rounded.Restore, contentDescription = null)
+                Icon(GildstepIcons.Restore, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = stringResource(R.string.recovery_restore_btn))
             }
@@ -276,7 +273,7 @@ fun RecoveryScreen(
                 border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.6f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
             ) {
-                Icon(Icons.Rounded.Archive, contentDescription = null)
+                Icon(GildstepIcons.Archive, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = stringResource(R.string.recovery_archive_reset_btn))
             }

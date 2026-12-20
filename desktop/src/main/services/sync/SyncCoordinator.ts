@@ -78,6 +78,7 @@ export interface SyncCoordinatorDeps {
   keyManager: KeyManager
   getLocalIdentity: () => LocalDeviceIdentityState
   isLocked?: () => boolean
+  isDemoMode?: () => boolean
   nowProvider?: () => Date
   targetBatchBytes?: number
   downloadChunkSize?: number
@@ -95,6 +96,7 @@ export class SyncCoordinator implements ISyncCoordinator {
 
   private readonly getLocalIdentity: () => LocalDeviceIdentityState
   private readonly isLocked: () => boolean
+  private readonly isDemoMode: () => boolean
   private readonly nowProvider: () => Date
   private readonly targetBatchBytes: number
   private readonly downloadChunkSize: number
@@ -113,6 +115,7 @@ export class SyncCoordinator implements ISyncCoordinator {
     this.keyManager = deps.keyManager
     this.getLocalIdentity = deps.getLocalIdentity
     this.isLocked = deps.isLocked ?? (() => false)
+    this.isDemoMode = deps.isDemoMode ?? (() => false)
     this.nowProvider = deps.nowProvider ?? (() => new Date())
     this.targetBatchBytes = Math.min(256 * 1024, Math.max(64 * 1024, deps.targetBatchBytes ?? 128 * 1024))
     this.downloadChunkSize = Math.max(1, Math.min(100, deps.downloadChunkSize ?? DEFAULT_REMOTE_DOWNLOAD_CHUNK_SIZE))
@@ -219,6 +222,33 @@ export class SyncCoordinator implements ISyncCoordinator {
     return this.transports.get(transportId) ?? null
   }
 
+  private assertNotDemoMode(): void {
+    if (this.isDemoMode()) {
+      throw new SyncTransportError(
+        'DEMO_MODE_SYNC_BLOCKED',
+        'All sync transports are hard-blocked while Demo Sandbox Mode is active',
+        { retryable: false }
+      )
+    }
+    try {
+      const row = this.engine.get<{ value_json: string }>(
+        "SELECT value_json FROM app_meta WHERE key = 'profile'"
+      )
+      if (row?.value_json) {
+        const parsed = JSON.parse(row.value_json)
+        if (parsed === 'demo') {
+          throw new SyncTransportError(
+            'DEMO_MODE_SYNC_BLOCKED',
+            'All sync transports are hard-blocked on Demo Sandbox databases',
+            { retryable: false }
+          )
+        }
+      }
+    } catch (err) {
+      if (err instanceof SyncTransportError) throw err
+    }
+  }
+
   /**
    * Serializes sync runs via a single shared async mutex so concurrent triggers
    * across transports or timers never race on cursors/outbox/checkpoints.
@@ -231,6 +261,7 @@ export class SyncCoordinator implements ISyncCoordinator {
     }
   ): Promise<SyncRunSummary[]> {
     const run = async (): Promise<SyncRunSummary[]> => {
+      this.assertNotDemoMode()
       if (this.isLocked()) {
         throw new SyncTransportError('LOCKED', 'Cannot sync while vault is locked', {
           retryable: false
@@ -907,6 +938,7 @@ export interface CreateGildstepSyncEngineOptions {
   platform?: TrustedDeviceRecord['platform']
   protector?: LocalSecretProtector
   isLocked?: () => boolean
+  isDemoMode?: () => boolean
   nowProvider?: () => Date
   initialMasterKey?: Uint8Array
   /** Invoked whenever MergeEngine materializes remote operations into Desktop's SQLite ledger tables. */
@@ -1014,6 +1046,7 @@ export function createGildstepSyncEngine(
     keyManager,
     getLocalIdentity,
     isLocked: options.isLocked,
+    isDemoMode: options.isDemoMode,
     nowProvider: options.nowProvider
   })
   const outboxWriter = createSyncOutboxWriter({

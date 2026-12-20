@@ -19,6 +19,7 @@ import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 import { SyncMirrorSection } from './SyncMirrorSection'
+import { CloudSyncAndOverwritePanel } from '../v14/CloudSyncAndOverwritePanel'
 import {
   getGildstepSyncApi,
   type GildstepSyncStatusSnapshot,
@@ -336,6 +337,9 @@ export function SyncCenterSection({
       data-testid="sync-center-section"
       className="flex flex-col gap-4"
     >
+      {/* v1.4.0 Locked Snapshot Overwrite Policy, Broker API Isolation, Cloud Drives & S3 Sync */}
+      <CloudSyncAndOverwritePanel />
+
       {/* Header & Conflict / Device Summary */}
       <div className="fv-panel overflow-hidden">
         <div

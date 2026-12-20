@@ -327,6 +327,7 @@ export interface PowerMonitorLike {
 export interface WirePowerAndIdleLockOptions {
   powerMonitor?: PowerMonitorLike
   mcpService: Pick<McpService, 'invalidateTokensOnContextChange'> | null
+  getMcpService?: () => Pick<McpService, 'invalidateTokensOnContextChange'> | null
   onPowerLockOrSuspend?: () => void
   guard: SecurityGuard
   getSettings: () => { lockOnSystemSleep: boolean; autoLockIdleMinutes: number }
@@ -1111,8 +1112,10 @@ export function wirePowerAndIdleLock(options: WirePowerAndIdleLockOptions): () =
   const pollIntervalMs = Math.max(1_000, options.pollIntervalMs ?? 15_000)
 
   const handleLockOrSleep = (): void => {
-    // OS transitions revoke MCP even when the app has no PIN or sleep locking is off.
-    options.mcpService?.invalidateTokensOnContextChange('lock')
+    // OS transitions revoke MCP even when the app has no PIN or sleep locking is off,
+    // and resolves lazy-materialized McpService via getter when present.
+    const activeMcp = options.getMcpService ? options.getMcpService() : options.mcpService
+    activeMcp?.invalidateTokensOnContextChange('lock')
     try {
       options.guard.handleSystemLockOrSleep(options.getSettings().lockOnSystemSleep)
     } finally {
@@ -1146,4 +1149,111 @@ export function wirePowerAndIdleLock(options: WirePowerAndIdleLockOptions): () =
     pm.removeListener('resume', handleResume)
     clearIntervalFn(timer)
   }
+}
+
+export interface MacApplicationMenuDeps {
+  appName?: string
+  locale?: AppLocale
+  onOpenSettings: () => void
+  onRequestQuit: () => void
+  onTogglePrivacy?: () => void
+  onRefreshQuotes?: () => void
+}
+
+/**
+ * Pure macOS application menu template builder (Cmd+, Settings, Cmd+Q Quit, Cmd+W Close,
+ * standard Edit / View / Window roles). Never alters Windows framing/menu behavior.
+ */
+export function buildMacApplicationMenuTemplate(
+  deps: MacApplicationMenuDeps
+): MenuItemConstructorOptions[] {
+  const locale = deps.locale ?? getAppLocale()
+  const isZh = locale === 'zh-CN'
+  const appName = deps.appName?.trim() || tShared(locale, 'common:appName')
+
+  return [
+    {
+      label: appName,
+      submenu: [
+        { role: 'about', label: isZh ? `关于 ${appName}` : `About ${appName}` },
+        { type: 'separator' },
+        {
+          label: isZh ? '设置…' : 'Settings…',
+          accelerator: 'Command+,',
+          click: () => deps.onOpenSettings()
+        },
+        ...(deps.onTogglePrivacy
+          ? [
+              {
+                label: isZh ? '切换隐私遮罩' : 'Toggle Privacy Mask',
+                accelerator: 'Command+Shift+P',
+                click: () => deps.onTogglePrivacy?.()
+              } as MenuItemConstructorOptions
+            ]
+          : []),
+        ...(deps.onRefreshQuotes
+          ? [
+              {
+                label: isZh ? '刷新行情' : 'Refresh Quotes',
+                accelerator: 'Command+R',
+                click: () => deps.onRefreshQuotes?.()
+              } as MenuItemConstructorOptions
+            ]
+          : []),
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide', label: isZh ? `隐藏 ${appName}` : `Hide ${appName}` },
+        { role: 'hideOthers', label: isZh ? '隐藏其他' : 'Hide Others' },
+        { role: 'unhide', label: isZh ? '全部显示' : 'Show All' },
+        { type: 'separator' },
+        {
+          label: isZh ? `退出 ${appName}` : `Quit ${appName}`,
+          accelerator: 'Command+Q',
+          click: () => deps.onRequestQuit()
+        }
+      ]
+    },
+    {
+      label: isZh ? '编辑' : 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' }
+      ]
+    },
+    {
+      label: isZh ? '视图' : 'View',
+      submenu: [
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    {
+      label: isZh ? '窗口' : 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { role: 'close', accelerator: 'Command+W' },
+        { role: 'front' }
+      ]
+    }
+  ]
+}
+
+export function installMacApplicationMenu(
+  deps: MacApplicationMenuDeps,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (platform !== 'darwin') return false
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMacApplicationMenuTemplate(deps)))
+  return true
 }

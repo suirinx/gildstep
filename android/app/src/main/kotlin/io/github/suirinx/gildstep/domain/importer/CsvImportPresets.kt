@@ -26,6 +26,12 @@ enum class BuiltinCsvPresetId(
     ALIPAY_FUND("alipay_fund", "支付宝 / 蚂蚁财富", "Alipay Wealth Fund", "ALIPAY_FUND", "CNY"),
     OKX_SPOT("okx_spot", "OKX 现货", "OKX Spot", "OKX", "USD"),
     BINANCE_SPOT("binance_spot", "Binance 现货", "Binance Spot", "BINANCE", "USD"),
+    SNOWBALL_X("snowball_x", "雪盈证券 (Snowball X)", "Snowball X Securities", "SNOWBALL_X", "USD"),
+    HUATAI_CN("huatai_cn", "华泰证券 (涨乐财富通)", "Huatai Securities (ZLCFT)", "HUATAI_CN", "CNY"),
+    CMB_SEC_CN("cmb_sec_cn", "招商证券 (智远一户通)", "China Merchants Securities", "CMB_SEC_CN", "CNY"),
+    CITIC_CN("citic_cn", "中信证券 (信e投)", "CITIC Securities", "CITIC_CN", "CNY"),
+    WECHAT_LCT("wechat_lct", "微信理财通", "WeChat Wealth (Licaitong)", "WECHAT_LCT", "CNY"),
+    DANJUAN_FUND("danjuan_fund", "蛋卷基金 / 雪球基金", "Danjuan & Xueqiu Fund", "DANJUAN_FUND", "CNY"),
 }
 
 @Serializable
@@ -207,19 +213,40 @@ object CsvImportPresets {
             return PresetDetectionResult(BuiltinCsvPresetId.BINANCE_SPOT, "high", "Matched Binance Spot columns")
         }
 
-        // 5. Tiantian Fund
+        // 5. WeChat Wealth (Licaitong)
+        if (hasAny("理财通单号") ||
+            (hasAny("产品代码") && hasAny("交易金额(元)") && hasAny("确认份额", "确认净值"))
+        ) {
+            return PresetDetectionResult(BuiltinCsvPresetId.WECHAT_LCT, "high", "Matched WeChat Wealth (Licaitong) columns")
+        }
+
+        // 6. Danjuan / Xueqiu Fund
+        if (hasAny("蛋卷单号") ||
+            (hasAny("基金代码") && hasAny("组合名称") && hasAny("下单金额(元)", "确认金额(元)"))
+        ) {
+            return PresetDetectionResult(BuiltinCsvPresetId.DANJUAN_FUND, "high", "Matched Danjuan / Xueqiu Fund columns")
+        }
+
+        // 7. Tiantian Fund
         if (hasAny("基金代码") && hasAny("交易渠道", "确认金额(元)", "确认份额(份)", "手续费(元)", "订单状态", "净值日期")) {
             return PresetDetectionResult(BuiltinCsvPresetId.TIANTIAN_FUND, "high", "Matched Tiantian Fund columns")
         }
 
-        // 6. Alipay Fund
+        // 8. Alipay Fund
         if (hasAny("基金代码", "产品代码", "理财代码") &&
             hasAny("确认份额", "确认净值", "申请金额", "确认金额", "交易状态", "支付宝交易号")
         ) {
             return PresetDetectionResult(BuiltinCsvPresetId.ALIPAY_FUND, "high", "Matched Alipay Wealth Fund columns")
         }
 
-        // 7. Tiger Brokers
+        // 9. Snowball X Securities
+        if (hasAny("雪盈佣金") ||
+            (hasAny("标的类别") && hasAny("平台费") && hasAny("监管费") && hasAny("股票代码"))
+        ) {
+            return PresetDetectionResult(BuiltinCsvPresetId.SNOWBALL_X, "high", "Matched Snowball X Securities columns")
+        }
+
+        // 10. Tiger Brokers
         if ((hasAny("SEC费", "SEC Fee", "清算费", "Clearing Fee", "交易类别", "Sec Type", "结算币种") &&
                 hasAny("标的", "Symbol", "代码", "股票代码")) ||
             (hasAny("Trade Time", "Trade Date", "成交时间") && hasAny("Action", "交易方向") &&
@@ -228,25 +255,45 @@ object CsvImportPresets {
             return PresetDetectionResult(BuiltinCsvPresetId.TIGER_BROKERS, "high", "Matched Tiger Brokers columns")
         }
 
-        // 8. Futu / moomoo
+        // 11. Futu / moomoo
         if (hasAny("平台使用费", "交收费", "交易系统使用费", "合计费用", "Platform Fee", "Settlement Fee") ||
             (hasAny("方向", "买卖方向", "Side", "Direction") && hasAny("市场", "交易市场", "Market") && hasAny("代码", "股票代码", "Code", "Symbol"))
         ) {
             return PresetDetectionResult(BuiltinCsvPresetId.FUTU_CN, "high", "Matched Futu / moomoo columns")
         }
 
-        // 9. Eastmoney Securities
+        // 12. Huatai Securities (ZLCFT)
+        if (hasAny("证券代码") &&
+            ((hasAny("净佣金") && hasAny("规费")) || (hasAny("净佣金") && hasAny("资金账号") && hasAny("发生金额")))
+        ) {
+            return PresetDetectionResult(BuiltinCsvPresetId.HUATAI_CN, "high", "Matched Huatai Securities columns")
+        }
+
+        // 13. China Merchants Securities (CMB)
+        if (hasAny("证券代码") &&
+            ((hasAny("业务标志") && hasAny("交收编号", "清算金额")) ||
+                (hasAny("交收编号") && hasAny("经手费") && hasAny("证管费")))
+        ) {
+            return PresetDetectionResult(BuiltinCsvPresetId.CMB_SEC_CN, "high", "Matched China Merchants Securities columns")
+        }
+
+        // 14. CITIC Securities
+        if (hasAny("证券代码") && hasAny("交割日期") && hasAny("标准佣金", "市场名称")) {
+            return PresetDetectionResult(BuiltinCsvPresetId.CITIC_CN, "high", "Matched CITIC Securities columns")
+        }
+
+        // 15. Eastmoney Securities
         if (hasAny("证券代码") && (hasAny("资金发生数", "席位代码") || (hasAny("股东代码") && hasAny("买卖标志", "业务名称")))) {
             return PresetDetectionResult(BuiltinCsvPresetId.EASTMONEY_CN, "high", "Matched Eastmoney Securities columns")
         }
 
-        // 10. Tonghuashun 10jqka
+        // 16. Tonghuashun 10jqka
         if (hasAny("证券代码") && (hasAny("股东账户", "交易所名称", "资金账号") || (hasAny("成交均价") && hasAny("操作")))) {
             return PresetDetectionResult(BuiltinCsvPresetId.TONGHUASHUN_CN, "high", "Matched Tonghuashun 10jqka columns")
         }
 
-        // 11. Generic CN Broker
-        if (hasAny("发生日期", "成交日期") && hasAny("证券代码") && hasAny("业务名称", "买卖标志", "操作")) {
+        // 17. Generic CN Broker
+        if (hasAny("发生日期", "成交日期", "交割日期") && hasAny("证券代码") && hasAny("业务名称", "买卖标志", "业务标志", "业务类型", "操作")) {
             return PresetDetectionResult(BuiltinCsvPresetId.CN_BROKER_GB, "high", "Matched China A-share broker columns")
         }
 
@@ -262,13 +309,20 @@ object CsvImportPresets {
         BuiltinCsvPresetId.IBKR_ACTIVITY -> normalizeIbkr(headers, rows, defaultCurrency ?: "USD")
         BuiltinCsvPresetId.SCHWAB_CSV -> normalizeSchwab(headers, rows, defaultCurrency ?: "USD")
         BuiltinCsvPresetId.FUTU_CN -> normalizeFutuOrTiger(presetId, headers, rows, defaultCurrency ?: "HKD")
-        BuiltinCsvPresetId.TIGER_BROKERS -> normalizeFutuOrTiger(presetId, headers, rows, defaultCurrency ?: "USD")
+        BuiltinCsvPresetId.TIGER_BROKERS,
+        BuiltinCsvPresetId.SNOWBALL_X,
+        -> normalizeFutuOrTiger(presetId, headers, rows, defaultCurrency ?: "USD")
         BuiltinCsvPresetId.CN_BROKER_GB,
         BuiltinCsvPresetId.EASTMONEY_CN,
         BuiltinCsvPresetId.TONGHUASHUN_CN,
+        BuiltinCsvPresetId.HUATAI_CN,
+        BuiltinCsvPresetId.CMB_SEC_CN,
+        BuiltinCsvPresetId.CITIC_CN,
         -> normalizeCnBroker(presetId, headers, rows, defaultCurrency ?: "CNY")
         BuiltinCsvPresetId.TIANTIAN_FUND,
         BuiltinCsvPresetId.ALIPAY_FUND,
+        BuiltinCsvPresetId.WECHAT_LCT,
+        BuiltinCsvPresetId.DANJUAN_FUND,
         -> normalizeOtcFund(presetId, headers, rows, defaultCurrency ?: "CNY")
         BuiltinCsvPresetId.OKX_SPOT -> normalizeCryptoSpot(presetId, headers, rows, defaultCurrency ?: "USD")
         BuiltinCsvPresetId.BINANCE_SPOT -> normalizeCryptoSpot(presetId, headers, rows, defaultCurrency ?: "USD")
@@ -376,20 +430,26 @@ object CsvImportPresets {
         rows: List<List<String>>,
         defaultCurrency: String,
     ): CsvNormalizationOutput {
-        val dateCol = findCol(headers, "发生日期", "成交日期", "交收日期", "委托日期", "日期")
+        val dateCol = findCol(headers, "交割日期", "发生日期", "成交日期", "交收日期", "委托日期", "日期")
         val symCol = findCol(headers, "证券代码", "股票代码", "代码")
         val nameCol = findCol(headers, "证券名称", "股票名称", "名称")
-        val typeCol = findCol(headers, "业务名称", "买卖标志", "操作", "交易类型")
+        val typeCol = findCol(headers, "业务标志", "业务类型", "业务名称", "买卖标志", "操作", "交易类型")
         val priceCol = findCol(headers, "成交价格", "成交均价", "价格")
         val qtyCol = findCol(headers, "成交数量", "发生数量", "数量")
-        val grossCol = findCol(headers, "成交金额", "发生金额", "资金发生数", "清算金额", "金额")
-        val commCol = findCol(headers, "佣金", "净佣金", "手续费")
-        val transferCol = findCol(headers, "过户费")
-        val otherFeeCol = findCol(headers, "其他费", "经手费", "证管费", "规费")
+        val tradeGrossCol = findCol(headers, "成交金额")
+        val settleGrossCol = findCol(headers, "发生金额", "清算金额", "资金发生数", "金额")
+        val feeCols = listOf(
+            findCol(headers, "标准佣金", "净佣金", "佣金", "手续费"),
+            findCol(headers, "过户费"),
+            findCol(headers, "规费"),
+            findCol(headers, "经手费"),
+            findCol(headers, "证管费"),
+            findCol(headers, "其他费用", "其他费"),
+        ).filter { it >= 0 }.distinct()
         val stampCol = findCol(headers, "印花税")
         val divTaxCol = findCol(headers, "红利税", "股息税", "税费")
         val curCol = findCol(headers, "币种", "货币")
-        val txIdCol = findCol(headers, "合同编号", "成交编号", "流水号", "委托编号")
+        val txIdCol = findCol(headers, "交收编号", "成交编号", "合同编号", "流水号", "委托编号")
         val noteCol = findCol(headers, "备注", "摘要", "说明")
 
         val out = mutableListOf<NormalizedCsvRow>()
@@ -401,8 +461,12 @@ object CsvImportPresets {
                 continue
             }
             val rawType = cell(row, typeCol)
-            if (containsAny(rawType, "融券", "期权", "期货", "两融强平")) {
+            if (containsAny(rawType, "融券", "期权", "期货", "两融强平", "卖空", "窝轮", "牛熊证", "SHORT", "OPT", "OPTION", "FUTURE", "WARRANT")) {
                 rejected += RejectedCsvRow(idx, "UNSUPPORTED_ASSET", "eventType", "Derivatives/short selling unsupported on spot ledger", row)
+                continue
+            }
+            if (containsAny(rawType, "担保品划转", "质押回购", "国债逆回购")) {
+                rejected += RejectedCsvRow(idx, "UNSUPPORTED_EVENT_TYPE", "eventType", "Unsupported non-spot action", row)
                 continue
             }
             val eventType = normalizeEventType(rawType) ?: run {
@@ -429,10 +493,20 @@ object CsvImportPresets {
             }
             val qty = parseOptionalQty(cell(row, qtyCol))
             val price = parseOptionalPrice(cell(row, priceCol))
-            val gross = parseOptionalMinor(cell(row, grossCol), currency)
-                ?: MoneyMath.calcGrossMinor(qty, price, currency)
-            val fee = listOf(commCol, transferCol, otherFeeCol).sumOf { parseOptionalMinor(cell(row, it), currency) ?: 0L }
-            val tax = listOf(stampCol, divTaxCol).sumOf { parseOptionalMinor(cell(row, it), currency) ?: 0L }
+            val tradeGross = parseOptionalMinor(cell(row, tradeGrossCol), currency)
+            val settleGross = parseOptionalMinor(cell(row, settleGrossCol), currency)
+            val gross = when {
+                eventType == "BUY" || eventType == "SELL" ->
+                    tradeGross?.takeIf { it > 0L }
+                        ?: if (qty > 0L && price > 0L) MoneyMath.calcGrossMinor(qty, price, currency) else settleGross ?: 0L
+                else ->
+                    tradeGross?.takeIf { it > 0L }
+                        ?: settleGross?.takeIf { it > 0L }
+                        ?: if (qty > 0L && price > 0L) MoneyMath.calcGrossMinor(qty, price, currency) else 0L
+            }
+            val fee = feeCols.sumOf { parseOptionalMinor(cell(row, it), currency) ?: 0L }
+            val tax = listOf(stampCol, divTaxCol).filter { it >= 0 }.distinct()
+                .sumOf { parseOptionalMinor(cell(row, it), currency) ?: 0L }
             val note = listOf(cell(row, nameCol), cell(row, noteCol)).filter { it.isNotBlank() }.joinToString(" · ").takeIf { it.isNotBlank() }
 
             out += NormalizedCsvRow(
@@ -467,7 +541,7 @@ object CsvImportPresets {
         val dateCol = findCol(headers, "成交时间", "交易时间", "交收日期", "成交日期", "日期", "Date", "Trade Date", "Trade Time", "Fill Time", "Date/Time")
         val typeCol = findCol(headers, "方向", "买卖方向", "交易方向", "操作", "Side", "Direction", "Action")
         val marketCol = findCol(headers, "市场", "交易市场", "Market")
-        val assetTypeCol = findCol(headers, "资产类别", "交易类别", "证券类型", "产品类型", "Sec Type", "Asset Category")
+        val assetTypeCol = findCol(headers, "标的类别", "资产类别", "交易类别", "证券类型", "产品类型", "Sec Type", "Asset Category")
         val symCol = findCol(headers, "代码", "股票代码", "标的", "标的代码", "Symbol", "Code")
         val nameCol = findCol(headers, "名称", "股票名称", "标的名称", "Name")
         val qtyCol = findCol(headers, "成交数量", "数量", "Quantity", "Fill Qty", "Qty")
@@ -475,16 +549,16 @@ object CsvImportPresets {
         val grossCol = findCol(headers, "成交金额", "交易金额", "发生金额", "金额", "Fill Amount", "Amount", "Proceeds", "Total")
         val curCol = findCol(headers, "币种", "结算币种", "货币", "Currency")
         val feeCols = listOf(
-            findCol(headers, "佣金", "Commission"),
+            findCol(headers, "雪盈佣金", "佣金", "Commission"),
             findCol(headers, "平台使用费", "平台费", "Platform Fee"),
             findCol(headers, "SEC费", "SEC Fee", "监管费"),
             findCol(headers, "清算费", "交收费", "结算费", "交易系统使用费", "Clearing Fee", "Settlement Fee"),
             findCol(headers, "其他费用", "手续费", "Fee", "Other Fee"),
-        )
+        ).filter { it >= 0 }.distinct()
         val taxCols = listOf(
             findCol(headers, "印花税", "Stamp Duty"),
             findCol(headers, "股息税", "预扣税", "税费", "Tax", "Withholding Tax"),
-        )
+        ).filter { it >= 0 }.distinct()
         val txIdCol = findCol(headers, "订单号", "订单编号", "成交编号", "Order ID", "Order No", "Trade ID")
         val noteCol = findCol(headers, "备注", "说明", "Note", "Description")
 
@@ -806,25 +880,32 @@ object CsvImportPresets {
         defaultCurrency: String,
     ): CsvNormalizationOutput {
         val dateCol = findCol(headers, "确认日期", "净值日期")
-        val applyDateCol = findCol(headers, "交易日期", "申请日期", "交易时间", "日期")
+        val applyDateCol = findCol(headers, "下单日期", "交易日期", "申请日期", "交易时间", "日期")
         val symCol = findCol(headers, "基金代码", "产品代码", "理财代码", "代码")
         val nameCol = findCol(headers, "基金名称", "产品名称", "理财产品", "名称")
         val typeCol = findCol(headers, "交易类型", "业务类型", "操作类型", "类型")
         val statusCol = findCol(headers, "交易状态", "订单状态", "确认状态", "状态")
-        val amtCol = findCol(headers, "确认金额(元)", "确认金额", "申请金额(元)", "申请金额", "交易金额", "金额")
+        val confirmedAmtCol = findCol(headers, "确认金额(元)", "确认金额")
+        val orderAmtCol = findCol(headers, "下单金额(元)", "交易金额(元)", "申请金额(元)", "申请金额", "交易金额", "金额")
         val sharesCol = findCol(headers, "确认份额(份)", "确认份额", "成交份额", "份额", "数量")
         val navCol = findCol(headers, "确认净值", "单位净值", "份额净值", "净值", "价格")
         val feeCol = findCol(headers, "手续费(元)", "手续费", "申购费", "赎回费", "费用")
-        val txIdCol = findCol(headers, "交易单号", "申请编号", "支付宝交易号", "订单号", "流水号")
-        val noteCol = findCol(headers, "备注", "交易渠道", "说明")
+        val txIdCol = findCol(headers, "理财通单号", "蛋卷单号", "交易单号", "申请编号", "支付宝交易号", "订单号", "流水号")
+        val divModeCol = findCol(headers, "分红方式")
+        val noteCol = findCol(headers, "组合名称", "备注", "交易渠道", "说明")
 
         val out = mutableListOf<NormalizedCsvRow>()
         val rejected = mutableListOf<RejectedCsvRow>()
 
         for ((idx, row) in rows.withIndex()) {
+            val rawType = cell(row, typeCol)
             val status = cell(row, statusCol)
-            if (containsAny(status, "失败", "撤单", "取消", "作废")) {
-                rejected += RejectedCsvRow(idx, "CANCELLED_ORDER", "status", "Cancelled/failed fund order skipped", row)
+            if (containsAny(rawType, "组合调仓", "基金转换", "一键调仓", "货币转换")) {
+                rejected += RejectedCsvRow(idx, "UNSUPPORTED_INCOMPLETE_ENTRY", "eventType", "Ambiguous multi-leg fund swap unsupported", row)
+                continue
+            }
+            if (containsAny(status, "失败", "撤单", "已撤单", "取消", "已取消", "作废")) {
+                rejected += RejectedCsvRow(idx, "UNSUPPORTED_EVENT_TYPE", "status", "Cancelled/failed fund order skipped", row)
                 continue
             }
             val date = normalizeDate(cell(row, dateCol).ifBlank { cell(row, applyDateCol) }) ?: run {
@@ -839,19 +920,23 @@ object CsvImportPresets {
             val resolved = InstrumentIdentityResolver.resolve(rawSym, "CN_OTC_FUND")
             val qty = parseOptionalQty(cell(row, sharesCol))
             val nav = parseOptionalPrice(cell(row, navCol))
-            val gross = parseOptionalMinor(cell(row, amtCol), defaultCurrency) ?: MoneyMath.calcGrossMinor(qty, nav, defaultCurrency)
+            val confirmedAmt = parseOptionalMinor(cell(row, confirmedAmtCol), defaultCurrency)?.takeIf { it > 0L }
+            val orderAmt = parseOptionalMinor(cell(row, orderAmtCol), defaultCurrency)
+            val gross = confirmedAmt ?: orderAmt ?: MoneyMath.calcGrossMinor(qty, nav, defaultCurrency)
             val fee = parseOptionalMinor(cell(row, feeCol), defaultCurrency) ?: 0L
-            val rawType = cell(row, typeCol)
+            val divMode = cell(row, divModeCol)
 
             val eventType = when {
                 containsAny(rawType, "红利再投", "份额分红") -> "DRIP"
-                containsAny(rawType, "分红", "派息", "收益发放") -> "DIVIDEND"
-                containsAny(rawType, "赎回", "卖出", "取出") -> "SELL"
+                containsAny(rawType, "分红", "派息", "收益发放") ->
+                    if (containsAny(divMode, "红利再投", "份额分红")) "DRIP" else "DIVIDEND"
+                containsAny(rawType, "赎回", "卖出", "取出", "计划卖出", "快速取出", "普通取出") -> "SELL"
                 containsAny(rawType, "份额确认", "申购确认", "定投确认") -> "FUND_SUBSCRIBE_CONFIRM"
                 containsAny(rawType, "申购扣款", "申购申请") -> "FUND_SUBSCRIBE_PENDING"
-                containsAny(rawType, "申购", "定投", "买入", "认购") -> {
-                    // Redline #7: NEVER fabricate confirmed shares when pending!
-                    if (containsAny(status, "待确认", "确认中", "在途", "已扣款", "受理") || qty <= 0L) {
+                containsAny(rawType, "申购", "定投", "买入", "认购", "计划买入", "一键买入") -> {
+                    // Redline #7 + Section D.2: NEVER fabricate confirmed shares when pending,
+                    // and NEVER let metadata column 分红方式=红利再投 override 买入/申购/定投!
+                    if (containsAny(status, "待确认", "确认中", "处理中", "在途", "已扣款", "受理") || qty <= 0L) {
                         "FUND_SUBSCRIBE_PENDING"
                     } else {
                         "FUND_SUBSCRIBE_CONFIRM"

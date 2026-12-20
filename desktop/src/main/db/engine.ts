@@ -403,8 +403,13 @@ export class SqliteEngine {
         openedDb.exec('PRAGMA synchronous = FULL;')
       }
       try {
-        // Cap SQLite page cache to ~16 MiB per connection to keep idle RSS lean.
+        // Cap SQLite page cache (~16 MiB), keep temp tables in RAM, and bound WAL growth.
         openedDb.exec('PRAGMA cache_size = -16000;')
+        openedDb.exec('PRAGMA temp_store = MEMORY;')
+        if (!this.readOnly && dbPath !== ':memory:') {
+          openedDb.exec('PRAGMA wal_autocheckpoint = 1000;')
+          openedDb.exec('PRAGMA journal_size_limit = 8388608;')
+        }
       } catch {
         // Non-fatal on restricted/mock connections
       }

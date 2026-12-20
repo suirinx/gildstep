@@ -24,6 +24,7 @@ import type { TestSyncConnectionResult } from '../../shared/types/ipc'
 import { generateQrMatrix } from '../../shared/engine/qrMatrix'
 import { buildMobilePairingUri } from '../../shared/engine/mobileSyncCodec'
 import type { FolioStoragePaths, SqliteEngine } from '../db/engine'
+import { DbEngineError } from '../db/engine'
 import {
   isSafeStorageAvailableSync,
   safeStorageDecryptSync,
@@ -38,6 +39,7 @@ import {
   FolderTransport,
   GoogleDriveOAuth,
   GoogleDriveTransport,
+  S3CompatibleTransport,
   SYNC_GDRIVE_SESSION_PARTITION,
   SYNC_WEBDAV_SESSION_PARTITION,
   SyncHttpServer,
@@ -46,17 +48,21 @@ import {
   createEphemeralSecretProtector,
   createGildstepSyncEngine,
   createSqliteSecretSlotStore,
+  detectLocalCloudFolders,
   migrateGoogleDriveByoProject,
   planTailscaleSyncHost,
   probeTailscaleServeStatus,
   probeTailscaleStatus,
   redactTailscaleStatusForLog,
+  validateS3BucketName,
   type ConflictResolutionDecision,
+  type DetectedCloudFolder,
   type DevicePairingQrPayload,
   type GildstepSyncEngineBundle,
   type GoogleDriveByoMigrationResult,
   type LocalSecretProtector,
   type PolicyFetchFn,
+  type S3AddressingStyle,
   type SyncConflictRecord,
   type SyncRunSummary,
   type SyncTransportId,
@@ -71,6 +77,7 @@ import {
   computeWebDavDeliveryScope
 } from '../services/sync/NetworkPolicies'
 
+export const SYNC_S3_SESSION_PARTITION = 'persist:sync-s3' as const
 export { SYNC_GDRIVE_SESSION_PARTITION, SYNC_WEBDAV_SESSION_PARTITION }
 
 export const SYNC_V1_CHANNELS = {
@@ -90,6 +97,30 @@ export const SYNC_V1_CHANNELS = {
   CLEAR_GDRIVE_BYO: 'syncV1:clearGdriveByo',
   MIGRATE_GDRIVE_BYO: 'syncV1:migrateGdriveByo'
 } as const
+
+export interface DesktopS3ConfigRecord {
+  enabled: boolean
+  endpointUrl: string
+  region: string
+  bucket: string
+  prefix: string
+  addressingStyle: S3AddressingStyle
+  accessKeyId: string
+  hasSecretAccessKey: boolean
+  safeStorageAvailable: boolean
+}
+
+export interface SaveDesktopS3ConfigInput {
+  enabled?: boolean
+  endpointUrl?: string
+  region?: string
+  bucket?: string
+  prefix?: string
+  addressingStyle?: S3AddressingStyle
+  accessKeyId?: string
+  secretAccessKey?: string
+  clearSecretAccessKey?: boolean
+}
 
 export interface SyncDestinationProgress {
   id: string
@@ -148,6 +179,13 @@ interface PersistedDesktopSyncConfig {
   tailscalePreferredMode: 'serve_https' | 'direct_ip'
   tailscalePeerUrl: string | null
   tailscalePeerPubKeyB64: string | null
+  s3Enabled: boolean
+  s3EndpointUrl: string
+  s3Region: string
+  s3Bucket: string
+  s3Prefix: string
+  s3AddressingStyle: S3AddressingStyle
+  s3AccessKeyId: string
 }
 
 const DEFAULT_SYNC_CONFIG: PersistedDesktopSyncConfig = {
@@ -164,7 +202,14 @@ const DEFAULT_SYNC_CONFIG: PersistedDesktopSyncConfig = {
   autoPublishMobileProjection: false,
   tailscalePreferredMode: 'direct_ip',
   tailscalePeerUrl: null,
-  tailscalePeerPubKeyB64: null
+  tailscalePeerPubKeyB64: null,
+  s3Enabled: false,
+  s3EndpointUrl: '',
+  s3Region: 'auto',
+  s3Bucket: '',
+  s3Prefix: '',
+  s3AddressingStyle: 'path',
+  s3AccessKeyId: ''
 }
 
 export function createElectronSecretProtector(
@@ -218,10 +263,12 @@ export interface DesktopSyncRuntimeOptions {
   safeStorage?: SafeStorageLike | null
   gdriveSession?: ElectronSessionLike | null
   webdavSession?: ElectronSessionLike | null
+  s3Session?: ElectronSessionLike | null
   initialProxyConfig?: ProxyConfig
   getEngine: () => SqliteEngine | null
   isLocked: () => boolean
   isDbReadOnly: () => boolean
+  isDemoMode?: () => boolean
   nowProvider?: () => Date
   onSafeLog?: (event: string, code?: string) => void
   onTelemetryEvent?: (ev: { kind: 'sync_error'; code: string; source: string; count?: number }) => void
@@ -232,13 +279,16 @@ export class DesktopSyncRuntime {
   private readonly securityDir: string
   private readonly configPath: string
   private readonly webdavSecretPath: string
+  private readonly s3SecretPath: string
   private readonly storagePaths: FolioStoragePaths
   private readonly safeStorage: SafeStorageLike | null
   private readonly gdriveSession: ElectronSessionLike | null
   private readonly webdavSession: ElectronSessionLike | null
+  private readonly s3Session: ElectronSessionLike | null
   private readonly getEngine: () => SqliteEngine | null
   private readonly isLocked: () => boolean
   private readonly isDbReadOnly: () => boolean
+  private readonly isDemoMode: () => boolean
   private readonly nowProvider: () => Date
   private readonly onSafeLog?: (event: string, code?: string) => void
   private onTelemetryEvent?: DesktopSyncRuntimeOptions['onTelemetryEvent']
@@ -268,13 +318,16 @@ export class DesktopSyncRuntime {
     this.securityDir = options.securityDir
     this.configPath = path.join(this.securityDir, 'sync-v1-config.json')
     this.webdavSecretPath = path.join(this.securityDir, 'sync-webdav.bin')
+    this.s3SecretPath = path.join(this.securityDir, 's3-secret.enc.bin')
     this.storagePaths = options.storagePaths
     this.safeStorage = options.safeStorage ?? null
     this.gdriveSession = options.gdriveSession ?? null
     this.webdavSession = options.webdavSession ?? null
+    this.s3Session = options.s3Session ?? null
     this.getEngine = options.getEngine
     this.isLocked = options.isLocked
     this.isDbReadOnly = options.isDbReadOnly
+    this.isDemoMode = options.isDemoMode ?? (() => false)
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.onSafeLog = options.onSafeLog
     this.onTelemetryEvent = options.onTelemetryEvent
@@ -362,6 +415,44 @@ export class DesktopSyncRuntime {
     }
   }
 
+  private assertNotDemoSyncBlocked(): void {
+    if (this.isDemoMode()) {
+      throw new DbEngineError(
+        'DEMO_MODE_SYNC_BLOCKED',
+        'Cross-device sync is hard-blocked while in Demo Sandbox Mode.'
+      )
+    }
+  }
+
+  private readS3SecretAccessKey(): string | null {
+    if (!fs.existsSync(this.s3SecretPath)) return null
+    if (!isSafeStorageAvailableSync(this.safeStorage) || !this.safeStorage) return null
+    try {
+      const sealed = fs.readFileSync(this.s3SecretPath)
+      const plain = safeStorageDecryptSync(this.safeStorage, sealed).trim()
+      return plain.length > 0 ? plain : null
+    } catch {
+      return null
+    }
+  }
+
+  private persistS3SecretAccessKey(secretAccessKey: string): void {
+    if (!isSafeStorageAvailableSync(this.safeStorage) || !this.safeStorage) {
+      throw new Error('OS safeStorage unavailable; refusing to persist S3 secretAccessKey in plaintext')
+    }
+    fs.mkdirSync(this.securityDir, { recursive: true })
+    const encrypted = safeStorageEncryptSync(this.safeStorage, secretAccessKey)
+    const tmpPath = `${this.s3SecretPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+    fs.writeFileSync(tmpPath, encrypted)
+    fs.renameSync(tmpPath, this.s3SecretPath)
+  }
+
+  private clearS3SecretAccessKey(): void {
+    if (fs.existsSync(this.s3SecretPath)) {
+      fs.unlinkSync(this.s3SecretPath)
+    }
+  }
+
   private clearWebdavDestinationError(bindingKey: string | null | undefined): void {
     if (!bindingKey || !this.boundEngine || !this.boundEngine.isOpen() || this.boundEngine.isFrozenReadOnly()) {
       return
@@ -423,6 +514,7 @@ export class DesktopSyncRuntime {
             : 'windows',
       protector,
       isLocked: this.isLocked,
+      isDemoMode: this.isDemoMode,
       nowProvider: this.nowProvider,
       onStateMaterialized: () => {
         this.onStateMaterializedCallback?.()
@@ -621,11 +713,45 @@ export class DesktopSyncRuntime {
     } else {
       bundle.coordinator.unregisterTransport('tailscale')
     }
+
+    if (
+      this.config.s3Enabled &&
+      this.config.s3EndpointUrl.trim() &&
+      this.config.s3Bucket.trim() &&
+      this.config.s3AccessKeyId.trim()
+    ) {
+      const secretAccessKey = this.readS3SecretAccessKey()
+      if (secretAccessKey) {
+        try {
+          bundle.coordinator.registerTransport(
+            new S3CompatibleTransport({
+              endpointUrl: this.config.s3EndpointUrl.trim(),
+              region: this.config.s3Region.trim() || 'auto',
+              bucket: this.config.s3Bucket.trim(),
+              prefix: this.config.s3Prefix.trim(),
+              addressingStyle:
+                this.config.s3AddressingStyle === 'virtual_host' ? 'virtual_host' : 'path',
+              accessKeyId: this.config.s3AccessKeyId.trim(),
+              secretAccessKey,
+              ledgerId,
+              fetchFn: buildSessionFetch(this.s3Session),
+              nowProvider: this.nowProvider
+            })
+          )
+        } catch {
+          bundle.coordinator.unregisterTransport('s3_compatible')
+        }
+      } else {
+        bundle.coordinator.unregisterTransport('s3_compatible')
+      }
+    } else {
+      bundle.coordinator.unregisterTransport('s3_compatible')
+    }
   }
 
   public async updateProxyConfig(proxyConfig: ProxyConfig): Promise<void> {
     const electronProxy = toElectronProxyConfig(proxyConfig)
-    const sessions = [this.gdriveSession, this.webdavSession].filter(
+    const sessions = [this.gdriveSession, this.webdavSession, this.s3Session].filter(
       (s): s is ElectronSessionLike => Boolean(s)
     )
     if (sessions.length === 0) {
@@ -663,7 +789,7 @@ export class DesktopSyncRuntime {
    * Debounces a silent background sync push whenever sync is enabled and unlocked.
    */
   public notifyLocalLedgerMutated(): void {
-    if (this.isProxyBlocked()) return
+    if (this.isProxyBlocked() || this.isDemoMode()) return
     if (this.mutationSyncTimer) {
       clearTimeout(this.mutationSyncTimer)
     }
@@ -766,6 +892,9 @@ export class DesktopSyncRuntime {
           break
         case 'folder_saf':
           label = this.config.folderPath ? `Sync Folder (${path.basename(this.config.folderPath)})` : 'Sync Folder'
+          break
+        case 's3_compatible':
+          label = this.config.s3Bucket ? `S3 (${this.config.s3Bucket})` : 'S3-Compatible Storage'
           break
       }
       return {
@@ -896,6 +1025,7 @@ export class DesktopSyncRuntime {
     transportId?: SyncTransportId,
     expectedDeliveryScope?: string
   ): Promise<SyncRunSummary[]> {
+    this.assertNotDemoSyncBlocked()
     const bundle = this.getBundle()
     if (!bundle) {
       throw new Error('Sync engine unavailable while database is closed or read-only')
@@ -951,6 +1081,7 @@ export class DesktopSyncRuntime {
     passphrase: string
     revokedDeviceId: string
   }): Promise<{ newKeyEpoch: number; revokedDeviceId: string }> {
+    this.assertNotDemoSyncBlocked()
     const bundle = this.getBundle()
     if (!bundle) {
       throw new Error('Sync engine unavailable')
@@ -1010,6 +1141,7 @@ export class DesktopSyncRuntime {
     mode: 'serve_https' | 'direct_ip' | 'lan_fallback'
     ctPrivacyWarning: string | null
   }> {
+    this.assertNotDemoSyncBlocked()
     const bundle = this.getBundle()
     if (!bundle) {
       throw new Error('Sync engine unavailable')
@@ -1133,6 +1265,7 @@ export class DesktopSyncRuntime {
     clientId: string
     clientSecret: string
   }): DesktopSyncV1Status['googleDrive'] {
+    this.assertNotDemoSyncBlocked()
     const oauth = this.getGoogleDriveOAuth()
     if (!oauth) {
       throw new Error('Database engine must be open to store DPAPI-sealed Google Drive credentials')
@@ -1143,6 +1276,7 @@ export class DesktopSyncRuntime {
   }
 
   public clearGoogleDriveByoCredentials(): DesktopSyncV1Status['googleDrive'] {
+    this.assertNotDemoSyncBlocked()
     const oauth = this.getGoogleDriveOAuth()
     oauth?.clearByoCredentials()
     oauth?.clearTokens()
@@ -1156,6 +1290,7 @@ export class DesktopSyncRuntime {
     recoveryPassphrase: string
     includeDriveFileScope?: boolean
   }): Promise<GoogleDriveByoMigrationResult> {
+    this.assertNotDemoSyncBlocked()
     const bundle = this.getBundle()
     const oauth = this.getGoogleDriveOAuth()
     const engine = this.getEngine()
@@ -1214,6 +1349,143 @@ export class DesktopSyncRuntime {
     this.refreshRegisteredTransports()
     this.onSafeLog?.('sync_gdrive_byo_migrated', 'ok')
     return result
+  }
+
+  public getS3Config(): DesktopS3ConfigRecord {
+    return {
+      enabled: this.config.s3Enabled,
+      endpointUrl: this.config.s3EndpointUrl,
+      region: this.config.s3Region || 'auto',
+      bucket: this.config.s3Bucket,
+      prefix: this.config.s3Prefix,
+      addressingStyle: this.config.s3AddressingStyle === 'virtual_host' ? 'virtual_host' : 'path',
+      accessKeyId: this.config.s3AccessKeyId,
+      hasSecretAccessKey: fs.existsSync(this.s3SecretPath),
+      safeStorageAvailable: isSafeStorageAvailableSync(this.safeStorage)
+    }
+  }
+
+  public saveS3Config(input: SaveDesktopS3ConfigInput): DesktopS3ConfigRecord {
+    this.assertNotDemoSyncBlocked()
+    const nextAddressingStyle: S3AddressingStyle =
+      input.addressingStyle !== undefined
+        ? input.addressingStyle === 'virtual_host'
+          ? 'virtual_host'
+          : 'path'
+        : this.config.s3AddressingStyle
+    if (input.endpointUrl !== undefined) {
+      const trimmed = input.endpointUrl.trim()
+      if (trimmed) {
+        assertPolicyOutboundUrl('S3CompatiblePolicy', trimmed)
+      }
+      this.config.s3EndpointUrl = trimmed.replace(/\/+$/, '')
+    }
+    if (input.region !== undefined) {
+      this.config.s3Region = input.region.trim() || 'auto'
+    }
+    if (input.bucket !== undefined) {
+      const bucket = input.bucket.trim()
+      if (bucket && !validateS3BucketName(bucket, nextAddressingStyle)) {
+        throw new Error('Invalid S3 bucket name for selected addressing style')
+      }
+      this.config.s3Bucket = bucket
+    }
+    if (input.prefix !== undefined) {
+      this.config.s3Prefix = input.prefix.trim()
+    }
+    if (input.addressingStyle !== undefined) {
+      this.config.s3AddressingStyle = nextAddressingStyle
+    }
+    if (input.accessKeyId !== undefined) {
+      this.config.s3AccessKeyId = input.accessKeyId.trim()
+    }
+    if (input.enabled !== undefined) {
+      this.config.s3Enabled = input.enabled
+    }
+    if (input.clearSecretAccessKey) {
+      this.clearS3SecretAccessKey()
+    } else if (typeof input.secretAccessKey === 'string' && input.secretAccessKey.trim()) {
+      this.persistS3SecretAccessKey(input.secretAccessKey.trim())
+    }
+    this.persistConfig()
+    this.refreshRegisteredTransports()
+    return this.getS3Config()
+  }
+
+  public clearS3Config(): DesktopS3ConfigRecord {
+    this.assertNotDemoSyncBlocked()
+    this.clearS3SecretAccessKey()
+    this.config.s3Enabled = false
+    this.config.s3EndpointUrl = ''
+    this.config.s3Bucket = ''
+    this.config.s3Prefix = ''
+    this.config.s3AccessKeyId = ''
+    this.persistConfig()
+    this.refreshRegisteredTransports()
+    return this.getS3Config()
+  }
+
+  public async testS3Connection(): Promise<TestSyncConnectionResult> {
+    this.assertNotDemoSyncBlocked()
+    const bundle = this.getBundle()
+    this.refreshRegisteredTransports()
+    let transport = bundle?.coordinator.getRegisteredTransport('s3_compatible') ?? null
+    if (!transport) {
+      // Allow testing valid saved S3 credentials even when `s3Enabled` is not yet toggled on
+      const secretAccessKey = this.readS3SecretAccessKey()
+      const endpointUrl = this.config.s3EndpointUrl.trim()
+      const bucket = this.config.s3Bucket.trim()
+      const accessKeyId = this.config.s3AccessKeyId.trim()
+      if (endpointUrl && bucket && accessKeyId && secretAccessKey) {
+        try {
+          transport = new S3CompatibleTransport({
+            endpointUrl,
+            region: this.config.s3Region.trim() || 'auto',
+            bucket,
+            prefix: this.config.s3Prefix.trim(),
+            addressingStyle:
+              this.config.s3AddressingStyle === 'virtual_host' ? 'virtual_host' : 'path',
+            accessKeyId,
+            secretAccessKey,
+            ledgerId: bundle?.identity.ledgerId ?? 'test-connection-probe',
+            fetchFn: buildSessionFetch(this.s3Session),
+            nowProvider: this.nowProvider
+          })
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : String(err),
+            remoteRevision: null
+          }
+        }
+      }
+    }
+    if (!transport) {
+      return {
+        ok: false,
+        message: 'Configure HTTPS S3 endpoint, bucket, accessKeyId, and secretAccessKey first',
+        remoteRevision: null
+      }
+    }
+    try {
+      await transport.connect()
+      await transport.disconnect()
+      return {
+        ok: true,
+        message: 'S3-compatible encrypted vault connected cleanly',
+        remoteRevision: bundle?.keyManager.activeKeyEpoch ?? 1
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+        remoteRevision: null
+      }
+    }
+  }
+
+  public detectCloudFolders(): DetectedCloudFolder[] {
+    return detectLocalCloudFolders()
   }
 
   // -------------------------------------------------------------------------
@@ -1302,6 +1574,7 @@ export class DesktopSyncRuntime {
       autoPublishMobileProjection: boolean
     }>
   ): Promise<SyncMirrorSettingsRecord> {
+    this.assertNotDemoSyncBlocked()
     const previousBindingKey = this.config.webdavCredentialBindingKey
     const previousBaseUrl = this.computeWebdavBaseUrl()
     const previousUsername = this.config.webdavUsername
@@ -1380,6 +1653,7 @@ export class DesktopSyncRuntime {
     mode?: SyncMirrorMode
     folderPath?: string
   }): Promise<TestSyncConnectionResult> {
+    this.assertNotDemoSyncBlocked()
     const mode = input?.mode ?? this.config.mode
     if (mode === 'folder') {
       const target = (input?.folderPath ?? this.config.folderPath).trim()
@@ -1424,6 +1698,7 @@ export class DesktopSyncRuntime {
   }
 
   public async pushLegacyNow(): Promise<SyncPushResult> {
+    this.assertNotDemoSyncBlocked()
     const mode = this.config.mode
     const transportId: SyncTransportId = mode === 'webdav' ? 'webdav' : 'folder_saf'
     const summaries = await this.syncNow(transportId)
@@ -1457,6 +1732,7 @@ export class DesktopSyncRuntime {
   }
 
   public async pullLegacyVerifyOrSync(): Promise<SyncPullResult> {
+    this.assertNotDemoSyncBlocked()
     const mode = this.config.mode
     const transportId: SyncTransportId = mode === 'webdav' ? 'webdav' : 'folder_saf'
     const summaries = await this.syncNow(transportId)
@@ -1532,6 +1808,7 @@ export class DesktopSyncRuntime {
   }
 
   public async startLegacyLanServer(input?: { port?: number }): Promise<LanSyncStatus> {
+    this.assertNotDemoSyncBlocked()
     const res = await this.startTailscalePairing({
       preferredMode: 'direct_ip',
       port: input?.port ?? 0

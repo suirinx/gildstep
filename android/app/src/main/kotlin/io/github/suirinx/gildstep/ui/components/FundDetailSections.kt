@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -15,16 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CompareArrows
-import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -197,7 +189,7 @@ fun FundDetailExtendedSections(
                         color = colors.inkMuted,
                     )
                 }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.accent)
+                Icon(GildstepIcons.ChevronRight, contentDescription = null, tint = colors.accent)
             }
         }
 
@@ -460,7 +452,7 @@ fun FundDetailExtendedSections(
                         border = BorderStroke(1.dp, colors.borderStrong),
                     ) {
                         Icon(
-                            imageVector = if (showQuarterHistory) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = if (showQuarterHistory) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -479,7 +471,7 @@ fun FundDetailExtendedSections(
                             contentColor = colors.onAccent,
                         ),
                     ) {
-                        Icon(Icons.Rounded.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(GildstepIcons.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(if (isZh) "对比(最多10只)" else "Compare (≤10)", maxLines = 1)
                     }
@@ -576,7 +568,7 @@ fun FundDetailExtendedSections(
                             modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Refresh,
+                                imageVector = GildstepIcons.Refresh,
                                 contentDescription = if (isZh) "刷新申购限额" else "Refresh quota",
                                 tint = colors.accent,
                             )
@@ -587,7 +579,7 @@ fun FundDetailExtendedSections(
                                 modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (isQuotaWatched) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                    imageVector = if (isQuotaWatched) GildstepIcons.NotificationsActive else GildstepIcons.NotificationsNone,
                                     contentDescription = if (isZh) "额度提醒" else "Quota alert",
                                     tint = if (isQuotaWatched) colors.accent else colors.inkMuted,
                                 )
@@ -693,7 +685,7 @@ fun FundDetailExtendedSections(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.EventRepeat, contentDescription = null, tint = colors.accent)
+                        Icon(GildstepIcons.EventRepeat, contentDescription = null, tint = colors.accent)
                         Column {
                             Text(
                                 text = "${fundSipPlan.frequency} · ${if (isZh) "下次扣款" else "Next"} ${fundSipPlan.nextRunDate}",
@@ -739,7 +731,7 @@ fun FundDetailExtendedSections(
             border = BorderStroke(1.dp, colors.accentBorder),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
         ) {
-            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(GildstepIcons.Share, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(if (isZh) "生成隐私安全基金卡片" else "Privacy-Safe Fund Share Card")
         }

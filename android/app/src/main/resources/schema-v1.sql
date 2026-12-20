@@ -934,13 +934,29 @@ CREATE TABLE IF NOT EXISTS sync_checkpoint_acks (
 -- Non-secret transport settings ONLY (credentials/tokens strictly live in OS DPAPI / Android Keystore)
 CREATE TABLE IF NOT EXISTS sync_transport_configs (
   transport_id TEXT PRIMARY KEY CHECK (transport_id IN (
-    'google_drive', 'tailscale', 'lan', 'webdav', 'folder_saf'
+    'google_drive', 'tailscale', 'lan', 'webdav', 'folder_saf', 's3_compatible'
   )),
   enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
   config_json TEXT NOT NULL DEFAULT '{}',
   last_sync_at TEXT,
   last_status TEXT NOT NULL DEFAULT 'idle',
   last_error_code TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- Synced AI Weekly Briefs (non-economic LWW envelope, <= 64 KiB, sanitized plaintext)
+CREATE TABLE IF NOT EXISTS ai_weekly_briefs (
+  brief_id TEXT PRIMARY KEY,
+  schema_version TEXT NOT NULL DEFAULT 'ai_weekly_brief_v1',
+  generated_at TEXT NOT NULL,
+  locale TEXT NOT NULL DEFAULT 'zh-CN',
+  source_device TEXT NOT NULL,
+  period_label TEXT NOT NULL,
+  audit_issue_count INTEGER NOT NULL DEFAULT 0 CHECK (audit_issue_count >= 0),
+  rebalance_drift_max_bps INTEGER NOT NULL DEFAULT 0 CHECK (rebalance_drift_max_bps >= 0),
+  upcoming_earnings_count INTEGER NOT NULL DEFAULT 0 CHECK (upcoming_earnings_count >= 0),
+  headline TEXT NOT NULL,
+  envelope_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 
@@ -1000,6 +1016,7 @@ CREATE INDEX IF NOT EXISTS idx_sync_inbox_actor_seq ON sync_inbox(actor_id, acto
 CREATE INDEX IF NOT EXISTS idx_sync_inbox_batch ON sync_inbox(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status_bucket ON sync_conflicts(status, bucket_type, bucket_key);
 CREATE INDEX IF NOT EXISTS idx_trusted_devices_status ON trusted_devices(status);
+CREATE INDEX IF NOT EXISTS idx_ai_weekly_briefs_generated ON ai_weekly_briefs(generated_at DESC);
 
 -- =============================================================================
 -- SECTION B: REBUILDABLE MARKET CACHE DATABASE (NEVER SYNCED)

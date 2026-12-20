@@ -275,7 +275,7 @@ class DisclosureDirectoryService(
             institution = institution,
             latestFilingDate = latest.filingDate,
             latestReportPeriod = latest.reportDate,
-            priorReportPeriod = if (priorRows != null) prior?.reportDate else null,
+            priorReportPeriod = if (priorRows != null) prior.reportDate else null,
             latestRows = latestRows,
             priorRows = priorRows,
             filingUrl = filingIndexUrl,
@@ -1177,10 +1177,11 @@ class DisclosureDirectoryService(
         }
 
         // R6-12: Missing/empty prior quarter MUST mark comparison unavailable (NEVER mark everything NEW!)
-        val canCompare = !priorRows.isNullOrEmpty()
+        val nonEmptyPrior = priorRows?.takeIf { it.isNotEmpty() }
+        val canCompare = nonEmptyPrior != null
         val totalLatest = latestRows.sumOf { it.valueThousandsUsd }.coerceAtLeast(1L)
-        val totalPrior = if (canCompare) priorRows!!.sumOf { it.valueThousandsUsd }.coerceAtLeast(1L) else 0L
-        val priorByCusip = if (canCompare) priorRows!!.associateBy { it.cusip.uppercase() } else emptyMap()
+        val totalPrior = nonEmptyPrior?.sumOf { it.valueThousandsUsd }?.coerceAtLeast(1L) ?: 0L
+        val priorByCusip = nonEmptyPrior?.associateBy { it.cusip.uppercase() } ?: emptyMap()
         val latestCusips = hashSetOf<String>()
 
         var newCount = 0
@@ -1241,8 +1242,8 @@ class DisclosureDirectoryService(
             )
         }.toMutableList()
 
-        if (canCompare && totalPrior > 0L) {
-            for (p in priorRows!!) {
+        if (nonEmptyPrior != null && totalPrior > 0L) {
+            for (p in nonEmptyPrior) {
                 if (p.cusip.uppercase() !in latestCusips) {
                     exitCount += 1
                     val pw = ((p.valueThousandsUsd.toDouble() / totalPrior.toDouble()) * 10_000.0).roundToInt()

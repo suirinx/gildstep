@@ -76,12 +76,27 @@ class GildstepLedgerDbHelper(
 
     internal var projectBrokerResolutionInTx: ((String, String) -> Unit)? = null
 
+    /**
+     * When non-null (Physically Isolated Demo Sandbox Mode), ALL repository reads/writes
+     * route transparently to `gildstep_demo.db` while the real `gildstep_ledger.db` stays closed & untouched!
+     */
+    @Volatile
+    internal var demoDelegate: GildstepLedgerDbHelper? = null
+
+    override fun getWritableDatabase(): SQLiteDatabase =
+        demoDelegate?.writableDatabase ?: super.getWritableDatabase()
+
+    override fun getReadableDatabase(): SQLiteDatabase =
+        demoDelegate?.readableDatabase ?: super.getReadableDatabase()
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
         db.setForeignKeyConstraintsEnabled(true)
         db.rawQuery("PRAGMA synchronous = FULL", null).use { it.moveToFirst() }
         db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() }
+        db.rawQuery("PRAGMA cache_size = -8192", null).use { it.moveToFirst() }
+        db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -105,6 +120,7 @@ class GildstepLedgerDbHelper(
         super.onOpen(db)
         if (!db.isReadOnly) {
             ensureDcaPlansSchemaCompatible(db)
+            ensureV14SchemaCompatible(db)
             ensureBrokerAliases(db)
             stageLocalBrokerDecisions(db)
         }
@@ -134,7 +150,40 @@ class GildstepLedgerDbHelper(
     }
 
     // Keep the original v1 table and wire aliases. Only the local lookup key is event-typed.
+    // Performance optimization (#372): Skip write transaction on warm boots when sentinel is present
+    // AND read-only scan confirms zero orphan/legacy alias rows need migration.
     private fun ensureBrokerAliases(db: SQLiteDatabase) {
+        val sentinelReady = runCatching {
+            db.rawQuery(
+                "SELECT value_json FROM app_meta WHERE key = 'broker_aliases_v2_ready'",
+                null,
+            ).use { c -> c.moveToFirst() && c.getString(0) == "1" }
+        }.getOrDefault(false)
+
+        if (sentinelReady) {
+            val tablesPresent = runCatching {
+                db.rawQuery(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('broker_id_aliases', 'broker_pending_aliases')",
+                    null,
+                ).use { c -> c.moveToFirst() && c.getInt(0) == 2 }
+            }.getOrDefault(false)
+            if (tablesPresent) {
+                val needsCleanup = runCatching {
+                    db.rawQuery(
+                        """
+                        SELECT 1 FROM broker_id_aliases
+                        WHERE event_id NOT IN (SELECT id FROM ledger_events)
+                           OR instr(alias_key, '|') = 0
+                           OR instr(alias_key, ':') BETWEEN 1 AND instr(alias_key, '|') - 1
+                        LIMIT 1
+                        """.trimIndent(),
+                        null,
+                    ).use { it.moveToFirst() }
+                }.getOrDefault(true)
+                if (!needsCleanup) return
+            }
+        }
+
         db.transaction {
             db.execSQL(
                 """
@@ -180,6 +229,80 @@ class GildstepLedgerDbHelper(
                 """.trimIndent(),
             )
             db.execSQL("DELETE FROM broker_id_aliases WHERE instr(alias_key, '|') = 0 OR instr(alias_key, ':') BETWEEN 1 AND instr(alias_key, '|') - 1")
+            db.execSQL(
+                "INSERT OR REPLACE INTO app_meta(key, value_json, updated_at) VALUES ('broker_aliases_v2_ready', '1', ?)",
+                arrayOf(Instant.now().toString()),
+            )
+        }
+    }
+
+    /**
+     * Non-destructive idempotent v1.4 upgrade ensuring `ai_weekly_briefs` exists and
+     * `sync_transport_configs` accepts `'s3_compatible'` on ledgers created in v1.0–v1.3.
+     */
+    private fun ensureV14SchemaCompatible(db: SQLiteDatabase) {
+        val hasBriefsTable = db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_weekly_briefs'",
+            null,
+        ).use { it.moveToFirst() }
+        val transportDdl = db.rawQuery(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sync_transport_configs'",
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+        val hasS3Transport = transportDdl.isBlank() || transportDdl.contains("s3_compatible", ignoreCase = true)
+
+        if (hasBriefsTable && hasS3Transport) return
+
+        db.transaction {
+            if (!hasBriefsTable) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ai_weekly_briefs (
+                      brief_id TEXT PRIMARY KEY,
+                      schema_version TEXT NOT NULL DEFAULT 'ai_weekly_brief_v1',
+                      generated_at TEXT NOT NULL,
+                      locale TEXT NOT NULL DEFAULT 'zh-CN',
+                      source_device TEXT NOT NULL,
+                      period_label TEXT NOT NULL,
+                      audit_issue_count INTEGER NOT NULL DEFAULT 0 CHECK (audit_issue_count >= 0),
+                      rebalance_drift_max_bps INTEGER NOT NULL DEFAULT 0 CHECK (rebalance_drift_max_bps >= 0),
+                      upcoming_earnings_count INTEGER NOT NULL DEFAULT 0 CHECK (upcoming_earnings_count >= 0),
+                      headline TEXT NOT NULL,
+                      envelope_json TEXT NOT NULL,
+                      updated_at TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_weekly_briefs_generated ON ai_weekly_briefs(generated_at DESC)")
+            }
+            if (!hasS3Transport) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_transport_configs__v14_migrated (
+                      transport_id TEXT PRIMARY KEY CHECK (transport_id IN (
+                        'google_drive', 'tailscale', 'lan', 'webdav', 'folder_saf', 's3_compatible'
+                      )),
+                      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+                      config_json TEXT NOT NULL DEFAULT '{}',
+                      last_sync_at TEXT,
+                      last_status TEXT NOT NULL DEFAULT 'idle',
+                      last_error_code TEXT,
+                      updated_at TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO sync_transport_configs__v14_migrated (
+                      transport_id, enabled, config_json, last_sync_at, last_status, last_error_code, updated_at
+                    )
+                    SELECT transport_id, enabled, config_json, last_sync_at, last_status, last_error_code, updated_at
+                    FROM sync_transport_configs
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE sync_transport_configs")
+                db.execSQL("ALTER TABLE sync_transport_configs__v14_migrated RENAME TO sync_transport_configs")
+            }
         }
     }
 

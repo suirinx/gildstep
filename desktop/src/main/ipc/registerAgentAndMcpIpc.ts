@@ -54,10 +54,7 @@ import { createVerifiedBackup } from '../db/backup'
 import { getProfileAutoBackupDir, type FolioStoragePaths, type SqliteEngine } from '../db/engine'
 import type { DomainRepositories } from '../db/repositories'
 import { GuardIpcError, type GuardedIpcContext } from '../security/guard'
-import {
-  AgentFeatureDisabledError,
-  AgentFeatureEnhancementService
-} from '../services/agent/agentFeatureEnhancementService'
+import type { AgentFeatureEnhancementService } from '../services/agent/agentFeatureEnhancementService'
 import type { LocalAgentService } from '../services/agent/localAgentService'
 import type { RedactedWebhookService } from '../services/agent/redactedWebhookService'
 import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
@@ -88,7 +85,8 @@ export interface RegisterAgentAndMcpIpcDeps {
   markLedgerMutated: () => void
   assertNotFutureActualDate: (isoDate: string, label: string) => void
   localAgentService: LocalAgentService
-  redactedWebhookService: RedactedWebhookService
+  redactedWebhookService?: RedactedWebhookService
+  getRedactedWebhookService?: () => Promise<RedactedWebhookService>
   realtimeTranslationService?: RealtimeTranslationService | null
   nowProvider?: () => Date
   onSafeLog?: (event: string, code?: string) => void
@@ -144,7 +142,6 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
     markLedgerMutated,
     assertNotFutureActualDate,
     localAgentService,
-    redactedWebhookService,
     onSafeLog
   } = deps
   const nowProvider = deps.nowProvider ?? (() => new Date())
@@ -569,18 +566,24 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
   // 4. Zero-Amount Redacted Webhook Push & Post-Market Auto-Review Config
   // -------------------------------------------------------------------------
 
+  const getRedactedWebhookService = async (): Promise<RedactedWebhookService> => {
+    if (deps.redactedWebhookService) return deps.redactedWebhookService
+    if (deps.getRedactedWebhookService) return deps.getRedactedWebhookService()
+    throw new GuardIpcError('INTERNAL_ERROR', 'Redacted webhook service is not configured')
+  }
+
   register(
     IPC_CHANNELS.WEBHOOK_GET_CONFIG,
     {},
-    (): RedactedWebhookConfigRecord => redactedWebhookService.getConfig()
+    async (): Promise<RedactedWebhookConfigRecord> => (await getRedactedWebhookService()).getConfig()
   )
 
   register(
     IPC_CHANNELS.WEBHOOK_UPDATE_CONFIG,
     {},
-    (payload): RedactedWebhookConfigRecord => {
+    async (payload): Promise<RedactedWebhookConfigRecord> => {
       const parsed = updateRedactedWebhookConfigSchema.parse(payload)
-      const updated = redactedWebhookService.updateConfig(parsed)
+      const updated = (await getRedactedWebhookService()).updateConfig(parsed)
       if (parsed.autoPostMarketReview !== undefined) {
         try {
           localAgentService.updateConfig({ autoPostMarketReview: parsed.autoPostMarketReview })
@@ -597,7 +600,7 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
     IPC_CHANNELS.WEBHOOK_TEST,
     {},
     async (): Promise<RedactedWebhookSendResult> => {
-      const res = await redactedWebhookService.testRedactedWebhook()
+      const res = await (await getRedactedWebhookService()).testRedactedWebhook()
       onSafeLog?.('redacted_webhook_test', res.sent ? 'ok' : (res.errorCode ?? 'failed'))
       return res
     }
@@ -614,7 +617,7 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
             .listAccounts({ includeArchived: true })
             .flatMap((a) => [a.name, a.institution].filter((s): s is string => Boolean(s && s.trim())))
         : []
-      const res = await redactedWebhookService.sendRedactedBriefWebhook(
+      const res = await (await getRedactedWebhookService()).sendRedactedBriefWebhook(
         parsed as typeof parsed & Record<string, unknown>,
         forbiddenAccountNames
       )
@@ -628,8 +631,11 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
   //    + Opt-In Agent Handlers + RealtimeTranslation `setAiTranslate` Wiring
   // -------------------------------------------------------------------------
 
-  const getFeatureService = (): AgentFeatureEnhancementService => {
+  const getFeatureService = async (): Promise<AgentFeatureEnhancementService> => {
     const engine = requireHealthyEngine()
+    const { AgentFeatureEnhancementService } = await import(
+      '../services/agent/agentFeatureEnhancementService'
+    )
     return new AgentFeatureEnhancementService({
       engine,
       translationService: deps.realtimeTranslationService ?? null,
@@ -649,10 +655,11 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
 
   const runGatedFeature = async <T>(fn: (svc: AgentFeatureEnhancementService) => Promise<T>): Promise<T> => {
     try {
-      return await fn(getFeatureService())
+      return await fn(await getFeatureService())
     } catch (err) {
-      if (err instanceof AgentFeatureDisabledError) {
-        throw new GuardIpcError('VALIDATION_ERROR', `AGENT_FEATURE_DISABLED:${err.featureKey}`)
+      if (err instanceof Error && err.name === 'AgentFeatureDisabledError') {
+        const key = (err as Error & { featureKey?: string }).featureKey ?? 'unknown'
+        throw new GuardIpcError('VALIDATION_ERROR', `AGENT_FEATURE_DISABLED:${key}`)
       }
       throw err
     }
@@ -661,15 +668,15 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
   register(
     IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG,
     {},
-    (): AgentFeatureEnhancementConfig => getFeatureService().getFeatureConfig()
+    async (): Promise<AgentFeatureEnhancementConfig> => (await getFeatureService()).getFeatureConfig()
   )
 
   register(
     IPC_CHANNELS.AGENT_SET_FEATURE_CONFIG,
     { mutatesDb: true },
-    (payload): AgentFeatureEnhancementConfig => {
+    async (payload): Promise<AgentFeatureEnhancementConfig> => {
       const parsed = setAgentFeatureConfigSchema.parse(payload)
-      const updated = getFeatureService().setFeatureConfig(parsed)
+      const updated = (await getFeatureService()).setFeatureConfig(parsed)
       onSafeLog?.('agent_feature_config_updated', updated.enhancementsEnabled ? 'enabled' : 'disabled')
       return updated
     }
@@ -678,7 +685,8 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
   register(
     IPC_CHANNELS.AGENT_MARK_ONBOARDING_PROMPTED,
     { mutatesDb: true },
-    (): AgentFeatureEnhancementConfig => getFeatureService().markOnboardingPrompted()
+    async (): Promise<AgentFeatureEnhancementConfig> =>
+      (await getFeatureService()).markOnboardingPrompted()
   )
 
   register(

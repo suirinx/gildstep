@@ -33,7 +33,7 @@ const DESKTOP_ROOT = path.resolve(__dirname, '..')
 const DEFAULT_OUT_DIR = path.join(DESKTOP_ROOT, 'out')
 const DEFAULT_TIMEOUT_MS = 30_000
 const MODE = 'built_electron_bundle'
-const TOTAL_JOURNEYS = 5
+const TOTAL_JOURNEYS = 6
 
 const REQUIRED_BUILT_FILES = [
   path.join('main', 'index.js'),
@@ -1107,6 +1107,114 @@ async function main() {
     assertZeroRuntimeErrors('Journey 5 (PIN Setup -> Lock -> Unlock)')
     journeysPassed += 1
     log('Journey 5 passed.')
+
+    // -----------------------------------------------------------------------
+    // Journey 6 — v1.4.0 Deep Analytics, Strategy Tags, Cloud/S3 Overwrite Sync,
+    //             Direct API Key / Patrol & Isolated Demo Sandbox (zh-CN + en + Canary 8362517)
+    // -----------------------------------------------------------------------
+    log('Journey 6: verifying v1.4.0 Analytics, Strategy Tags, Sync Overwrite, AI Steward & Demo Sandbox...')
+    // 6A. Deep Investment Analytics + Privacy Canary 8362517 zero-leak
+    await waitForMainReady(win, 'returns', timeoutMs)
+    await win.locator('[data-testid="returns-tab-deep-analytics"]').click()
+    await win.locator('[data-testid="v14-deep-analytics-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="v14-twrr-benchmark-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+
+    await win.locator('[data-testid="v14-analytics-subtab-attribution"]').click()
+    await win.locator('[data-testid="v14-three-factor-attribution-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+
+    // Enable Privacy Mode and verify Canary 8362517 never leaks in 3-Factor Attribution, Dividend, or Stress Sandbox
+    await win.locator('[data-testid="titlebar-privacy-btn"]').click()
+    await win.locator('[data-testid="titlebar-privacy-active-pill"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const attrMaskedText = await win.locator('[data-testid="v14-three-factor-attribution-card"]').innerText()
+    assertCondition(
+      !attrMaskedText.replace(/[,\.\s]/g, '').includes(CANARY_DIGITS) && !UNMASKED_CURRENCY_RE.test(attrMaskedText),
+      `Privacy leak in v1.4 3-Factor Attribution: ${attrMaskedText.slice(0, 200)}`
+    )
+
+    await win.locator('[data-testid="v14-analytics-subtab-dividend"]').click()
+    await win.locator('[data-testid="v14-dividend-calendar-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const divMaskedText = await win.locator('[data-testid="v14-dividend-calendar-card"]').innerText()
+    assertCondition(
+      !divMaskedText.replace(/[,\.\s]/g, '').includes(CANARY_DIGITS) && !UNMASKED_CURRENCY_RE.test(divMaskedText),
+      `Privacy leak in v1.4 Dividend Calendar: ${divMaskedText.slice(0, 200)}`
+    )
+
+    await win.locator('[data-testid="v14-analytics-subtab-sandbox"]').click()
+    await win.locator('[data-testid="v14-whatif-stress-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="v14-lumpsum-dca-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const sandboxMaskedText = await win.locator('[data-testid="v14-deep-analytics-panel"]').innerText()
+    assertCondition(
+      !sandboxMaskedText.replace(/[,\.\s]/g, '').includes(CANARY_DIGITS) && !UNMASKED_CURRENCY_RE.test(sandboxMaskedText),
+      `Privacy leak in v1.4 Stress/DCA Sandbox: ${sandboxMaskedText.slice(0, 200)}`
+    )
+    // Restore Privacy Mode OFF
+    await win.locator('[data-testid="titlebar-privacy-btn"]').click()
+    await win.locator('[data-testid="titlebar-privacy-active-pill"]').waitFor({ state: 'hidden', timeout: timeoutMs })
+
+    // 6B. Strategy Tags & Goal Buckets on Holdings
+    await waitForMainReady(win, 'holdings', timeoutMs)
+    await win.locator('[data-testid="holdings-tab-strategy-tags"]').click()
+    await win.locator('[data-testid="v14-strategy-tags-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
+
+    // 6C. Settings Sync Overwrite Policy, Broker API Partition, Cloud Drive & S3 + AI Direct Key / Weekly Patrol
+    await waitForMainReady(win, 'settings', timeoutMs)
+    await win.locator('[data-testid="settings-nav-sync"]').click()
+    await win.locator('[data-testid="v14-cloud-sync-overwrite-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="sync-overwrite-policy-banner"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="sync-broker-api-isolated-list"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="v14-s3-sync-config-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+
+    await win.locator('[data-testid="settings-nav-agent"]').click()
+    await win.locator('[data-testid="v14-direct-apikey-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="v14-ai-data-sharing-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="v14-weekly-patrol-card"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="v14-run-patrol-now-btn"]').click()
+    await win.locator('[data-testid="v14-weekly-brief-reader"]').waitFor({ state: 'visible', timeout: timeoutMs })
+
+    // 6D. Isolated Demo Sandbox Mode enter -> persistent banner -> verify zh-CN & en -> clean exit
+    await win.locator('[data-testid="settings-nav-ledger"]').click()
+    await win.locator('[data-testid="settings-demo-enter-btn"]').click()
+    await win.locator('[data-testid="demo-sandbox-banner"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const zhDemoBannerText = await win.locator('[data-testid="demo-sandbox-banner"]').innerText()
+    assertCondition(
+      !zhDemoBannerText.includes('{{'),
+      `Unresolved i18n slot in Demo banner (zh-CN): ${zhDemoBannerText}`
+    )
+
+    // Switch locale to English via the real sidebar toggle and verify pure English on Demo banner & Deep Analytics
+    await win.locator('[data-testid="sidebar-locale-toggle"]').click()
+    await win.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="demo-sandbox-banner"]')
+        return Boolean(el && /Demo Sandbox/i.test(el.textContent || ''))
+      },
+      undefined,
+      { timeout: timeoutMs }
+    )
+    const enDemoBannerText = await win.locator('[data-testid="demo-sandbox-banner"]').innerText()
+    assertCondition(
+      !/\p{Script=Han}/u.test(enDemoBannerText) && !enDemoBannerText.includes('{{'),
+      `Han or unresolved slot leaked in English Demo banner: ${enDemoBannerText}`
+    )
+
+    // Verify Deep Analytics renders cleanly in English on seeded Demo Sandbox data
+    await waitForMainReady(win, 'returns', timeoutMs)
+    await win.locator('[data-testid="returns-tab-deep-analytics"]').click()
+    await win.locator('[data-testid="v14-deep-analytics-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const enDeepAnalyticsText = await win.locator('[data-testid="v14-deep-analytics-panel"]').innerText()
+    assertCondition(
+      !/\p{Script=Han}/u.test(enDeepAnalyticsText) && !enDeepAnalyticsText.includes('{{'),
+      `Han or unresolved slot leaked in English Deep Analytics: ${enDeepAnalyticsText.slice(0, 200)}`
+    )
+
+    // Exit Demo Sandbox cleanly and restore zh-CN via sidebar toggle
+    await win.locator('[data-testid="demo-banner-exit-btn"]').click()
+    await win.locator('[data-testid="demo-sandbox-banner"]').waitFor({ state: 'hidden', timeout: timeoutMs })
+    await win.locator('[data-testid="sidebar-locale-toggle"]').click()
+
+    assertZeroRuntimeErrors('Journey 6 (v1.4.0 Analytics, Strategy Tags, Overwrite Sync, AI & Demo Sandbox)')
+    journeysPassed += 1
+    log('Journey 6 passed.')
 
     // Restore host clipboard if we modified it
     if (didModifyClipboard && savedHostClipboardText !== null) {

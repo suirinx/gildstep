@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,15 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -133,7 +126,7 @@ fun DataHealthScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -310,7 +303,7 @@ fun DataHealthScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                             ) {
-                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Icon(GildstepIcons.Refresh, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(if (isZh) "一键重新拉取" else "Retry Fetch", maxLines = 1)
                             }
@@ -325,7 +318,7 @@ fun DataHealthScreen(
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                             ) {
-                                Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(16.dp))
+                                Icon(GildstepIcons.SwapHoriz, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(if (isZh) "切换源重试" else "Switch Source", maxLines = 1)
                             }
@@ -393,7 +386,7 @@ fun DataHealthScreen(
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                         ) {
-                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                            Icon(GildstepIcons.Refresh, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isZh) "立即联网更新全部汇率" else "Refresh All FX Rates Online")
                         }
@@ -541,7 +534,7 @@ fun DataHealthScreen(
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                             ) {
-                                Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(16.dp))
+                                Icon(GildstepIcons.Backup, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(if (isZh) "创建本地快照" else "Backup Now", maxLines = 1)
                             }
@@ -585,7 +578,7 @@ fun DataHealthScreen(
                                             shape = RoundedCornerShape(10.dp),
                                             border = BorderStroke(1.dp, colors.accentBorder),
                                         ) {
-                                            Icon(Icons.Rounded.Restore, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                            Icon(GildstepIcons.Restore, null, tint = colors.accent, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(if (isZh) "恢复" else "Restore", color = colors.accent)
                                         }
@@ -641,9 +634,9 @@ private fun HealthCheckCard(
     var showDetail by remember(item.id) { mutableStateOf(false) }
 
     val (icon, tint, soft) = when (item.severity) {
-        HealthSeverity.OK -> Triple(Icons.Rounded.CheckCircle, colors.statusOk, colors.statusOkSoft)
-        HealthSeverity.WARN -> Triple(Icons.Rounded.WarningAmber, colors.statusWarn, colors.statusWarnSoft)
-        HealthSeverity.CRITICAL -> Triple(Icons.Rounded.ErrorOutline, colors.statusDanger, colors.statusDangerSoft)
+        HealthSeverity.OK -> Triple(GildstepIcons.CheckCircle, colors.statusOk, colors.statusOkSoft)
+        HealthSeverity.WARN -> Triple(GildstepIcons.WarningAmber, colors.statusWarn, colors.statusWarnSoft)
+        HealthSeverity.CRITICAL -> Triple(GildstepIcons.ErrorOutline, colors.statusDanger, colors.statusDangerSoft)
     }
 
     SectionCard(

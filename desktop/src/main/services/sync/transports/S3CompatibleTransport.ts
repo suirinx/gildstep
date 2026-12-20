@@ -1,0 +1,414 @@
+// S3-Compatible Encrypted Object-Storage SyncTransport (`s3_compatible`, docs/V1_4_CONTRACT.md Section E).
+// Zero AWS SDK dependencies — pure Node `node:crypto` AWS SigV4 (`awsSigV4.ts`).
+// Cloud holds ONLY E2E-encrypted GSOP1 ciphertext under opaque vault prefix
+// `<normalizedPrefix><SHA-256("gildstep-s3-vault:"+ledgerId).slice(0,32)>/`.
+
+import crypto from 'node:crypto'
+import {
+  assertPolicyOutboundUrl,
+  createPolicyScopedFetch,
+  type PolicyFetchFn
+} from '../NetworkPolicies'
+import type {
+  DiscoveredChanges,
+  DownloadedSyncObject,
+  EncryptedProgressHead,
+  EncryptedSyncObject,
+  RemoteObjectRef,
+  SyncTransport,
+  SyncTransportCapabilities,
+  TransportCursor,
+  UploadReceipt
+} from '../SyncContracts'
+import type { PrunableSyncTransport } from '../SyncCoordinator'
+import {
+  OPAQUE_OBJECT_FOLDERS,
+  SyncTransportError,
+  computeOpaqueVaultId
+} from '../SyncTransport'
+import {
+  formatAmzDate,
+  signAwsSigV4Request,
+  validateS3BucketName,
+  type S3AddressingStyle
+} from '../awsSigV4'
+
+export interface S3CompatibleTransportOptions {
+  endpointUrl: string
+  region: string
+  bucket: string
+  prefix?: string
+  addressingStyle: S3AddressingStyle
+  accessKeyId: string
+  secretAccessKey: string
+  ledgerId: string
+  fetchFn?: PolicyFetchFn
+  nowProvider?: () => Date
+  sleepFn?: (ms: number) => Promise<void>
+  maxRetries?: number
+  baseRetryDelayMs?: number
+}
+
+const FOLDER_TO_KIND: Readonly<Record<string, RemoteObjectRef['kind']>> = {
+  [OPAQUE_OBJECT_FOLDERS.bootstrap]: 'bootstrap',
+  [OPAQUE_OBJECT_FOLDERS.checkpoint]: 'checkpoint',
+  [OPAQUE_OBJECT_FOLDERS.op_batch]: 'op_batch',
+  [OPAQUE_OBJECT_FOLDERS.head]: 'head',
+  [OPAQUE_OBJECT_FOLDERS.ack]: 'ack'
+}
+
+export function normalizeS3Prefix(rawPrefix?: string): string {
+  if (!rawPrefix) return ''
+  const cleaned = rawPrefix.trim().replace(/^\/+|\/+$/g, '')
+  if (!cleaned) return ''
+  if (cleaned.includes('..')) {
+    throw new SyncTransportError('POLICY_VIOLATION', 'S3 prefix must not contain path traversal segments', {
+      retryable: false
+    })
+  }
+  return `${cleaned}/`
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+}
+
+export function parseListObjectsV2Xml(xml: string): {
+  contents: Array<{ key: string; etag: string | null; sizeBytes: number | null }>
+  isTruncated: boolean
+  nextContinuationToken: string | null
+} {
+  const contents: Array<{ key: string; etag: string | null; sizeBytes: number | null }> = []
+  const itemRe = /<Contents\b[^>]*>([\s\S]*?)<\/Contents>/gi
+  let match: RegExpExecArray | null
+  while ((match = itemRe.exec(xml)) !== null) {
+    const block = match[1]
+    const keyMatch = /<Key>([\s\S]*?)<\/Key>/i.exec(block)
+    if (!keyMatch) continue
+    const etagMatch = /<ETag>([\s\S]*?)<\/ETag>/i.exec(block)
+    const sizeMatch = /<Size>(\d+)<\/Size>/i.exec(block)
+    contents.push({
+      key: decodeXmlEntities(keyMatch[1].trim()),
+      etag: etagMatch ? decodeXmlEntities(etagMatch[1].trim()).replace(/^"|"$/g, '') : null,
+      sizeBytes: sizeMatch ? Number.parseInt(sizeMatch[1], 10) : null
+    })
+  }
+
+  const truncMatch = /<IsTruncated>\s*(true|false)\s*<\/IsTruncated>/i.exec(xml)
+  const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/i.exec(xml)
+  return {
+    contents,
+    isTruncated: truncMatch ? truncMatch[1].toLowerCase() === 'true' : false,
+    nextContinuationToken: tokenMatch ? decodeXmlEntities(tokenMatch[1].trim()) : null
+  }
+}
+
+function assertSafeObjectName(name: string): void {
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('..') || !name.endsWith('.bin')) {
+    throw new SyncTransportError('POLICY_VIOLATION', `Invalid opaque sync object filename: ${name}`, {
+      retryable: false
+    })
+  }
+}
+
+function mapS3HttpError(status: number, operation: string): SyncTransportError {
+  if (status === 401 || status === 403) {
+    return new SyncTransportError('AUTH_REVOKED', `S3 ${operation} rejected (HTTP ${status})`, {
+      httpStatus: status,
+      retryable: false
+    })
+  }
+  if (status === 404) {
+    return new SyncTransportError('NOT_FOUND', `S3 ${operation} not found (HTTP 404)`, {
+      httpStatus: 404,
+      retryable: false
+    })
+  }
+  if (status === 412) {
+    return new SyncTransportError('CONFLICT_412', `S3 ${operation} precondition failed (HTTP 412)`, {
+      httpStatus: 412,
+      retryable: false
+    })
+  }
+  if (status === 429) {
+    return new SyncTransportError('RATE_LIMITED', `S3 ${operation} rate limited (HTTP 429)`, {
+      httpStatus: 429,
+      retryable: true
+    })
+  }
+  if (status >= 500) {
+    return new SyncTransportError('SERVER_ERROR', `S3 ${operation} server error (HTTP ${status})`, {
+      httpStatus: status,
+      retryable: true
+    })
+  }
+  return new SyncTransportError('NETWORK_ERROR', `S3 ${operation} failed (HTTP ${status})`, {
+    httpStatus: status,
+    retryable: false
+  })
+}
+
+export class S3CompatibleTransport implements SyncTransport, PrunableSyncTransport {
+  public readonly id = 's3_compatible' as const
+  public readonly policy = 'S3CompatiblePolicy' as const
+  public readonly capabilities: SyncTransportCapabilities = {
+    supportsIncrementalChangeFeed: false,
+    supportsResumableUpload: false,
+    supportsDirectBidirectionalHttp: false,
+    supportsConditionalWrite: false,
+    maxBatchBytes: 256 * 1024
+  }
+
+  public readonly opaqueVaultId: string
+  public readonly vaultPrefix: string
+  private readonly endpointUrl: string
+  private readonly region: string
+  private readonly bucket: string
+  private readonly addressingStyle: S3AddressingStyle
+  private readonly accessKeyId: string
+  private readonly secretAccessKey: string
+  private readonly fetchFn: PolicyFetchFn
+  private readonly nowProvider: () => Date
+  private readonly sleepFn: (ms: number) => Promise<void>
+  private readonly maxRetries: number
+  private readonly baseRetryDelayMs: number
+
+  constructor(options: S3CompatibleTransportOptions) {
+    const validated = assertPolicyOutboundUrl('S3CompatiblePolicy', options.endpointUrl)
+    this.endpointUrl = validated.origin
+    this.region = options.region.trim() || 'auto'
+    this.bucket = options.bucket.trim()
+    this.addressingStyle = options.addressingStyle
+    if (!validateS3BucketName(this.bucket, this.addressingStyle)) {
+      throw new SyncTransportError('POLICY_VIOLATION', 'Invalid S3 bucket name', {
+        retryable: false
+      })
+    }
+    if (!options.accessKeyId.trim() || !options.secretAccessKey) {
+      throw new SyncTransportError('AUTH_REQUIRED', 'S3 accessKeyId and secretAccessKey are required', {
+        retryable: false
+      })
+    }
+    this.accessKeyId = options.accessKeyId.trim()
+    this.secretAccessKey = options.secretAccessKey
+    this.opaqueVaultId = computeOpaqueVaultId(options.ledgerId, 'gildstep-s3-vault')
+    const normalizedPrefix = normalizeS3Prefix(options.prefix)
+    this.vaultPrefix = `${normalizedPrefix}${this.opaqueVaultId}/`
+    this.fetchFn = createPolicyScopedFetch('S3CompatiblePolicy', options.fetchFn)
+    this.nowProvider = options.nowProvider ?? (() => new Date())
+    this.sleepFn =
+      options.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
+    this.maxRetries = Math.max(0, Math.min(5, options.maxRetries ?? 3))
+    this.baseRetryDelayMs = Math.max(1, Math.min(2000, options.baseRetryDelayMs ?? 150))
+  }
+
+  public get deliveryScope(): string {
+    const scopeKey = `${this.endpointUrl}|${this.bucket}|${this.region}|${this.addressingStyle}|${this.vaultPrefix}`
+    return `s3:${crypto.createHash('sha256').update(scopeKey, 'utf8').digest('hex')}`
+  }
+
+  private async signedRequest(params: {
+    method: 'GET' | 'PUT' | 'DELETE' | 'HEAD'
+    objectKey: string
+    queryParams?: ReadonlyArray<readonly [string, string]>
+    body?: Uint8Array
+    contentType?: string
+  }): Promise<Response> {
+    let lastResp!: Response
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      const signed = signAwsSigV4Request({
+        addressingStyle: this.addressingStyle,
+        method: params.method,
+        endpointUrl: this.endpointUrl,
+        bucket: this.bucket,
+        objectKey: params.objectKey,
+        queryParams: params.queryParams,
+        region: this.region,
+        service: 's3',
+        accessKeyId: this.accessKeyId,
+        secretAccessKey: this.secretAccessKey,
+        amzDate: formatAmzDate(this.nowProvider()),
+        payloadMode: 'SHA256',
+        payloadBytes: params.body,
+        extraHeaders: params.contentType ? { 'Content-Type': params.contentType } : undefined
+      })
+
+      const resp = await this.fetchFn(signed.requestUrl, {
+        method: params.method,
+        headers: signed.headers,
+        body: params.body ? Buffer.from(params.body) : undefined
+      })
+      lastResp = resp
+      if ((resp.status === 429 || resp.status >= 500) && attempt < this.maxRetries) {
+        const delayMs = Math.min(2000, this.baseRetryDelayMs * 2 ** attempt)
+        await this.sleepFn(delayMs)
+        continue
+      }
+      return resp
+    }
+    return lastResp
+  }
+
+  public async connect(): Promise<void> {
+    const resp = await this.signedRequest({
+      method: 'GET',
+      objectKey: '',
+      queryParams: [
+        ['list-type', '2'],
+        ['max-keys', '1'],
+        ['prefix', this.vaultPrefix]
+      ]
+    })
+    if (!resp.ok) {
+      throw mapS3HttpError(resp.status, 'connect')
+    }
+  }
+
+  public async disconnect(): Promise<void> {
+    // Stateless HTTPS transport
+  }
+
+  public async discoverChanges(_cursor: TransportCursor): Promise<DiscoveredChanges> {
+    const refs: RemoteObjectRef[] = []
+    let continuationToken: string | null = null
+    let pages = 0
+
+    do {
+      pages += 1
+      if (pages > 100) break
+      const query: Array<[string, string]> = [
+        ['list-type', '2'],
+        ['max-keys', '500'],
+        ['prefix', this.vaultPrefix]
+      ]
+      if (continuationToken) {
+        query.push(['continuation-token', continuationToken])
+      }
+      const resp = await this.signedRequest({
+        method: 'GET',
+        objectKey: '',
+        queryParams: query
+      })
+      if (!resp.ok) {
+        throw mapS3HttpError(resp.status, 'discoverChanges')
+      }
+      const xml = await resp.text()
+      const parsed = parseListObjectsV2Xml(xml)
+      for (const item of parsed.contents) {
+        if (!item.key.startsWith(this.vaultPrefix)) continue
+        const rel = item.key.slice(this.vaultPrefix.length)
+        const parts = rel.split('/')
+        if (parts.length !== 2) continue
+        const [folder, fileName] = parts
+        const kind = FOLDER_TO_KIND[folder]
+        if (!kind || !fileName.endsWith('.bin')) continue
+        refs.push({
+          kind,
+          objectId: `${folder}/${fileName}`,
+          etag: item.etag,
+          sizeBytes: item.sizeBytes ?? undefined
+        })
+      }
+      continuationToken = parsed.isTruncated ? parsed.nextContinuationToken : null
+    } while (continuationToken)
+
+    refs.sort((a, b) => a.objectId.localeCompare(b.objectId))
+    const nextChangeToken = crypto
+      .createHash('sha256')
+      .update(refs.map((r) => `${r.objectId}:${r.etag ?? ''}`).join('|'), 'utf8')
+      .digest('hex')
+      .slice(0, 24)
+
+    return {
+      refs,
+      nextChangeToken,
+      fullRescanPerformed: true
+    }
+  }
+
+  public async upload(objects: readonly EncryptedSyncObject[]): Promise<UploadReceipt[]> {
+    const receipts: UploadReceipt[] = []
+    for (const obj of objects) {
+      assertSafeObjectName(obj.objectName)
+      const folder = OPAQUE_OBJECT_FOLDERS[obj.kind]
+      const objectId = `${folder}/${obj.objectName}`
+      const fullKey = `${this.vaultPrefix}${objectId}`
+      const resp = await this.signedRequest({
+        method: 'PUT',
+        objectKey: fullKey,
+        body: obj.bytes,
+        contentType: 'application/octet-stream'
+      })
+      if (!resp.ok) {
+        throw mapS3HttpError(resp.status, 'upload')
+      }
+      const etag = resp.headers?.get?.('etag')?.replace(/^"|"$/g, '') ?? null
+      receipts.push({
+        objectId,
+        objectName: obj.objectName,
+        packetSha256: obj.packetSha256,
+        etag,
+        alreadyExisted: false
+      })
+    }
+    return receipts
+  }
+
+  public async download(refs: readonly RemoteObjectRef[]): Promise<DownloadedSyncObject[]> {
+    const results: DownloadedSyncObject[] = []
+    for (const ref of refs) {
+      const fullKey = `${this.vaultPrefix}${ref.objectId}`
+      const resp = await this.signedRequest({
+        method: 'GET',
+        objectKey: fullKey
+      })
+      if (resp.status === 404) continue
+      if (!resp.ok) {
+        throw mapS3HttpError(resp.status, 'download')
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer())
+      const etag = resp.headers?.get?.('etag')?.replace(/^"|"$/g, '') ?? ref.etag ?? null
+      results.push({ ref, bytes, etag })
+    }
+    return results
+  }
+
+  public async publishProgress(progress: EncryptedProgressHead): Promise<void> {
+    const folder = OPAQUE_OBJECT_FOLDERS[progress.kind]
+    const safeId = progress.deviceIdHash.replace(/[^a-fA-F0-9_-]/g, '')
+    if (!safeId) {
+      throw new SyncTransportError('POLICY_VIOLATION', 'Invalid deviceIdHash for S3 progress head', {
+        retryable: false
+      })
+    }
+    const fullKey = `${this.vaultPrefix}${folder}/${safeId}.bin`
+    const resp = await this.signedRequest({
+      method: 'PUT',
+      objectKey: fullKey,
+      body: progress.bytes,
+      contentType: 'application/octet-stream'
+    })
+    if (!resp.ok) {
+      throw mapS3HttpError(resp.status, 'publishProgress')
+    }
+  }
+
+  public async deleteObjects(objectIds: readonly string[]): Promise<void> {
+    for (const objectId of objectIds) {
+      const fullKey = `${this.vaultPrefix}${objectId}`
+      const resp = await this.signedRequest({
+        method: 'DELETE',
+        objectKey: fullKey
+      })
+      if (resp.status === 404) continue
+      if (!resp.ok) {
+        throw mapS3HttpError(resp.status, 'delete')
+      }
+    }
+  }
+}

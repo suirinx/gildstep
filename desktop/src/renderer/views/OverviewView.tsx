@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { useTranslation } from 'react-i18next'
 import { formatQuoteFreshnessLabel } from '@shared/engine/quoteFreshness'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
-import { formatDate, formatNumber, formatPercent, normalizeLocale } from '@shared/i18n/runtime'
+import { formatDate, formatPercent, normalizeLocale } from '@shared/i18n/runtime'
 import { localizedAlert } from '@renderer/i18n/localizedAlert'
 import { localizeBenchmark } from '@shared/engine/analytics'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'
@@ -19,6 +19,7 @@ import {
   ClipboardCheck,
   Eye,
   EyeOff,
+  FlaskConical,
   ImageDown,
   Layers,
   PieChart,
@@ -27,23 +28,13 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Stethoscope,
   TrendingDown,
   TrendingUp,
   Upload,
   Wallet
 } from 'lucide-react'
-import {
-  Area,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis
-} from 'recharts'
 import {
   ALL_GROUP_SCOPE_KEY,
   type AnnualAttributionReport,
@@ -61,7 +52,7 @@ import { addDaysIso, getTodayIsoInTimezone } from '@shared/engine/obligations'
 import type { ViewSlotProps } from '../App'
 import { Badge } from '../components/common/Badge'
 import { EmptyState } from '../components/common/EmptyState'
-import { MaskedValue, maskAmountText } from '../components/common/MaskedValue'
+import { MaskedValue } from '../components/common/MaskedValue'
 import { TodayFocusPanel } from '../components/overview/TodayFocusPanel'
 import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
@@ -82,6 +73,11 @@ const AnalyticsPanelsSection = lazy(() =>
 const BenchmarkBlendModal = lazy(() =>
   import('../components/analytics/BenchmarkBlendModal').then((m) => ({
     default: m.BenchmarkBlendModal
+  }))
+)
+const OverviewTrendChart = lazy(() =>
+  import('../components/overview/OverviewTrendChart').then((m) => ({
+    default: m.OverviewTrendChart
   }))
 )
 
@@ -468,6 +464,8 @@ export function OverviewView({
   const bumpSnapshotRevision = useAppStore((s) => s.bumpSnapshotRevision)
   const setActiveView = useAppStore((s) => s.setActiveView)
   const openModal = useAppStore((s) => s.openModal)
+  const enterDemoSandbox = useAppStore((s) => s.enterDemoSandbox)
+  const switchingDemoSandbox = useAppStore((s) => s.switchingDemoSandbox)
   const openAssetReviewDrawer = useAppStore((s) => s.openAssetReviewDrawer)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -1259,6 +1257,47 @@ export function OverviewView({
                 <span>{t('ov.firstEntry')}</span>
                 <ArrowRight size={13} strokeWidth={2} />
               </span>
+            </button>
+          </div>
+
+          {/* v1.4.0 Isolated Demo Sandbox Quick Entry CTA */}
+          <div
+            data-testid="onboarding-demo-sandbox-cta"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border p-4"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--accent-border)'
+            }}
+          >
+            <div className="flex min-w-0 items-start gap-3">
+              <span
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--accent-border)',
+                  color: 'var(--accent)'
+                }}
+              >
+                <FlaskConical size={17} strokeWidth={1.85} />
+              </span>
+              <div className="space-y-0.5">
+                <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v14:demo.enterCtaTitle')}
+                </div>
+                <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                  {t('v14:demo.enterCtaDesc')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="onboarding-enter-demo-btn"
+              disabled={switchingDemoSandbox}
+              onClick={() => void enterDemoSandbox()}
+              className="fv-btn fv-btn-primary shrink-0 !h-8 !px-3.5 !text-[12px]"
+            >
+              <FlaskConical size={13} strokeWidth={1.9} />
+              <span>{switchingDemoSandbox ? t('v14:demo.entering') : t('v14:demo.enterCtaBtn')}</span>
             </button>
           </div>
         </section>
@@ -2760,195 +2799,25 @@ export function OverviewView({
               ) : (
                 <div className="mt-2 h-[196px] w-full xl:h-[208px] 2xl:h-[268px]">
                   {chartData.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={chartData} margin={{ top: 8, right: 8, left: 2, bottom: 2 }}>
-                      <defs>
-                        <linearGradient id="fvN1NavAreaFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop
-                            offset="0%"
-                            style={{
-                              stopColor: 'var(--chart-fill-top, var(--accent-soft))',
-                              stopOpacity: 1
-                            }}
-                          />
-                          <stop
-                            offset="100%"
-                            style={{
-                              stopColor: 'var(--chart-primary, var(--accent))',
-                              stopOpacity: 0
-                            }}
-                          />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid
-                        stroke="var(--border-hairline)"
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="shortDate"
-                        minTickGap={36}
-                        interval="preserveStartEnd"
-                        tick={{ fontSize: 11, fill: 'var(--ink-muted)' }}
-                        axisLine={{ stroke: 'var(--border-hairline)' }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        width={64}
-                        tick={{ fontSize: 11, fill: 'var(--ink-muted)' }}
-                        axisLine={false}
-                        tickLine={false}
-                        domain={['auto', 'auto']}
-                        tickFormatter={(val: number) => {
-                          if (chartMode === 'nav') {
-                            if (useSimplePctAxis) {
-                              if (!Number.isFinite(val)) return '--'
-                              const normalized = Math.abs(val) < 0.005 ? 0 : val
-                              const prefix = normalized > 0 ? '+' : ''
-                              return `${prefix}${normalized.toFixed(1)}%`
-                            }
-                            return val.toFixed(3)
-                          }
-                          return maskAmountText(
-                            formatNumber(locale, val, {
-                              notation: 'compact',
-                              maximumFractionDigits: 1
-                            }),
-                            privacyBlur
-                          )
-                        }}
-                      />
-                      {useSimplePctAxis ? (
-                        <ReferenceLine
-                          y={0}
-                          stroke="var(--border-strong)"
-                          strokeDasharray="3 3"
+                    <Suspense
+                      fallback={
+                        <div
+                          className="h-full w-full rounded-[6px]"
+                          style={{ backgroundColor: 'var(--bg-subtle)' }}
                         />
-                      ) : null}
-                      <Tooltip
-                        filterNull={false}
-                        content={({ active, payload }) => {
-                          if (!active || !payload || payload.length === 0) return null
-                          const row = payload[0]?.payload as (typeof chartData)[number] | undefined
-                          if (!row) return null
-                          return (
-                            <div
-                              className="rounded-[8px] border px-3 py-2 text-[12px] tabular-nums"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border-strong)',
-                                boxShadow: 'var(--shadow-popover)'
-                              }}
-                            >
-                              <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                                {formatDate(locale, row.date)}
-                              </div>
-                              {row.breakReason ? (
-                                <div className="mt-1" style={{ color: 'var(--status-warn)' }}>
-                                  {t('ov.break', {
-                                    reason: t(`ov.breaks.${row.breakReason}`, {
-                                      defaultValue: t('ov.breaks.unknown')
-                                    })
-                                  })}
-                                </div>
-                              ) : (
-                                <div className="mt-1 flex flex-col gap-0.5">
-                                  <div>
-                                    <span style={{ color: 'var(--ink-muted)' }}>
-                                      {useSimplePctAxis
-                                        ? t('ov.simple.cumReturnLabel', {
-                                            defaultValue: 'Cumulative return '
-                                          })
-                                        : isSimpleMode
-                                          ? t('ov.simple.navLabel', {
-                                              defaultValue: 'Return index '
-                                            })
-                                          : t('ov.navLabel')}
-                                    </span>
-                                    <span>
-                                      {useSimplePctAxis
-                                        ? row.navReturnPct !== null
-                                          ? `${row.navReturnPct > 0 ? '+' : ''}${row.navReturnPct.toFixed(2)}%`
-                                          : '--'
-                                        : row.nav !== null
-                                          ? row.nav.toFixed(4)
-                                          : '--'}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span style={{ color: 'var(--ink-muted)' }}>
-                                      {t('ov.returnLabel')}
-                                    </span>
-                                    <span>{formatPct(row.dailyReturn, true)}</span>
-                                  </div>
-                                  {selectedBenchmarkId && row.benchmarkRelNav !== null ? (
-                                    <div>
-                                      <span style={{ color: 'var(--ink-muted)' }}>
-                                        {useSimplePctAxis
-                                          ? t('ov.simple.benchmarkReturnLabel', {
-                                              defaultValue: 'Benchmark return '
-                                            })
-                                          : t('ov.benchmarkNav')}
-                                      </span>
-                                      <span>
-                                        {useSimplePctAxis && row.benchmarkReturnPct !== null
-                                          ? `${row.benchmarkReturnPct > 0 ? '+' : ''}${row.benchmarkReturnPct.toFixed(2)}%`
-                                          : row.benchmarkRelNav.toFixed(4)}
-                                        {row.benchmarkExcessBps !== null
-                                          ? t('ov.excess', {
-                                              sign: row.benchmarkExcessBps >= 0 ? '+' : '',
-                                              value: (row.benchmarkExcessBps / 100).toFixed(2)
-                                            })
-                                          : ''}
-                                      </span>
-                                    </div>
-                                  ) : null}
-                                  <div>
-                                    <span style={{ color: 'var(--ink-muted)' }}>
-                                      {isSimpleMode
-                                        ? t('ov.simple.valueLabel', {
-                                            defaultValue: 'Total assets '
-                                          })
-                                        : t('ov.valueLabel')}
-                                    </span>
-                                    <span>{maskAmountText(row.netWorthDisplay, privacyBlur)}</span>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          )
-                        }}
+                      }
+                    >
+                      <OverviewTrendChart
+                        chartData={chartData}
+                        chartMode={chartMode}
+                        useSimplePctAxis={useSimplePctAxis}
+                        isSimpleMode={isSimpleMode}
+                        selectedBenchmarkId={selectedBenchmarkId}
+                        locale={locale}
+                        privacyBlur={privacyBlur}
                       />
-                      <Area
-                        type="monotone"
-                        dataKey={
-                          chartMode === 'nav'
-                            ? useSimplePctAxis
-                              ? 'navReturnPct'
-                              : 'nav'
-                            : 'valueMajor'
-                        }
-                        stroke="var(--chart-primary, var(--accent))"
-                        strokeWidth={2}
-                        fill="url(#fvN1NavAreaFill)"
-                        connectNulls={false}
-                        isAnimationActive={false}
-                      />
-                      {chartMode === 'nav' && selectedBenchmarkId ? (
-                        <Line
-                          type="monotone"
-                          dataKey={useSimplePctAxis ? 'benchmarkReturnPct' : 'benchmarkNav'}
-                          stroke="var(--chart-benchmark, var(--ink-muted))"
-                          strokeWidth={1.6}
-                          strokeDasharray="5 4"
-                          dot={false}
-                          connectNulls={false}
-                          isAnimationActive={false}
-                        />
-                      ) : null}
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                ) : (
+                    </Suspense>
+                  ) : (
                   <div
                     className="flex h-full flex-col items-center justify-center rounded-[8px] border border-dashed px-4 text-center text-[12px]"
                     style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-muted)' }}
@@ -3864,6 +3733,41 @@ export function OverviewView({
           {moduleRenderers[modId]}
         </div>
       ))}
+
+      {/* v1.4.0 Deep Analytics & Natural Language Quick Entry Bar */}
+      <section
+        data-testid="overview-v14-deep-analytics-strip"
+        className="fv-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+      >
+        <div className="min-w-0 space-y-0.5">
+          <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            {t('v14:analytics.overviewBannerTitle')}
+          </div>
+          <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+            {t('v14:analytics.overviewBannerDesc')}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="overview-nl-quick-entry-btn"
+            onClick={() => openModal('nl_quick_entry')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <Sparkles size={12.5} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+            <span>{t('v14:ai.nlOpenBtn')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="overview-open-deep-analytics-btn"
+            onClick={() => navigateToViewTab('returns', 'deep_analytics')}
+            className="fv-btn fv-btn-primary !h-7 !px-3 !text-[11.5px]"
+          >
+            <span>{t('v14:analytics.quickOpenOverview')}</span>
+            <ArrowRight size={12} strokeWidth={2} />
+          </button>
+        </div>
+      </section>
 
       {/* Custom Blend & Manual Benchmark Points Modal */}
       {showBlendModal ? (

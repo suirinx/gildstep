@@ -22,6 +22,8 @@ import io.github.suirinx.gildstep.sync.DirectPeerTargetValidator
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.GoogleDriveTransport
+import io.github.suirinx.gildstep.sync.transports.S3AddressingStyle
+import io.github.suirinx.gildstep.sync.transports.S3CompatibleSyncClient
 import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
 import io.github.suirinx.gildstep.sync.transports.SyncTransport
 import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
@@ -63,6 +65,10 @@ class SyncWorker(
 
     override suspend fun doWork(): Result {
         val container = GildstepAppContainer.getInstance(applicationContext)
+        // Hard isolation: NEVER run background sync while Demo Sandbox Mode is active!
+        if (container.isDemoMode.value) {
+            return Result.success()
+        }
         val boot = container.recoveryGuard.inspectAtStartup()
 
         var incomplete = false
@@ -236,6 +242,29 @@ class SyncWorker(
                     }
                 }
                 "folder_saf" -> safTree?.let { SafFolderTransport(context, it.toUri(), ledgerId) }
+                "s3_compatible" -> {
+                    val endpointUrl = cfgObj?.get("endpointUrl")?.jsonPrimitive?.content?.trim()
+                    val region = cfgObj?.get("region")?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { "auto" }
+                    val bucket = cfgObj?.get("bucket")?.jsonPrimitive?.content?.trim()
+                    val prefix = cfgObj?.get("prefix")?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { "gildstep/" }
+                    val style = S3AddressingStyle.fromWire(cfgObj?.get("addressingStyle")?.jsonPrimitive?.content)
+                    val accessKeyId = cfgObj?.get("accessKeyId")?.jsonPrimitive?.content?.trim()
+                    val secretKey = container.s3SecretStore.loadSecretAccessKey()
+                    if (!endpointUrl.isNullOrBlank() && !bucket.isNullOrBlank() && !accessKeyId.isNullOrBlank() && !secretKey.isNullOrBlank()) {
+                        S3CompatibleSyncClient(
+                            rawEndpointUrl = endpointUrl,
+                            region = region,
+                            bucket = bucket,
+                            rawPrefix = prefix,
+                            addressingStyle = style,
+                            accessKeyId = accessKeyId,
+                            secretAccessKey = secretKey,
+                            ledgerId = ledgerId,
+                        )
+                    } else {
+                        null
+                    }
+                }
                 else -> null
             }
         }

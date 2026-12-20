@@ -34,6 +34,10 @@ import {
 import { buildInstrumentCanonicalKey, normalizeInstrumentSymbol } from '../../../shared/engine/checkin'
 import { sortOperationsDeterministically } from '../../../shared/engine/ordering'
 import {
+  validateAndSanitizeWeeklyBriefV1,
+  type AiWeeklyBriefV1
+} from '../../../shared/engine/weeklyBrief'
+import {
   ACCOUNT_TYPES,
   ASSET_CLASSES,
   CURRENCIES,
@@ -177,6 +181,7 @@ export interface EvaluatedLedgerState {
   transactionsByEntity: Map<string, ProjectedTransactionState>
   tagsByEntity: Map<string, Set<string>>
   watchlistItems: Set<string>
+  aiWeeklyBriefsById: Map<string, AiWeeklyBriefV1>
   locksByAccount: Map<string, { lockedThroughDate: string; lockOpId: string }>
 }
 
@@ -899,6 +904,21 @@ export function evaluateOperationLogState(
       )
     })
     if (!removed) watchlistItems.add(itemKey)
+  }
+
+  // v1.4 Non-Economic AI Weekly Brief LWW on (briefId, generatedAt) — NEVER quarantines holdings/cash
+  const aiWeeklyBriefsById = new Map<string, AiWeeklyBriefV1>()
+  const briefOps = orderedOps.filter(
+    (o) => o.opType === 'AI_WEEKLY_BRIEF_UPSERT' && !quarantinedOpIds.has(o.operationId)
+  )
+  for (const op of briefOps) {
+    const validated = validateAndSanitizeWeeklyBriefV1(op.payload, { rejectUnsafeMarkup: true })
+    if (!validated.ok || !validated.brief) continue
+    const brief = validated.brief
+    const existing = aiWeeklyBriefsById.get(brief.briefId)
+    if (!existing || brief.generatedAt >= existing.generatedAt) {
+      aiWeeklyBriefsById.set(brief.briefId, brief)
+    }
   }
 
   // --- Step D: Broker Order & Namespaced Alias Deduplication & Mismatch (Rules #3 & #4) ---
@@ -1838,6 +1858,7 @@ export function evaluateOperationLogState(
     transactionsByEntity,
     tagsByEntity,
     watchlistItems,
+    aiWeeklyBriefsById,
     locksByAccount: cleanLocks
   }
 }
@@ -4031,6 +4052,48 @@ export class MergeEngine implements IMergeEngine {
         dividendId, op.entityId, dividendId, dividendId
       )
       if (Number(result.changes) > 0) materializedAny = true
+    }
+
+    // Pass 4a: Materialize synced non-economic AI weekly briefs (`ai_weekly_brief_v1`) into app_meta LWW store
+    if (evaluated.aiWeeklyBriefsById.size > 0) {
+      const existingRow = this.engine.get<{ value_json: string }>(
+        "SELECT value_json FROM app_meta WHERE key = 'ai_weekly_briefs_v1'"
+      )
+      const briefMap = new Map<string, AiWeeklyBriefV1>()
+      if (existingRow?.value_json) {
+        try {
+          const parsed = JSON.parse(existingRow.value_json) as unknown
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              const v = validateAndSanitizeWeeklyBriefV1(item)
+              if (v.ok && v.brief) briefMap.set(v.brief.briefId, v.brief)
+            }
+          }
+        } catch {
+          // Ignore malformed legacy entry
+        }
+      }
+      let briefChanged = false
+      for (const [briefId, incoming] of evaluated.aiWeeklyBriefsById.entries()) {
+        const prev = briefMap.get(briefId)
+        if (!prev || incoming.generatedAt > prev.generatedAt) {
+          briefMap.set(briefId, incoming)
+          briefChanged = true
+        }
+      }
+      if (briefChanged) {
+        const sortedBriefs = Array.from(briefMap.values())
+          .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))
+          .slice(0, 52)
+        this.engine.run(
+          `INSERT INTO app_meta (key, value_json, updated_at)
+           VALUES ('ai_weekly_briefs_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          JSON.stringify(sortedBriefs),
+          new Date().toISOString()
+        )
+        materializedAny = true
+      }
     }
 
     // Pass 4b: Prune local superseded duplicate broker rows so concurrent offline imports on two

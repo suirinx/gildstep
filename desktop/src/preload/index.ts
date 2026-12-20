@@ -511,6 +511,51 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     reportRendererError: (input) => invoke(IPC_CHANNELS.DIAGNOSTICS_REPORT_RENDERER_ERROR, input),
     reportAgentUiState: (input) => invoke(IPC_CHANNELS.AGENT_UI_REPORT_STATE, input),
 
+    // v1.4.0 Deep Analytics, Direct API Key, Weekly Patrol, NL Quick Entry, Demo Sandbox, Templates, Tags & Sync
+    getTwrrBenchmarkOverlay: (input) =>
+      invoke(IPC_CHANNELS.ANALYTICS_GET_TWRR_BENCHMARK_OVERLAY, input),
+    getThreeFactorAttribution: (input) =>
+      invoke(IPC_CHANNELS.ANALYTICS_GET_THREE_FACTOR_ATTRIBUTION, input),
+    getDividendCalendarV14: (input) =>
+      invoke(IPC_CHANNELS.ANALYTICS_GET_DIVIDEND_CALENDAR_V14, input),
+    runWhatIfStress: (input) => invoke(IPC_CHANNELS.ANALYTICS_RUN_WHAT_IF_STRESS, input),
+    simulateLumpSumVsDca: (input) =>
+      invoke(IPC_CHANNELS.ANALYTICS_SIMULATE_LUMP_SUM_VS_DCA, input),
+
+    saveDirectApiKeyConfig: (input) =>
+      invoke(IPC_CHANNELS.AGENT_SAVE_DIRECT_API_KEY_CONFIG, input),
+    clearDirectApiKey: () => invoke(IPC_CHANNELS.AGENT_CLEAR_DIRECT_API_KEY),
+    testDirectApiKeyConnection: () => invoke(IPC_CHANNELS.AGENT_TEST_DIRECT_API_KEY),
+    getPatrolSchedule: () => invoke(IPC_CHANNELS.AGENT_GET_PATROL_SCHEDULE),
+    updatePatrolSchedule: (input) => invoke(IPC_CHANNELS.AGENT_UPDATE_PATROL_SCHEDULE, input),
+    runWeeklyPatrolNow: (input) => invoke(IPC_CHANNELS.AGENT_RUN_WEEKLY_PATROL_NOW, input),
+    listWeeklyBriefs: () => invoke(IPC_CHANNELS.AGENT_LIST_WEEKLY_BRIEFS),
+    parseNlQuickEntry: (input) => invoke(IPC_CHANNELS.AGENT_PARSE_NL_QUICK_ENTRY, input),
+    confirmNlQuickEntryDraft: (input) =>
+      invoke(IPC_CHANNELS.AGENT_CONFIRM_NL_QUICK_ENTRY, input),
+
+    getDemoSandboxStatus: () => invoke(IPC_CHANNELS.DEMO_GET_STATUS),
+    enterDemoSandbox: (input) => invoke(IPC_CHANNELS.DEMO_ENTER, input),
+    exitDemoSandbox: () => invoke(IPC_CHANNELS.DEMO_EXIT),
+    resetDemoSandbox: (input) => invoke(IPC_CHANNELS.DEMO_RESET, input),
+
+    getImportSampleCsv: (input) => invoke(IPC_CHANNELS.IMPORT_GET_SAMPLE_CSV, input),
+    listStrategyTags: (input) => invoke(IPC_CHANNELS.PORTFOLIO_LIST_STRATEGY_TAGS, input),
+    setAssetStrategyTags: (input) => invoke(IPC_CHANNELS.PORTFOLIO_SET_ASSET_STRATEGY_TAGS, input),
+    upsertCustomStrategyTag: (input) =>
+      invoke(IPC_CHANNELS.PORTFOLIO_UPSERT_CUSTOM_STRATEGY_TAG, input),
+    deleteCustomStrategyTag: (input) =>
+      invoke(IPC_CHANNELS.PORTFOLIO_DELETE_CUSTOM_STRATEGY_TAG, input),
+
+    getS3SyncConfig: () => invoke(IPC_CHANNELS.SYNC_V1_GET_S3_CONFIG),
+    saveS3SyncConfig: (input) => invoke(IPC_CHANNELS.SYNC_V1_SAVE_S3_CONFIG, input),
+    clearS3SyncConfig: () => invoke(IPC_CHANNELS.SYNC_V1_CLEAR_S3_CONFIG),
+    testS3SyncConnection: () => invoke(IPC_CHANNELS.SYNC_V1_TEST_S3_CONNECTION),
+    detectCloudSyncFolders: () => invoke(IPC_CHANNELS.SYNC_DETECT_CLOUD_FOLDERS),
+    getSyncOverwritePolicy: () => invoke(IPC_CHANNELS.SYNC_V1_GET_OVERWRITE_POLICY),
+    previewOverwriteSync: (input) => invoke(IPC_CHANNELS.SYNC_V1_PREVIEW_OVERWRITE_SYNC, input),
+    executeOverwriteSync: (input) => invoke(IPC_CHANNELS.SYNC_V1_EXECUTE_OVERWRITE_SYNC, input),
+
     // Window & OS Shell
     minimizeWindow: () => invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
     toggleMaximizeWindow: () => invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
@@ -589,7 +634,15 @@ export function createGildstepSyncApi(ipc: IpcRendererLike) {
       clientSecret: string
       recoveryPassphrase: string
       includeDriveFileScope?: boolean
-    }) => invoke<unknown>('syncV1:migrateGdriveByo', input)
+    }) => invoke<unknown>('syncV1:migrateGdriveByo', input),
+    getS3Config: () => invoke<unknown>('syncV1:getS3Config'),
+    saveS3Config: (input: unknown) => invoke<unknown>('syncV1:saveS3Config', input),
+    clearS3Config: () => invoke<unknown>('syncV1:clearS3Config'),
+    testS3Connection: () => invoke<unknown>('syncV1:testS3Connection'),
+    detectCloudFolders: () => invoke<unknown>('sync:detectCloudFolders'),
+    getOverwritePolicy: () => invoke<unknown>('syncV1:getOverwritePolicy'),
+    previewOverwriteSync: (input: unknown) => invoke<unknown>('syncV1:previewOverwriteSync', input),
+    executeOverwriteSync: (input: unknown) => invoke<unknown>('syncV1:executeOverwriteSync', input)
   }
 }
 

@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.content.Intent
 import android.provider.CalendarContract
 import androidx.compose.animation.AnimatedVisibility
@@ -29,18 +31,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -175,7 +165,7 @@ fun MarketHubScreen(
                     navigationIcon = {
                         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                imageVector = GildstepIcons.ArrowBack,
                                 contentDescription = stringResource(R.string.action_back),
                                 tint = colors.inkPrimary,
                             )
@@ -190,7 +180,7 @@ fun MarketHubScreen(
                                 .testTag("btn_market_hub_brokers"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AccountBalance,
+                                imageVector = GildstepIcons.AccountBalance,
                                 contentDescription = if (isZh) "券商直连" else "Broker Connect",
                                 tint = colors.accent,
                             )
@@ -201,7 +191,7 @@ fun MarketHubScreen(
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Refresh,
+                                imageVector = GildstepIcons.Refresh,
                                 contentDescription = if (isZh) "刷新" else "Refresh",
                                 tint = colors.accent,
                             )
@@ -244,7 +234,7 @@ fun MarketHubScreen(
                         modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
+                            imageVector = GildstepIcons.Refresh,
                             contentDescription = if (isZh) "刷新" else "Refresh",
                             tint = colors.accent,
                         )
@@ -567,7 +557,7 @@ fun MarketHubScreen(
                                         if (isZh) "搜索任意股票 / ETF / 基金 / 指数（代码或名称）" else "Search stock / ETF / fund / index",
                                     )
                                 },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkMuted) },
+                                leadingIcon = { Icon(GildstepIcons.Search, contentDescription = null, tint = colors.inkMuted) },
                                 trailingIcon = {
                                     if (state.isSearchingChartSymbols) {
                                         CircularProgressIndicator(
@@ -793,7 +783,7 @@ fun MarketHubScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Translate,
+                                                    imageVector = GildstepIcons.Translate,
                                                     contentDescription = null,
                                                     tint = colors.accent,
                                                     modifier = Modifier.size(14.dp),
@@ -1306,7 +1296,7 @@ fun MarketHubScreen(
                                         modifier = Modifier.size(44.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Edit,
+                                            imageVector = GildstepIcons.Edit,
                                             contentDescription = if (isZh) "手动校准持仓" else "Calibrate holdings",
                                             tint = colors.accent,
                                         )
@@ -1396,7 +1386,7 @@ fun MarketHubScreen(
                                             color = colors.accent,
                                         )
                                         Icon(
-                                            imageVector = if (showBasket) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            imageVector = if (showBasket) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                                             contentDescription = null,
                                             tint = colors.accent,
                                             modifier = Modifier.size(18.dp),
@@ -1805,7 +1795,7 @@ fun MarketHubScreen(
                                                 border = BorderStroke(1.dp, if (canExportCalendar) colors.accentBorder else colors.border),
                                             ) {
                                                 Icon(
-                                                    Icons.Rounded.CalendarMonth,
+                                                    GildstepIcons.CalendarMonth,
                                                     null,
                                                     tint = if (canExportCalendar) colors.accent else colors.inkMuted,
                                                     modifier = Modifier.size(16.dp),

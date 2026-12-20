@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens.market
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -19,9 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -113,13 +112,13 @@ fun XndxMonthlyMatrixScreen(
                 ),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
+                        Icon(GildstepIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
                 title = { Text(if (isZh) "历年月度涨跌" else "Monthly Returns Matrix") },
                 actions = {
                     IconButton(onClick = { viewModel.loadMonthlyMatrix(state.selectedMatrixSymbol) }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
+                        Icon(GildstepIcons.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
                     }
                 },
             )

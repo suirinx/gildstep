@@ -26,6 +26,7 @@ import io.github.suirinx.gildstep.ui.theme.usesDarkPalette
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -100,7 +101,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             LaunchedEffect(Unit) {
-                container.boot()
+                container.boot(deferWidgetCompute = true)
+                // Defer WorkManager scheduling past first frame (#372)
+                delay(1_500L)
                 withContext(Dispatchers.IO) {
                     io.github.suirinx.gildstep.worker.AlertBriefWorker.schedule(applicationContext)
                 }

@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,16 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -162,7 +154,7 @@ fun SettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -179,6 +171,40 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // v1.4 Physically Isolated Demo Sandbox Mode Toggle
+            item {
+                SectionCard(
+                    title = if (isZh) "演示账本沙盒 (物理隔离)" else "Demo Sandbox Mode (Isolated)",
+                    subtitle = if (isZh) {
+                        "使用独立临时数据库 gildstep_demo.db 体验完整多市场分析，期间硬阻断同步与券商实盘，退出自动彻底删除。"
+                    } else {
+                        "Explore multi-market analytics on an isolated ephemeral DB (gildstep_demo.db). Sync & brokers are hard-blocked and deleted cleanly on exit."
+                    },
+                    borderColor = if (state.isDemoMode) colors.accentBorder else colors.border,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (state.isDemoMode) {
+                                if (isZh) "当前正处于演示沙盒模式" else "Demo Sandbox Active"
+                            } else {
+                                if (isZh) "切换至演示账本体验" else "Switch to Demo Sandbox"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (state.isDemoMode) colors.accent else colors.inkPrimary,
+                        )
+                        Switch(
+                            checked = state.isDemoMode,
+                            enabled = !state.isDemoBusy,
+                            onCheckedChange = { viewModel.toggleDemoMode(it) },
+                            modifier = Modifier.testTag("switch_settings_demo_mode"),
+                        )
+                    }
+                }
+            }
             // 1. Appearance & 5 Curated Themes
             item {
                 SectionCard(title = stringResource(R.string.settings_appearance)) {
@@ -254,7 +280,7 @@ fun SettingsScreen(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.SystemUpdate, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (isZh) "检查与管理软件更新" else "Check & Manage Software Updates")
                     }
@@ -419,7 +445,7 @@ fun SettingsScreen(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Icon(Icons.Rounded.AccountBalance, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.AccountBalance, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (isZh) "管理券商官方连接（嘉信理财 / 盈透证券）" else "Manage Broker Connections (Schwab / IBKR Flex)")
                     }
@@ -527,7 +553,7 @@ fun SettingsScreen(
                             border = BorderStroke(1.dp, colors.accentBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                         ) {
-                            Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.Lock, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isZh) "立即锁定账本" else "Lock Ledger Now")
                         }
@@ -583,7 +609,7 @@ fun SettingsScreen(
                                 .size(48.dp)
                                 .testTag("btn_settings_add_account"),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent)
+                            Icon(GildstepIcons.Add, contentDescription = null, tint = colors.accent)
                         }
                     },
                 ) {
@@ -616,10 +642,10 @@ fun SettingsScreen(
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(onClick = { editingAccount = acc }, modifier = Modifier.size(40.dp)) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                            Icon(GildstepIcons.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(onClick = { deletingAccount = acc }, modifier = Modifier.size(40.dp)) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = if (isZh) "删除账户" else "Delete account", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
+                                            Icon(GildstepIcons.Delete, contentDescription = if (isZh) "删除账户" else "Delete account", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
                                         }
                                         Switch(
                                             checked = !acc.archived,
@@ -668,7 +694,7 @@ fun SettingsScreen(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Icon(Icons.Rounded.MenuBook, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.MenuBook, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (isZh) "查看星阶使用指南（6 章操作手册）" else "Open User Manual (6 Chapters)")
                     }
@@ -683,7 +709,7 @@ fun SettingsScreen(
                         border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.55f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
                     ) {
-                        Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.DeleteSweep, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (isZh) "一键清空历史流水（两步确认+自动备份）" else "Clear All Ledger History (2-Step + Auto Backup)")
                     }

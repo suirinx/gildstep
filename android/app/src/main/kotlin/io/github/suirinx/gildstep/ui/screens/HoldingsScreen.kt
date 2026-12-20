@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,16 +24,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +70,7 @@ import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.PortfolioGroupRecord
+import io.github.suirinx.gildstep.sync.OverwriteSnapshotSyncEngine
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.LocalAppLocked
@@ -193,7 +186,7 @@ fun HoldingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.Rounded.History, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.History, null, tint = colors.statusWarn, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = if (isZh) "正在回看 $replayDate" else "Viewing $replayDate (Read-Only)",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -211,6 +204,207 @@ fun HoldingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // v1.4 Custom Strategy Tags / Goal Buckets Strip & Grouped Portfolio View
+            item(key = "section_strategy_tags") {
+                var showAddTagDialog by rememberSaveable { mutableStateOf(false) }
+                var newTagName by rememberSaveable { mutableStateOf("") }
+                var taggingHoldingId by rememberSaveable { mutableStateOf<String?>(null) }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isZh) "策略标签与目标分桶" else "Strategy Tags & Goal Buckets",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkPrimary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { viewModel.setGroupByStrategyTag(!state.groupByStrategyTag) }) {
+                                    Text(
+                                        text = if (state.groupByStrategyTag) {
+                                            if (isZh) "按资产类" else "By Class"
+                                        } else {
+                                            if (isZh) "按策略分组" else "Group by Tag"
+                                        },
+                                        color = colors.accent,
+                                    )
+                                }
+                                TextButton(onClick = { showAddTagDialog = true }) {
+                                    Text(if (isZh) "+ 新标签" else "+ New Tag", color = colors.accent)
+                                }
+                            }
+                        }
+
+                        if (state.strategyTags.isEmpty()) {
+                            Text(
+                                text = if (isZh) "可创建如「核心蓝筹」「红利现金流」「定投计划」等策略标签归类持仓。" else "Create tags like Core, Dividend Income, or Index DCA to group holdings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                state.strategyTags.take(5).forEach { tag ->
+                                    val count = state.assetStrategyTags.values.count { list -> list.any { it.id == tag.id } }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.accentSoft,
+                                        border = BorderStroke(1.dp, colors.accentBorder),
+                                    ) {
+                                        Text(
+                                            text = "${tag.name} ($count)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.accent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.groupByStrategyTag && state.allHoldings.isNotEmpty()) {
+                            HorizontalDivider(color = colors.border)
+                            val groupedByTag = state.strategyTags.map { tag ->
+                                tag.name to state.allHoldings.filter { h ->
+                                    state.assetStrategyTags[h.assetId].orEmpty().any { it.id == tag.id }
+                                }
+                            }.filter { it.second.isNotEmpty() }
+                            val untagged = state.allHoldings.filter { h -> state.assetStrategyTags[h.assetId].isNullOrEmpty() }
+                            val allTagGroups = groupedByTag + if (untagged.isNotEmpty()) {
+                                listOf((if (isZh) "未分配策略" else "Untagged") to untagged)
+                            } else {
+                                emptyList()
+                            }
+                            allTagGroups.forEach { (bucketName, bucketHoldings) ->
+                                val subtotal = HoldingsViewModel.computeGroupSubtotalBaseMinor(bucketHoldings)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "$bucketName (${bucketHoldings.size})",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.accent,
+                                        )
+                                        MaskedAmountText(
+                                            amountMinor = subtotal,
+                                            currency = state.baseCurrency,
+                                            privacyMasked = privacyMasked,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.inkPrimary,
+                                        )
+                                    }
+                                    bucketHoldings.forEach { h ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { taggingHoldingId = h.assetId }
+                                                .padding(vertical = 3.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "${h.symbol} · ${h.name}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = if (isZh) "配置标签" else "Tag",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showAddTagDialog && !isAppLocked) {
+                    AlertDialog(
+                        onDismissRequest = { showAddTagDialog = false },
+                        title = { Text(if (isZh) "新建策略标签" else "Create Strategy Tag") },
+                        text = {
+                            OutlinedTextField(
+                                value = newTagName,
+                                onValueChange = { newTagName = it },
+                                label = { Text(if (isZh) "标签名称（如：核心蓝筹）" else "Tag Name (e.g. Core)") },
+                                singleLine = true,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    if (newTagName.isNotBlank()) {
+                                        viewModel.createStrategyTag(newTagName.trim())
+                                        newTagName = ""
+                                    }
+                                    showAddTagDialog = false
+                                },
+                            ) { Text(if (isZh) "创建" else "Create") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showAddTagDialog = false }) { Text(if (isZh) "取消" else "Cancel") }
+                        },
+                    )
+                }
+
+                taggingHoldingId?.let { aid ->
+                    val assignedIds = state.assetStrategyTags[aid].orEmpty().map { it.id }.toSet()
+                    if (!isAppLocked) {
+                        AlertDialog(
+                            onDismissRequest = { taggingHoldingId = null },
+                            title = { Text(if (isZh) "分配策略标签" else "Assign Strategy Tags") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (state.strategyTags.isEmpty()) {
+                                        Text(if (isZh) "请先创建策略标签。" else "Create a strategy tag first.")
+                                    } else {
+                                        state.strategyTags.forEach { tag ->
+                                            val checked = tag.id in assignedIds
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { viewModel.toggleAssetStrategyTag(aid, tag.id) }
+                                                    .padding(vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(tag.name, color = colors.inkPrimary)
+                                                Text(
+                                                    text = if (checked) (if (isZh) "已选" else "Assigned") else (if (isZh) "点击添加" else "Tap to add"),
+                                                    color = if (checked) colors.accent else colors.inkMuted,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { taggingHoldingId = null }) { Text(if (isZh) "完成" else "Done") }
+                            },
+                        )
                     }
                 }
             }
@@ -276,7 +470,7 @@ fun HoldingsScreen(
                                 contentColor = colors.onAccent,
                             ),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(if (isZh) "添加持仓" else "Add Holding", maxLines = 1)
                         }
@@ -288,7 +482,7 @@ fun HoldingsScreen(
                                     .testTag("btn_holdings_toolbar_menu"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    imageVector = GildstepIcons.MoreVert,
                                     contentDescription = if (isZh) "持仓工具菜单" else "Holdings tools",
                                     tint = colors.inkPrimary,
                                 )
@@ -301,7 +495,7 @@ fun HoldingsScreen(
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text(if (isZh) "历史持仓回看" else "Historical Replay", color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.History, null, tint = colors.accent) },
+                                        leadingIcon = { Icon(GildstepIcons.History, null, tint = colors.accent) },
                                         onClick = {
                                             toolbarMenuExpanded = false
                                             showTimeMachineSheet = true
@@ -310,7 +504,7 @@ fun HoldingsScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text(if (isZh) "新建账户" else "New Account", color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Add, null, tint = colors.accent) },
+                                        leadingIcon = { Icon(GildstepIcons.Add, null, tint = colors.accent) },
                                         onClick = {
                                             toolbarMenuExpanded = false
                                             showCreateAccountDialog = true
@@ -319,7 +513,7 @@ fun HoldingsScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text(if (isZh) "管理账户与分组" else "Manage Accounts & Groups", color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.AccountBalance, null, tint = colors.inkSecondary) },
+                                        leadingIcon = { Icon(GildstepIcons.AccountBalance, null, tint = colors.inkSecondary) },
                                         onClick = {
                                             toolbarMenuExpanded = false
                                             showManageAccountsDialog = true
@@ -376,6 +570,55 @@ fun HoldingsScreen(
                 }
             }
 
+            // Broker API Isolated Partition Card (Schwab / IBKR accounts listed separately & sync-protected)
+            val brokerApiAccounts = state.accounts.filter { OverwriteSnapshotSyncEngine.isBrokerApiAccount(it) }
+            if (brokerApiAccounts.isNotEmpty()) {
+                val brokerAccountIds = brokerApiAccounts.map { it.id }.toSet()
+                val brokerHoldings = state.allHoldings.filter { it.accountId in brokerAccountIds }
+                item(key = "section_broker_api_isolated_partition") {
+                    SectionCard(
+                        title = if (isZh) "券商 API 独立分区 (${brokerApiAccounts.size})" else "Broker API Isolated Partition (${brokerApiAccounts.size})",
+                        subtitle = if (isZh) {
+                            "来自 Schwab / IBKR 接口的资产单独列出，云盘快照覆盖同步绝不改动此分区。"
+                        } else {
+                            "Schwab / IBKR API accounts are partitioned separately and protected from snapshot overwrite sync."
+                        },
+                        borderColor = colors.accentBorder,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            brokerApiAccounts.forEach { acc ->
+                                val count = brokerHoldings.count { it.accountId == acc.id }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(GildstepIcons.Shield, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "${acc.name} (${acc.institution})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    StatusPill(
+                                        text = if (isZh) "$count 持仓 · 同步保护" else "$count pos · Protected",
+                                        color = colors.accent,
+                                        backgroundColor = colors.accentSoft,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (!state.isLoading && state.groups.isEmpty()) {
                 item {
                     SectionCard {
@@ -422,7 +665,7 @@ fun HoldingsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                imageVector = if (group.expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                imageVector = if (group.expanded) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                                 contentDescription = stringResource(R.string.cd_expand_group),
                                 tint = colors.inkSecondary,
                             )
@@ -527,11 +770,11 @@ fun HoldingsScreen(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Icon(Icons.Rounded.CalendarMonth, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.CalendarMonth, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (isZh) "选择日期：$pickedHistoryDate" else "Select Date: $pickedHistoryDate")
                     }
-                    if (isBeforeOpening && earliest != null) {
+                    if (isBeforeOpening) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = colors.statusWarnSoft,
@@ -715,7 +958,7 @@ fun HoldingsScreen(
                                     },
                                     modifier = Modifier.size(36.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = if (isZh) "删除账户" else "Delete account", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
+                                    Icon(GildstepIcons.Delete, contentDescription = if (isZh) "删除账户" else "Delete account", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -737,7 +980,7 @@ fun HoldingsScreen(
                                     },
                                     modifier = Modifier.size(36.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = if (isZh) "删除分组" else "Delete group", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
+                                    Icon(GildstepIcons.Delete, contentDescription = if (isZh) "删除分组" else "Delete group", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -1034,7 +1277,7 @@ private fun HoldingCompactRow(
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MoreVert,
+                    imageVector = GildstepIcons.MoreVert,
                     contentDescription = if (isZh) "持仓操作" else "Holding actions",
                     tint = colors.inkMuted,
                     modifier = Modifier.size(18.dp),
@@ -1048,7 +1291,7 @@ private fun HoldingCompactRow(
                 ) {
                     DropdownMenuItem(
                         text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                        leadingIcon = { Icon(GildstepIcons.Edit, null, tint = colors.accent) },
                         onClick = {
                             menuExpanded = false
                             onEdit()
@@ -1056,7 +1299,7 @@ private fun HoldingCompactRow(
                     )
                     DropdownMenuItem(
                         text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                        leadingIcon = { Icon(GildstepIcons.Delete, null, tint = colors.statusDanger) },
                         onClick = {
                             menuExpanded = false
                             onDelete()

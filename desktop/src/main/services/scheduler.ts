@@ -292,6 +292,8 @@ export interface BackgroundSchedulerOptions {
   onGenerateMorningDailyBrief?: (
     nowIso: string
   ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
+  /** v1.4: Scheduled Proactive Weekly Patrol check (strictly skips Demo Mode & locked state). */
+  onCheckWeeklyPatrol?: (nowIso: string) => Promise<void> | void
   quoteIntervalMinutes?: number
   /** A16: Optional sub-minute quote polling interval in seconds (15..3600) for adaptive market-hours polling */
   quoteIntervalSeconds?: number
@@ -342,6 +344,7 @@ export class BackgroundScheduler {
   private readonly onGenerateMorningDailyBrief?: (
     nowIso: string
   ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
+  private readonly onCheckWeeklyPatrol?: (nowIso: string) => Promise<void> | void
   private readonly nowProvider: () => number
   private readonly setIntervalFn: typeof setInterval
   private readonly clearIntervalFn: typeof clearInterval
@@ -373,6 +376,7 @@ export class BackgroundScheduler {
     this.onEvaluateDrawdownAlerts = options.onEvaluateDrawdownAlerts
     this.onCheckDisclosureUpdates = options.onCheckDisclosureUpdates
     this.onGenerateMorningDailyBrief = options.onGenerateMorningDailyBrief
+    this.onCheckWeeklyPatrol = options.onCheckWeeklyPatrol
     this.isWindowVisible = options.isWindowVisible
     this.isAnyMarketOpen = options.isAnyMarketOpen
     this.quoteIntervalMs =
@@ -562,6 +566,13 @@ export class BackgroundScheduler {
           const briefCandidate = await this.onGenerateMorningDailyBrief(nowIso)
           if (briefCandidate && !isQuietNow) {
             candidates.push(briefCandidate)
+          }
+        }
+        if (this.onCheckWeeklyPatrol) {
+          try {
+            await this.onCheckWeeklyPatrol(nowIso)
+          } catch {
+            // Non-fatal: patrol failure never blocks reminder dispatch
           }
         }
       }

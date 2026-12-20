@@ -19,6 +19,8 @@ const INDEX_CACHE_SYMBOL_PREFIX = 'IDX:'
 
 export interface MarketCacheDbOptions {
   nowProvider?: () => Date
+  /** When true, defers opening/creating SQLite file until first read/write (keeps startup non-blocking). */
+  lazyOpen?: boolean
 }
 
 export interface GetMarketCacheBarsInput {
@@ -270,26 +272,43 @@ interface CacheSyncMetaSqlRow {
 export class MarketCacheDb {
   private readonly dbPath: string
   private readonly nowProvider: () => Date
-  private db: DatabaseSync
+  private db: DatabaseSync | null = null
+  private explicitlyClosed = false
 
   constructor(dbPath: string, options?: MarketCacheDbOptions) {
     this.dbPath = dbPath
     this.nowProvider = options?.nowProvider ?? (() => new Date())
 
-    if (dbPath !== ':memory:') {
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+    if (options?.lazyOpen !== true || dbPath === ':memory:') {
+      this.ensureOpen()
     }
+  }
 
+  public isConnectionOpen(): boolean {
+    return Boolean(this.db && this.db.isOpen)
+  }
+
+  private ensureOpen(): DatabaseSync {
+    if (this.explicitlyClosed) {
+      throw new Error('MarketCacheDb connection is closed')
+    }
+    if (this.db && this.db.isOpen) {
+      return this.db
+    }
+    if (this.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true })
+    }
     try {
       this.db = this.openAndInitialize(false)
     } catch {
-      if (dbPath === ':memory:') {
+      if (this.dbPath === ':memory:') {
         throw new Error('Failed to initialize in-memory MarketCacheDb')
       }
       // Self-heal: wipe ONLY corrupt cache companion files and recreate cleanly
       removeCacheCompanionFiles(this.dbPath)
       this.db = this.openAndInitialize(true)
     }
+    return this.db
   }
 
   private nowIso(): string {
@@ -306,24 +325,37 @@ export class MarketCacheDb {
 
       opened.exec('PRAGMA busy_timeout = 5000;')
       opened.exec('PRAGMA foreign_keys = ON;')
+      opened.exec('PRAGMA cache_size = -4000;')
+      opened.exec('PRAGMA temp_store = MEMORY;')
 
-      // Verify existing file integrity before mutating anything
-      const checkRows = opened.prepare('PRAGMA integrity_check').all() as Array<{
-        integrity_check?: string
+      // Fast-path integrity probe: PRAGMA quick_check(1), escalating to full integrity_check only on anomaly
+      const quickRows = opened.prepare('PRAGMA quick_check(1)').all() as Array<{
+        quick_check?: string
       }>
-      const messages = checkRows
-        .map((r) => (typeof r.integrity_check === 'string' ? r.integrity_check : String(r)))
+      const quickMsgs = quickRows
+        .map((r) => (typeof r.quick_check === 'string' ? r.quick_check : String(r)))
         .filter((m) => m.length > 0)
-      if (messages.length !== 1 || messages[0].toLowerCase() !== 'ok') {
-        throw new Error(`Market cache integrity_check failed: ${messages.join('; ')}`)
+      if (quickMsgs.length !== 1 || quickMsgs[0].toLowerCase() !== 'ok') {
+        const checkRows = opened.prepare('PRAGMA integrity_check').all() as Array<{
+          integrity_check?: string
+        }>
+        const messages = checkRows
+          .map((r) => (typeof r.integrity_check === 'string' ? r.integrity_check : String(r)))
+          .filter((m) => m.length > 0)
+        if (messages.length !== 1 || messages[0].toLowerCase() !== 'ok') {
+          throw new Error(`Market cache integrity_check failed: ${messages.join('; ')}`)
+        }
       }
 
       if (this.dbPath !== ':memory:') {
         opened.exec('PRAGMA journal_mode = WAL;')
+        opened.exec('PRAGMA journal_size_limit = 4194304;')
       }
       opened.exec('PRAGMA synchronous = NORMAL;')
 
       // Validate schema version if cache_meta already exists
+      let existingVerMatched = false
+      let hasCreatedAt = false
       const metaTable = opened
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cache_meta'")
         .get() as { name?: string } | undefined
@@ -336,36 +368,45 @@ export class MarketCacheDb {
           if (!Number.isInteger(parsedVer) || parsedVer <= 0 || parsedVer > MARKET_CACHE_SCHEMA_VERSION) {
             throw new Error(`Unsupported market cache schema_version: ${verRow.value}`)
           }
+          existingVerMatched = parsedVer === MARKET_CACHE_SCHEMA_VERSION
         }
+        const createdRow = opened
+          .prepare("SELECT value FROM cache_meta WHERE key = 'created_at'")
+          .get() as { value?: string } | undefined
+        hasCreatedAt = Boolean(createdRow?.value)
       }
 
       opened.exec(MARKET_CACHE_SCHEMA_V1_DDL)
       migrateOhlcvBarsColumns(opened)
 
-      const now = this.nowIso()
-      opened
-        .prepare(
-          `INSERT INTO cache_meta (key, value, updated_at)
-           VALUES ('schema_version', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-        )
-        .run(String(MARKET_CACHE_SCHEMA_VERSION), now)
-
-      opened
-        .prepare(
-          `INSERT OR IGNORE INTO cache_meta (key, value, updated_at)
-           VALUES ('created_at', ?, ?)`
-        )
-        .run(now, now)
-
-      if (recordRebuiltAt) {
-        opened
-          .prepare(
-            `INSERT INTO cache_meta (key, value, updated_at)
-             VALUES ('rebuilt_at', ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-          )
-          .run(now, now)
+      if (!existingVerMatched || !hasCreatedAt || recordRebuiltAt) {
+        const now = this.nowIso()
+        if (!existingVerMatched) {
+          opened
+            .prepare(
+              `INSERT INTO cache_meta (key, value, updated_at)
+               VALUES ('schema_version', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+            )
+            .run(String(MARKET_CACHE_SCHEMA_VERSION), now)
+        }
+        if (!hasCreatedAt) {
+          opened
+            .prepare(
+              `INSERT OR IGNORE INTO cache_meta (key, value, updated_at)
+               VALUES ('created_at', ?, ?)`
+            )
+            .run(now, now)
+        }
+        if (recordRebuiltAt) {
+          opened
+            .prepare(
+              `INSERT INTO cache_meta (key, value, updated_at)
+               VALUES ('rebuilt_at', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+            )
+            .run(now, now)
+        }
       }
 
       return opened
@@ -381,10 +422,8 @@ export class MarketCacheDb {
     }
   }
 
-  private assertOpen(): void {
-    if (!this.db.isOpen) {
-      throw new Error('MarketCacheDb connection is closed')
-    }
+  private assertOpen(): DatabaseSync {
+    return this.ensureOpen()
   }
 
   private resolveEffectiveAdjMode(
@@ -393,7 +432,8 @@ export class MarketCacheDb {
     requestedAdjMode?: OhlcvAdjustmentMode
   ): OhlcvAdjustmentMode | null {
     if (requestedAdjMode) return requestedAdjMode
-    const rows = this.db
+    const db = this.ensureOpen()
+    const rows = db
       .prepare('SELECT DISTINCT adj_mode FROM ohlcv_bars WHERE market = ? AND symbol = ?')
       .all(market, symbol) as Array<{ adj_mode: OhlcvAdjustmentMode }>
     if (rows.length === 0) return null
@@ -405,7 +445,7 @@ export class MarketCacheDb {
   }
 
   public getBars(input: GetMarketCacheBarsInput): OhlcvBarRecord[] {
-    this.assertOpen()
+    const db = this.assertOpen()
     const storageSymbol = toStorageCacheSymbol(input.symbol, input.instrumentType)
     if (storageSymbol.length === 0) return []
 
@@ -431,7 +471,7 @@ export class MarketCacheDb {
     let rows: OhlcvBarSqlRow[]
     if (hasLimit) {
       const limitInt = Math.trunc(input.limit!)
-      rows = this.db
+      rows = db
         .prepare(
           `SELECT market, symbol, adj_mode, bar_date, open_scaled, high_scaled, low_scaled,
                   close_scaled, adj_close_scaled, volume, turnover_minor, turnover_rate_pct,
@@ -444,7 +484,7 @@ export class MarketCacheDb {
         .all(...params, limitInt) as unknown as OhlcvBarSqlRow[]
       rows.reverse()
     } else {
-      rows = this.db
+      rows = db
         .prepare(
           `SELECT market, symbol, adj_mode, bar_date, open_scaled, high_scaled, low_scaled,
                   close_scaled, adj_close_scaled, volume, turnover_minor, turnover_rate_pct,
@@ -500,14 +540,14 @@ export class MarketCacheDb {
   public getBarStats(
     input: Pick<GetMarketCacheBarsInput, 'market' | 'symbol' | 'adjMode' | 'instrumentType'>
   ): { count: number; latestBarDate: string | null } {
-    this.assertOpen()
+    const db = this.assertOpen()
     const storageSymbol = toStorageCacheSymbol(input.symbol, input.instrumentType)
     if (storageSymbol.length === 0) return { count: 0, latestBarDate: null }
 
     const adjMode = this.resolveEffectiveAdjMode(input.market, storageSymbol, input.adjMode)
     if (!adjMode) return { count: 0, latestBarDate: null }
 
-    const row = this.db
+    const row = db
       .prepare(
         `SELECT COUNT(*) AS cnt, MAX(bar_date) AS max_date
          FROM ohlcv_bars
@@ -529,19 +569,19 @@ export class MarketCacheDb {
     adjMode?: OhlcvAdjustmentMode,
     instrumentType?: InstrumentType
   ): MarketCacheSymbolMeta | null {
-    this.assertOpen()
+    const db = this.assertOpen()
     const storageSymbol = toStorageCacheSymbol(symbol, instrumentType)
     if (storageSymbol.length === 0) return null
 
     const row = adjMode
-      ? (this.db
+      ? (db
           .prepare(
             `SELECT market, symbol, adj_mode, last_bar_date, bar_count, last_synced_at, source, last_error
              FROM cache_sync_meta
              WHERE market = ? AND symbol = ? AND adj_mode = ?`
           )
           .get(market, storageSymbol, adjMode) as CacheSyncMetaSqlRow | undefined)
-      : (this.db
+      : (db
           .prepare(
             `SELECT market, symbol, adj_mode, last_bar_date, bar_count, last_synced_at, source, last_error
              FROM cache_sync_meta
@@ -565,10 +605,10 @@ export class MarketCacheDb {
   }
 
   public upsertBars(bars: readonly OhlcvBarRecord[], meta?: UpsertMarketCacheBarsMeta): number {
-    this.assertOpen()
+    const db = this.assertOpen()
     const now = this.nowIso()
 
-    const upsertBarStmt = this.db.prepare(
+    const upsertBarStmt = db.prepare(
       `INSERT INTO ohlcv_bars (
          market, symbol, adj_mode, bar_date,
          open_scaled, high_scaled, low_scaled, close_scaled, adj_close_scaled,
@@ -589,7 +629,7 @@ export class MarketCacheDb {
          fetched_at = excluded.fetched_at`
     )
 
-    const upsertCalStmt = this.db.prepare(
+    const upsertCalStmt = db.prepare(
       `INSERT INTO market_calendars (market, trade_date, source, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(market, trade_date) DO UPDATE SET
@@ -597,13 +637,13 @@ export class MarketCacheDb {
          updated_at = excluded.updated_at`
     )
 
-    const statsStmt = this.db.prepare(
+    const statsStmt = db.prepare(
       `SELECT COUNT(*) AS cnt, MAX(bar_date) AS max_date
        FROM ohlcv_bars
        WHERE market = ? AND symbol = ? AND adj_mode = ?`
     )
 
-    const upsertMetaStmt = this.db.prepare(
+    const upsertMetaStmt = db.prepare(
       `INSERT INTO cache_sync_meta (
          market, symbol, adj_mode, last_bar_date, bar_count, last_synced_at, source, last_error
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -623,7 +663,7 @@ export class MarketCacheDb {
 
     let upsertedCount = 0
 
-    this.db.exec('BEGIN IMMEDIATE')
+    db.exec('BEGIN IMMEDIATE')
     try {
       for (const bar of bars) {
         const effectiveInstrumentType = bar.instrumentType ?? meta?.instrumentType
@@ -732,11 +772,11 @@ export class MarketCacheDb {
         )
       }
 
-      this.db.exec('COMMIT')
+      db.exec('COMMIT')
     } catch (err) {
-      if (this.db.isTransaction) {
+      if (db.isTransaction) {
         try {
-          this.db.exec('ROLLBACK')
+          db.exec('ROLLBACK')
         } catch {
           // ignore rollback error
         }
@@ -748,13 +788,13 @@ export class MarketCacheDb {
   }
 
   public recordCalendarDates(market: Market, dates: readonly string[], source: string): void {
-    this.assertOpen()
+    const db = this.assertOpen()
     const validDates = Array.from(new Set(dates.map((d) => d.trim()).filter(isValidIsoDate)))
     if (validDates.length === 0) return
 
     const now = this.nowIso()
     const resolvedSource = source.trim() || 'manual'
-    const stmt = this.db.prepare(
+    const stmt = db.prepare(
       `INSERT INTO market_calendars (market, trade_date, source, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(market, trade_date) DO UPDATE SET
@@ -762,16 +802,16 @@ export class MarketCacheDb {
          updated_at = excluded.updated_at`
     )
 
-    this.db.exec('BEGIN IMMEDIATE')
+    db.exec('BEGIN IMMEDIATE')
     try {
       for (const tradeDate of validDates) {
         stmt.run(market, tradeDate, resolvedSource, now)
       }
-      this.db.exec('COMMIT')
+      db.exec('COMMIT')
     } catch (err) {
-      if (this.db.isTransaction) {
+      if (db.isTransaction) {
         try {
-          this.db.exec('ROLLBACK')
+          db.exec('ROLLBACK')
         } catch {
           // ignore rollback error
         }
@@ -785,7 +825,7 @@ export class MarketCacheDb {
     startDate: string,
     tradingDays: number
   ): AddTradingDaysResult {
-    this.assertOpen()
+    const db = this.assertOpen()
     const days = Math.max(0, Math.trunc(tradingDays))
     if (!isValidIsoDate(startDate)) {
       throw new Error(`Invalid ISO startDate for addTradingDays: ${startDate}`)
@@ -802,7 +842,7 @@ export class MarketCacheDb {
       }
     }
 
-    const futureRows = this.db
+    const futureRows = db
       .prepare(
         `SELECT trade_date
          FROM market_calendars
@@ -833,7 +873,7 @@ export class MarketCacheDb {
   }
 
   public getStatus(): MarketCacheStatus {
-    if (!this.db.isOpen) {
+    if (this.explicitlyClosed) {
       return {
         healthy: false,
         schemaVersion: MARKET_CACHE_SCHEMA_VERSION,
@@ -847,24 +887,25 @@ export class MarketCacheDb {
         symbols: []
       }
     }
+    const db = this.ensureOpen()
 
-    const totalBarsRow = this.db
+    const totalBarsRow = db
       .prepare('SELECT COUNT(*) AS cnt FROM ohlcv_bars')
       .get() as { cnt?: number } | undefined
-    const symbolCountRow = this.db
+    const symbolCountRow = db
       .prepare("SELECT COUNT(DISTINCT market || ':' || symbol) AS cnt FROM ohlcv_bars")
       .get() as { cnt?: number } | undefined
-    const calCountRow = this.db
+    const calCountRow = db
       .prepare('SELECT COUNT(*) AS cnt FROM market_calendars')
       .get() as { cnt?: number } | undefined
-    const latestSyncRow = this.db
+    const latestSyncRow = db
       .prepare('SELECT MAX(last_synced_at) AS latest FROM cache_sync_meta')
       .get() as { latest?: string | null } | undefined
-    const rebuiltRow = this.db
+    const rebuiltRow = db
       .prepare("SELECT value FROM cache_meta WHERE key = 'rebuilt_at'")
       .get() as { value?: string } | undefined
 
-    const metaRows = this.db
+    const metaRows = db
       .prepare(
         `SELECT market, symbol, adj_mode, last_bar_date, bar_count, last_synced_at, source, last_error
          FROM cache_sync_meta
@@ -897,8 +938,19 @@ export class MarketCacheDb {
     }
   }
 
+  public shrinkMemoryIfOpen(): void {
+    if (this.db && this.db.isOpen) {
+      try {
+        this.db.exec('PRAGMA shrink_memory;')
+      } catch {
+        // Best-effort memory release
+      }
+    }
+  }
+
   public rebuild(): MarketCacheStatus {
     this.close()
+    this.explicitlyClosed = false
     if (this.dbPath !== ':memory:') {
       removeCacheCompanionFiles(this.dbPath)
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true })
@@ -908,6 +960,7 @@ export class MarketCacheDb {
   }
 
   public close(): void {
+    this.explicitlyClosed = true
     if (this.db && this.db.isOpen) {
       this.db.close()
     }

@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -21,11 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -250,7 +247,7 @@ fun PublicQuoteKlineCard(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(GildstepIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = if (isZh) "记一笔" else "Record",
@@ -267,7 +264,7 @@ fun PublicQuoteKlineCard(
                         .testTag("btn_kline_refresh"),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
+                        imageVector = GildstepIcons.Refresh,
                         contentDescription = if (isZh) "刷新行情" else "Refresh quote",
                         tint = colors.accent,
                     )
@@ -679,7 +676,7 @@ fun PublicQuoteKlineCard(
                             enabled = safePanOffset < maxPanOffset,
                             modifier = Modifier.size(32.dp),
                         ) {
-                            Icon(Icons.Rounded.ChevronLeft, contentDescription = if (isZh) "更早" else "Earlier", tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.ChevronLeft, contentDescription = if (isZh) "更早" else "Earlier", tint = colors.accent, modifier = Modifier.size(18.dp))
                         }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -701,7 +698,7 @@ fun PublicQuoteKlineCard(
                             enabled = safePanOffset > 0,
                             modifier = Modifier.size(32.dp),
                         ) {
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = if (isZh) "更近" else "Later", tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.ChevronRight, contentDescription = if (isZh) "更近" else "Later", tint = colors.accent, modifier = Modifier.size(18.dp))
                         }
                     }
                 } else {

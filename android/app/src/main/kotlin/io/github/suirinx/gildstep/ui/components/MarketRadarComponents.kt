@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -23,10 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -380,7 +378,7 @@ fun FearGreedGaugeCard(
                     color = colors.accent,
                 )
                 Icon(
-                    imageVector = if (showFactors) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = if (showFactors) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                     contentDescription = null,
                     tint = colors.accent,
                     modifier = Modifier.size(18.dp),
@@ -604,7 +602,7 @@ fun HotConceptThemesCard(
                     ) {
                         PnlBadge(bps = theme.avgChangeBps)
                         Icon(
-                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = if (isExpanded) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                             contentDescription = null,
                             tint = colors.inkMuted,
                             modifier = Modifier.size(18.dp),
@@ -961,7 +959,7 @@ fun DcaBacktestWorkbenchCard(
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(GildstepIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(if (isZh) "运行定投回测" else "Run DCA Backtest")
         }

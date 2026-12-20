@@ -37,15 +37,22 @@ foreach ($item in $allowed) {
     if (Test-GildstepSensitivePath -Path $item) { throw "Guard rejected $item" }
 }
 
-# Require both workflows to invoke the same scanner before executing dependency scripts.
+# Require the shared composite guard action to run both checks in order,
+# and require both workflows to invoke it after checkout and before npm ci.
+$guardActionPath = Join-Path $PSScriptRoot '../../../.github/actions/gildstep-guards/action.yml'
+$guardActionYaml = Get-Content -Raw -LiteralPath $guardActionPath
+$actionScan = $guardActionYaml.IndexOf('./desktop/scripts/guard-sensitive-files.ps1')
+$actionTest = $guardActionYaml.IndexOf('./desktop/tests/release/guard-sensitive-files.ps1')
+if ($actionScan -lt 0 -or $actionTest -le $actionScan) {
+    throw 'gildstep-guards composite action must execute guard-sensitive-files.ps1 before its test script.'
+}
 foreach ($workflow in 'ci', 'release') {
     $yaml = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../../.github/workflows/$workflow.yml")
     $checkout = $yaml.IndexOf('uses: actions/checkout@')
-    $scan = $yaml.IndexOf('run: ./desktop/scripts/guard-sensitive-files.ps1')
-    $test = $yaml.IndexOf('run: ./desktop/tests/release/guard-sensitive-files.ps1')
+    $guardStep = $yaml.IndexOf('uses: ./.github/actions/gildstep-guards')
     $install = $yaml.IndexOf('run: npm ci')
-    if ($checkout -lt 0 -or $scan -le $checkout -or $test -le $scan -or $install -le $test) {
-        throw "$workflow must guard tracked files after checkout and before npm ci."
+    if ($checkout -lt 0 -or $guardStep -le $checkout -or $install -le $guardStep) {
+        throw "$workflow must invoke ./.github/actions/gildstep-guards after checkout and before npm ci."
     }
 }
-Write-Output "Sensitive-file tests passed ($($blocked.Count) blocked, $($allowed.Count) allowed, both workflows)."
+Write-Output "Sensitive-file tests passed ($($blocked.Count) blocked, $($allowed.Count) allowed, composite guard + workflows)."

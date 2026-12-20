@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,13 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -123,7 +118,7 @@ fun LedgerScreen(
                 OutlinedTextField(
                     value = state.searchQuery,
                     onValueChange = { viewModel.setSearchQuery(it) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkMuted) },
+                    leadingIcon = { Icon(GildstepIcons.Search, contentDescription = null, tint = colors.inkMuted) },
                     placeholder = { Text(stringResource(R.string.ledger_search_placeholder)) },
                     singleLine = true,
                     colors = gildstepFieldColors(),
@@ -139,7 +134,7 @@ fun LedgerScreen(
                             .testTag("btn_ledger_toolbar_menu"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            imageVector = GildstepIcons.MoreVert,
                             contentDescription = if (isZh) "流水工具" else "Ledger menu",
                             tint = colors.inkPrimary,
                         )
@@ -152,7 +147,7 @@ fun LedgerScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text(if (isZh) "一键清空历史流水" else "Clear All History", color = colors.statusDanger) },
-                                leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = colors.statusDanger) },
+                                leadingIcon = { Icon(GildstepIcons.DeleteSweep, null, tint = colors.statusDanger) },
                                 onClick = {
                                     ledgerMenuOpen = false
                                     showClearAllDialog = true
@@ -195,7 +190,7 @@ fun LedgerScreen(
                                 .size(32.dp)
                                 .testTag("btn_clear_ledger_health_filter"),
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = if (isZh) "清除筛选" else "Clear filter", tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.Close, contentDescription = if (isZh) "清除筛选" else "Clear filter", tint = colors.accent, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -430,7 +425,7 @@ fun LedgerScreen(
                                     .testTag("btn_ledger_detail_overflow"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    imageVector = GildstepIcons.MoreVert,
                                     contentDescription = stringResource(R.string.cd_more_menu),
                                     tint = colors.inkPrimary,
                                 )
@@ -444,7 +439,7 @@ fun LedgerScreen(
                                 if (!isTransfer) {
                                     DropdownMenuItem(
                                         text = { Text(if (isZh) "编辑记录" else "Edit Entry", color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                        leadingIcon = { Icon(GildstepIcons.Edit, null, tint = colors.accent) },
                                         onClick = {
                                             overflowOpen = false
                                             viewModel.beginEditSelectedItem()
@@ -462,7 +457,7 @@ fun LedgerScreen(
                                             color = colors.statusDanger,
                                         )
                                     },
-                                    leadingIcon = { Icon(Icons.Rounded.Undo, null, tint = colors.statusDanger) },
+                                    leadingIcon = { Icon(GildstepIcons.Undo, null, tint = colors.statusDanger) },
                                     onClick = {
                                         overflowOpen = false
                                         showReversalConfirm = true

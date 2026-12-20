@@ -1,9 +1,14 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,22 +25,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +61,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.sync.CloudDriveSyncPreset
+import io.github.suirinx.gildstep.sync.OverwriteSnapshotSyncEngine
+import io.github.suirinx.gildstep.sync.SyncOverwriteDirection
+import io.github.suirinx.gildstep.sync.transports.S3AddressingStyle
+import io.github.suirinx.gildstep.sync.transports.S3ProviderPreset
 import io.github.suirinx.gildstep.ui.components.LocalAppLocked
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -104,10 +103,56 @@ fun SyncSettingsScreen(
     var backupPassphrase by rememberSaveable { mutableStateOf("") }
     var pendingRestoreBytes by remember { mutableStateOf<ByteArray?>(null) }
     var restorePassphrase by rememberSaveable { mutableStateOf("") }
+    var cloudOverwritePassphrase by remember { mutableStateOf("") }
 
-    DisposableEffect(showCreateGsbackupDialog || pendingRestoreBytes != null) {
-        onSensitiveScreenChanged(showCreateGsbackupDialog || pendingRestoreBytes != null)
-        onDispose { onSensitiveScreenChanged(false) }
+    DisposableEffect(showCreateGsbackupDialog || pendingRestoreBytes != null || state.pendingOverwritePreview != null) {
+        onSensitiveScreenChanged(showCreateGsbackupDialog || pendingRestoreBytes != null || state.pendingOverwritePreview != null)
+        onDispose {
+            cloudOverwritePassphrase = ""
+            onSensitiveScreenChanged(false)
+        }
+    }
+
+    val safFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.saveSafFolderUri(treeUri.toString())
+        }
+    }
+
+    val safFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { fileUri ->
+        if (fileUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    fileUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.saveSafFileUri(fileUri.toString())
+        }
+    }
+
+    val safCreateSnapshotPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { fileUri ->
+        if (fileUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    fileUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.saveSafFileUri(fileUri.toString())
+        }
     }
 
     val gsbackupRestoreLauncher = rememberLauncherForActivityResult(
@@ -145,7 +190,7 @@ fun SyncSettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -162,6 +207,351 @@ fun SyncSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Demo Sandbox Mode Hard Blocker Notice
+            if (state.isDemoMode) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.statusWarnSoft,
+                        border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().testTag("banner_sync_demo_blocked"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(GildstepIcons.WarningAmber, null, tint = colors.statusWarn)
+                            Text(
+                                text = if (isZh) {
+                                    "当前处于演示沙盒模式：所有云端/局域网同步与备份均已硬阻断 (DEMO_MODE_SYNC_BLOCKED)，退出演示后恢复正常同步。"
+                                } else {
+                                    "Demo Sandbox active: all cloud/LAN sync & backups are hard-blocked (DEMO_MODE_SYNC_BLOCKED). Exit Demo to resume real sync."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // v1.4 S3-Compatible Encrypted Cloud Sync (Cloudflare R2 / Aliyun OSS / Tencent COS / AWS S3 / MinIO)
+            item {
+                var s3Endpoint by remember(state.s3Config.endpointUrl) { mutableStateOf(state.s3Config.endpointUrl) }
+                var s3Region by remember(state.s3Config.region) { mutableStateOf(state.s3Config.region) }
+                var s3Bucket by remember(state.s3Config.bucket) { mutableStateOf(state.s3Config.bucket) }
+                var s3Prefix by remember(state.s3Config.prefix) { mutableStateOf(state.s3Config.prefix) }
+                var s3Style by remember(state.s3Config.addressingStyle) { mutableStateOf(S3AddressingStyle.fromWire(state.s3Config.addressingStyle)) }
+                var s3AccessKey by remember(state.s3Config.accessKeyId) { mutableStateOf(state.s3Config.accessKeyId) }
+                var s3SecretKey by remember { mutableStateOf("") }
+
+                SectionCard(
+                    title = if (isZh) "S3 兼容对象存储加密同步 (R2 / OSS / COS / S3)" else "S3-Compatible Encrypted Sync (R2 / OSS / COS / S3)",
+                    subtitle = if (isZh) {
+                        "纯原生 AWS SigV4 签名，仅上传 GSOP1 端到端密文分片，SecretKey 仅存本机 Android Keystore。"
+                    } else {
+                        "Zero-SDK AWS SigV4 signing; uploads opaque GSOP1 ciphertext blobs only; SecretKey stays in Android Keystore."
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        S3ProviderPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    if (s3Endpoint.isBlank()) s3Endpoint = preset.defaultEndpointHint
+                                    s3Region = preset.defaultRegion
+                                    s3Style = preset.addressingStyle
+                                },
+                                label = { Text(if (isZh) preset.labelZh else preset.labelEn) },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = s3Endpoint,
+                        onValueChange = { s3Endpoint = it },
+                        label = { Text(if (isZh) "HTTPS Endpoint URL" else "HTTPS Endpoint URL") },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = s3Bucket,
+                            onValueChange = { s3Bucket = it },
+                            label = { Text("Bucket") },
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = s3Region,
+                            onValueChange = { s3Region = it },
+                            label = { Text("Region") },
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = s3Prefix,
+                            onValueChange = { s3Prefix = it },
+                            label = { Text(if (isZh) "路径前缀" else "Prefix") },
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = s3Style == S3AddressingStyle.VIRTUAL_HOST,
+                            onClick = {
+                                s3Style = if (s3Style == S3AddressingStyle.PATH) S3AddressingStyle.VIRTUAL_HOST else S3AddressingStyle.PATH
+                            },
+                            label = { Text(if (s3Style == S3AddressingStyle.PATH) "Path Style" else "Virtual Host") },
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = s3AccessKey,
+                        onValueChange = { s3AccessKey = it },
+                        label = { Text("Access Key ID") },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = s3SecretKey,
+                        onValueChange = { s3SecretKey = it },
+                        label = {
+                            Text(
+                                if (state.s3Config.hasSecretAccessKey) {
+                                    if (isZh) "Secret Access Key（已加密保存，留空不变）" else "Secret Access Key (Encrypted; leave blank to keep)"
+                                } else {
+                                    "Secret Access Key"
+                                },
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.saveS3Config(
+                                    endpointUrl = s3Endpoint,
+                                    region = s3Region,
+                                    bucket = s3Bucket,
+                                    prefix = s3Prefix,
+                                    addressingStyle = s3Style,
+                                    accessKeyId = s3AccessKey,
+                                    secretAccessKeyInput = s3SecretKey.takeIf { it.isNotBlank() },
+                                )
+                                s3SecretKey = ""
+                            },
+                            enabled = !state.isDemoMode && !state.syncAndOAuthLockedByKeystore,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Text(if (isZh) "保存 S3 配置" else "Save S3 Config")
+                        }
+                        Button(
+                            onClick = { viewModel.syncS3Now() },
+                            enabled = !state.isDemoMode && !state.isSyncing && state.s3Config.endpointUrl.isNotBlank() && state.s3Config.hasSecretAccessKey,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        ) {
+                            Icon(GildstepIcons.CloudUpload, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isZh) "立即 S3 同步" else "Sync S3 Now")
+                        }
+                    }
+                }
+            }
+
+            // v1.4 Locked Snapshot Overwrite Mode & Cloud-Drive File Sync (Google Drive / OneDrive / iCloud Drive / Dropbox)
+            item {
+                val activePreset = state.selectedCloudDrivePreset
+                val linkedUri = state.safFileUri ?: state.safTreeUri
+                SectionCard(
+                    title = if (isZh) "云盘文件覆盖同步 (Google Drive / OneDrive / iCloud)" else "Cloud-Drive Overwrite Sync (Google Drive / OneDrive / iCloud)",
+                    subtitle = if (isZh) {
+                        "已锁定快照覆盖模式 (${state.syncMode})：通过系统 SAF 选择同一端到端加密文件 ${OverwriteSnapshotSyncEngine.SNAPSHOT_FILE_NAME}，与电脑端零配置互传；券商 API 账户独立分区永不覆盖。"
+                    } else {
+                        "Locked Overwrite Mode (${state.syncMode}): syncs E2E-encrypted ${OverwriteSnapshotSyncEngine.SNAPSHOT_FILE_NAME} via Android SAF with Desktop; Broker API accounts remain isolated and never overwritten."
+                    },
+                    borderColor = colors.accentBorder,
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CloudDriveSyncPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = activePreset == preset,
+                                onClick = { viewModel.selectCloudDrivePreset(preset) },
+                                label = { Text(if (isZh) preset.labelZh else preset.labelEn) },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isZh) activePreset.desktopPathHintZh else activePreset.desktopPathHintEn,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Broker API Isolated Partition Indicator
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.elevated,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth().testTag("card_sync_broker_isolation"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(GildstepIcons.Shield, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (isZh) {
+                                        "券商 API 独立分区保护：${state.protectedBrokerAccounts.size} 个账户（Schwab / IBKR）"
+                                    } else {
+                                        "Broker API Isolated Partition: ${state.protectedBrokerAccounts.size} protected account(s)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkPrimary,
+                                )
+                                Text(
+                                    text = if (state.protectedBrokerAccounts.isEmpty()) {
+                                        if (isZh) "当前无直连券商 API 账户；未来接入后将自动隔离，覆盖同步不会改动其持仓与成交。" else "No connected Broker API accounts yet; once connected they stay isolated from snapshot overwrite."
+                                    } else {
+                                        val names = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else state.protectedBrokerAccounts.joinToString(", ")
+                                        if (isZh) "已锁定保护：$names" else "Protected: $names"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (!linkedUri.isNullOrBlank()) {
+                        Text(
+                            text = if (isZh) {
+                                val modeTag = if (!state.safFileUri.isNullOrBlank()) "文件" else "目录"
+                                "已绑定云盘$modeTag：${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else linkedUri}"
+                            } else {
+                                val modeTag = if (!state.safFileUri.isNullOrBlank()) "File" else "Folder"
+                                "Linked $modeTag: ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else linkedUri}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusOk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    // SAF Binding Buttons: Folder Tree, Existing .gsenc File, or Create New .gsenc File
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                onBeforeExternalActivity()
+                                safFolderPicker.launch(null)
+                            },
+                            enabled = !state.isDemoMode,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Icon(GildstepIcons.FolderOpen, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isZh) "选目录" else "Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onBeforeExternalActivity()
+                                safFilePicker.launch(arrayOf("*/*"))
+                            },
+                            enabled = !state.isDemoMode,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Icon(GildstepIcons.Sync, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isZh) "选 .gsenc" else "Pick File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onBeforeExternalActivity()
+                                safCreateSnapshotPicker.launch(OverwriteSnapshotSyncEngine.SNAPSHOT_FILE_NAME)
+                            },
+                            enabled = !state.isDemoMode,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Icon(GildstepIcons.Add, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isZh) "新建文件" else "New File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = cloudOverwritePassphrase,
+                        onValueChange = { cloudOverwritePassphrase = it },
+                        label = {
+                            Text(
+                                if (isZh) "端到端加密同步口令（8位及以上，仅内存使用）" else "E2E Sync Passphrase (8+ chars, in-memory only)",
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth().testTag("input_cloud_overwrite_passphrase"),
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.prepareCloudOverwritePush(cloudOverwritePassphrase) },
+                            enabled = !state.isDemoMode && !state.isSyncing && !linkedUri.isNullOrBlank() && cloudOverwritePassphrase.length >= 8,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_cloud_overwrite_push"),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        ) {
+                            Icon(GildstepIcons.CloudUpload, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isZh) "推送覆盖云端" else "Push Overwrite", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.prepareCloudOverwritePull(cloudOverwritePassphrase) },
+                            enabled = !state.isDemoMode && !state.isSyncing && !linkedUri.isNullOrBlank() && cloudOverwritePassphrase.isNotEmpty(),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_cloud_overwrite_pull"),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Icon(GildstepIcons.Download, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isZh) "拉取覆盖本机" else "Pull Overwrite", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
             // Keystore degraded lock notice (Gate #21)
             if (state.syncAndOAuthLockedByKeystore) {
                 item {
@@ -176,7 +566,7 @@ fun SyncSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.Lock, null, tint = colors.statusWarn)
+                            Icon(GildstepIcons.Lock, null, tint = colors.statusWarn)
                             Text(
                                 text = stringResource(R.string.lock_keystore_degraded_banner),
                                 style = MaterialTheme.typography.bodySmall,
@@ -240,7 +630,7 @@ fun SyncSettingsScreen(
                                     contentColor = colors.onAccent,
                                 ),
                             ) {
-                                Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.CheckCircle, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (isZh) "确认一致" else "Confirm Match", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -272,14 +662,14 @@ fun SyncSettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn)
+                                Icon(GildstepIcons.WarningAmber, null, tint = colors.statusWarn)
                                 Text(
                                     text = stringResource(R.string.sync_conflicts_title, state.openConflicts.size),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = colors.inkPrimary,
                                 )
                             }
-                            Icon(Icons.Rounded.ChevronRight, null, tint = colors.inkPrimary)
+                            Icon(GildstepIcons.ChevronRight, null, tint = colors.inkPrimary)
                         }
                     }
                 }
@@ -345,7 +735,7 @@ fun SyncSettingsScreen(
                                 contentColor = colors.onAccent,
                             ),
                         ) {
-                            Icon(Icons.Rounded.QrCodeScanner, null, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.QrCodeScanner, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.qr_scanner_title),
@@ -370,7 +760,7 @@ fun SyncSettingsScreen(
                                 border = BorderStroke(1.dp, colors.borderStrong),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                             ) {
-                                Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.Sync, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (isZh) "立即同步" else "Sync Now",
@@ -497,7 +887,7 @@ fun SyncSettingsScreen(
                                             border = BorderStroke(1.dp, colors.accentBorder),
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                                         ) {
-                                            Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(16.dp))
+                                            Icon(GildstepIcons.Sync, null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = when {
@@ -553,7 +943,7 @@ fun SyncSettingsScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Icon(
-                            imageVector = if (moreOptionsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = if (moreOptionsExpanded) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                             contentDescription = null,
                             tint = colors.inkSecondary,
                         )
@@ -665,7 +1055,7 @@ fun SyncSettingsScreen(
                             contentColor = colors.onAccent,
                         ),
                     ) {
-                        Icon(Icons.Rounded.Lock, null)
+                        Icon(GildstepIcons.Lock, null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(if (isZh) "创建口令加密备份（.gsbackup）" else "Create Encrypted Backup (.gsbackup)")
                     }
@@ -685,7 +1075,7 @@ fun SyncSettingsScreen(
                             border = BorderStroke(1.dp, colors.borderStrong),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         ) {
-                            Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.Backup, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isZh) "本机快照" else "Local Snapshot", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -703,7 +1093,7 @@ fun SyncSettingsScreen(
                             border = BorderStroke(1.dp, colors.accentBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                         ) {
-                            Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.Restore, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isZh) "恢复 .gsbackup" else "Restore .gsbackup", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -752,6 +1142,88 @@ fun SyncSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreateGsbackupDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    // Mandatory Overwrite Sync Confirmation Modal (`overwrite_snapshot`)
+    state.pendingOverwritePreview?.takeIf { !isAppLocked }?.let { preview ->
+        val isPush = preview.direction == SyncOverwriteDirection.PUSH_OVERWRITE_REMOTE
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelPendingOverwrite() },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = if (isPush) {
+                        if (isZh) "确认推送覆盖云端快照" else "Confirm Push Overwrite Remote"
+                    } else {
+                        if (isZh) "确认拉取覆盖本机非券商账本" else "Confirm Pull Overwrite Local"
+                    },
+                    color = colors.inkPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isZh) preview.warningZh else preview.warningEn,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.statusWarn,
+                    )
+                    HorizontalDivider(color = colors.border)
+                    Text(
+                        text = if (isZh) "目标位置：${preview.targetLabel}" else "Target: ${preview.targetLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    Text(
+                        text = if (isZh) {
+                            "本机非券商账本：${preview.localNonBrokerAccountCount} 账户 / ${preview.localNonBrokerEventCount} 记录"
+                        } else {
+                            "Local non-broker: ${preview.localNonBrokerAccountCount} accounts / ${preview.localNonBrokerEventCount} events"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkPrimary,
+                    )
+                    Text(
+                        text = if (preview.remoteNonBrokerAccountCount != null && preview.remoteNonBrokerEventCount != null) {
+                            if (isZh) {
+                                "云端快照内容：${preview.remoteNonBrokerAccountCount} 账户 / ${preview.remoteNonBrokerEventCount} 记录 (${preview.remoteTimestampUtc.orEmpty().take(19)})"
+                            } else {
+                                "Remote snapshot: ${preview.remoteNonBrokerAccountCount} accounts / ${preview.remoteNonBrokerEventCount} events (${preview.remoteTimestampUtc.orEmpty().take(19)})"
+                            }
+                        } else {
+                            if (isZh) "云端快照内容：尚未创建或使用不同口令" else "Remote snapshot: none yet or different passphrase"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    Text(
+                        text = if (isZh) {
+                            "受保护券商 API 账户（永不覆盖）：${preview.protectedBrokerAccountCount} 个"
+                        } else {
+                            "Protected Broker API accounts (never overwritten): ${preview.protectedBrokerAccountCount}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.statusOk,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cloudOverwritePassphrase = ""
+                        viewModel.confirmAndExecutePendingOverwrite()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    modifier = Modifier.testTag("btn_confirm_overwrite_sync"),
+                ) {
+                    Text(if (isPush) (if (isZh) "确认覆盖云端" else "Confirm Push") else (if (isZh) "确认备份并覆盖本机" else "Backup & Overwrite Local"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelPendingOverwrite() }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },
@@ -845,6 +1317,15 @@ internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "BACKUP_FAILED" -> if (isZh) "本地备份未完成，请检查存储空间后重试。" else "Local backup failed. Check available storage and retry."
     raw == "RESTORE_FAILED" -> if (isZh) "备份恢复失败，请检查口令与文件完整性。" else "Backup restore failed. Check your passphrase and archive integrity."
     raw == "GDRIVE_SAVE_FAILED" -> if (isZh) "云盘配置保存失败，请检查输入格式。" else "Could not save Drive client ID."
+    raw.startsWith("OVERWRITE_PUSH_OK:") -> if (isZh) "已端到端加密推送覆盖云端快照（券商 API 账户已独立保护）。" else "Encrypted snapshot pushed to cloud drive (Broker API accounts isolated)."
+    raw.startsWith("OVERWRITE_PULL_OK:") -> if (isZh) "已自动备份本机并从云端覆盖非券商账本（券商 API 账户完整保留）。" else "Local backup saved & non-broker ledger overwritten from cloud (Broker API accounts preserved)."
+    raw == "SAF_FOLDER_SAVED" -> if (isZh) "已绑定云盘同步目录。" else "Cloud drive sync folder linked."
+    raw == "SAF_FILE_SAVED" -> if (isZh) "已绑定云盘同步文件 (gildstep-sync-snapshot.gsenc)。" else "Cloud sync snapshot file linked."
+    raw == "SAF_FOLDER_NOT_CONFIGURED" -> if (isZh) "请先选择云盘同步目录或 .gsenc 快照文件。" else "Select a cloud sync folder or .gsenc file first."
+    raw == "REMOTE_SNAPSHOT_NOT_FOUND" -> if (isZh) "所选目录中未找到 gildstep-sync-snapshot.gsenc 快照文件。" else "gildstep-sync-snapshot.gsenc not found in selected location."
+    raw == "OVERWRITE_DECRYPT_FAILED" -> if (isZh) "无法解密云端快照，请核对同步口令与文件完整性。" else "Could not decrypt remote snapshot. Check passphrase and file."
+    raw == "OVERWRITE_PREVIEW_FAILED" || raw == "OVERWRITE_SYNC_FAILED" -> if (isZh) "覆盖同步未完成，请检查存储权限后重试。" else "Overwrite sync failed. Verify storage access and retry."
+    raw == "DEMO_MODE_SYNC_BLOCKED" -> if (isZh) "演示沙盒模式下已禁止所有同步操作。" else "All sync operations are blocked in Demo Sandbox Mode."
     raw.startsWith("SYNC_OK:") -> if (isZh) "同步完成。" else "Sync completed."
     else -> if (isZh) "同步未完成，请稍后重试。" else "Sync did not finish. Please try again."
 }

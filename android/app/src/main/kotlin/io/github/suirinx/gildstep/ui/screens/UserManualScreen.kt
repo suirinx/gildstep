@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,13 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -224,7 +219,7 @@ fun UserManualScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -245,7 +240,7 @@ fun UserManualScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.inkMuted) },
+                    leadingIcon = { Icon(GildstepIcons.Search, null, tint = colors.inkMuted) },
                     placeholder = { Text(if (isZh) "搜索功能说明（如 再平衡 / 回看 / 备份）" else "Search manual (rebalance / replay / backup)") },
                     singleLine = true,
                     colors = gildstepFieldColors(),
@@ -290,7 +285,7 @@ fun UserManualScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Rounded.MenuBook, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.MenuBook, null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             Text(
                                 text = if (isZh) chapter.titleZh else chapter.titleEn,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -298,7 +293,7 @@ fun UserManualScreen(
                             )
                         }
                         Icon(
-                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = if (expanded) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                             contentDescription = null,
                             tint = colors.inkSecondary,
                         )
@@ -336,7 +331,7 @@ fun UserManualScreen(
                     border = BorderStroke(1.dp, colors.accentBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                 ) {
-                    Icon(Icons.Rounded.Replay, null, modifier = Modifier.size(18.dp))
+                    Icon(GildstepIcons.Replay, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (isZh) "重新查看新手引导" else "Replay Onboarding Guide")
                 }

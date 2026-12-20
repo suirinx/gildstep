@@ -1951,11 +1951,15 @@ export const updateLocalAgentConfigSchema = z
     preferredProvider: agentProviderIdSchema.optional(),
     includeAmounts: z.boolean().optional(),
     privacyMode: agentPrivacyModeSchema.optional(),
+    dataSharingMode: z.enum(['full', 'redacted']).optional(),
     defaultStrategyLens: strategyLensIdSchema.optional(),
     customCliArgsPreset: customCliArgsPresetSchema.optional(),
     marketCloseReminderEnabled: z.boolean().optional(),
     ollamaBaseUrl: z.string().trim().min(1).max(256).optional(),
     ollamaModel: z.string().trim().min(1).max(120).nullable().optional(),
+    apiKeyProtocol: z.enum(['openai_compatible', 'anthropic', 'gemini']).optional(),
+    apiKeyBaseUrl: z.string().trim().min(1).max(512).optional(),
+    apiKeyModel: z.string().trim().min(1).max(120).optional(),
     defaultModelOverride: z.string().trim().min(1).max(120).nullable().optional(),
     autoPostMarketReview: z.boolean().optional(),
     timeoutSeconds: z.number().int().min(15).max(600).optional(),
@@ -3532,3 +3536,4 @@ export const agentDiagnoseDataHealthSchema = z
   .strict()
 
 export * from './round5Contracts'
+export * from './v14Contracts'

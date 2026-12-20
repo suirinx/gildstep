@@ -10,6 +10,8 @@ export const MARKET_QUOTE_SESSION_PARTITION = 'persist:quotes' as const
 export const MARKET_INTEL_SESSION_PARTITION = 'persist:intel' as const
 export const SYNC_GDRIVE_SESSION_PARTITION = 'persist:sync-gdrive' as const
 export const SYNC_WEBDAV_SESSION_PARTITION = 'persist:sync-webdav' as const
+export const SYNC_S3_SESSION_PARTITION = 'persist:sync-s3' as const
+export const AI_PROVIDER_SESSION_PARTITION = 'persist:ai-provider' as const
 
 export interface NetworkPolicySpec {
   readonly id: NetworkPolicyId
@@ -44,6 +46,20 @@ export const NETWORK_POLICY_SPECS: Readonly<Record<NetworkPolicyId, NetworkPolic
   WebDavPolicy: {
     id: 'WebDavPolicy',
     sessionPartition: SYNC_WEBDAV_SESSION_PARTITION,
+    bypassSystemProxy: false,
+    allowRedirects: false,
+    requiresMutualAppAuth: false
+  },
+  S3CompatiblePolicy: {
+    id: 'S3CompatiblePolicy',
+    sessionPartition: SYNC_S3_SESSION_PARTITION,
+    bypassSystemProxy: false,
+    allowRedirects: false,
+    requiresMutualAppAuth: false
+  },
+  AiProviderPolicy: {
+    id: 'AiProviderPolicy',
+    sessionPartition: AI_PROVIDER_SESSION_PARTITION,
     bypassSystemProxy: false,
     allowRedirects: false,
     requiresMutualAppAuth: false
@@ -416,6 +432,41 @@ export function assertPolicyOutboundUrl(
       throw new SyncTransportError(
         'POLICY_VIOLATION',
         'WebDavPolicy requires https:// (or explicit opt-in http:// strictly for RFC1918 LAN NAS)',
+        { retryable: false }
+      )
+    }
+
+    case 'S3CompatiblePolicy': {
+      if (protocol !== 'https:') {
+        throw new SyncTransportError('POLICY_VIOLATION', 'S3CompatiblePolicy requires https://', {
+          retryable: false
+        })
+      }
+      if (isPrivateOrReservedIp(host) || host === 'localhost' || host.endsWith('.local')) {
+        throw new SyncTransportError(
+          'POLICY_VIOLATION',
+          'S3CompatiblePolicy blocks private/loopback/link-local/reserved hosts',
+          { retryable: false }
+        )
+      }
+      return parsed
+    }
+
+    case 'AiProviderPolicy': {
+      if (isWildcardBindAddress(host)) {
+        throw new SyncTransportError('POLICY_VIOLATION', 'AiProviderPolicy forbids wildcard hosts', {
+          retryable: false
+        })
+      }
+      if (protocol === 'https:') {
+        return parsed
+      }
+      if (protocol === 'http:' && isLoopbackIp(host)) {
+        return parsed
+      }
+      throw new SyncTransportError(
+        'POLICY_VIOLATION',
+        'AiProviderPolicy requires https:// (plaintext http:// permitted only for loopback hosts)',
         { retryable: false }
       )
     }

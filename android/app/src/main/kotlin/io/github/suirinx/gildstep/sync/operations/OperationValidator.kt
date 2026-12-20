@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.sync.operations
 
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefValidationResult
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefValidator
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.model.GildstepConstants
@@ -267,6 +269,7 @@ object OperationValidator {
         "TAG_ADD", "TAG_REMOVE", "WATCHLIST_ADD", "WATCHLIST_REMOVE",
         "GOAL_UPSERT", "DCA_PLAN_UPSERT", "OBLIGATION_UPSERT", "ALERT_RULE_UPSERT",
         "FUND_DISCLOSURE_UPSERT", "REBALANCE_TARGET_UPSERT", "CSV_PRESET_UPSERT",
+        "AI_WEEKLY_BRIEF_UPSERT",
         "CONFLICT_RESOLVE", "DEVICE_PAIR", "DEVICE_REVOKE", "KEY_EPOCH_ROTATE",
     )
 
@@ -337,6 +340,14 @@ object OperationValidator {
 
         // Strict payload schema checks (P0-06 elimination)
         val payload = op.payload
+        if (op.opType == "AI_WEEKLY_BRIEF_UPSERT") {
+            when (val res = AiWeeklyBriefValidator.validatePayloadJson(payload)) {
+                is AiWeeklyBriefValidationResult.Valid -> return OperationValidationResult.Valid
+                is AiWeeklyBriefValidationResult.Invalid -> {
+                    return OperationValidationResult.Rejected(res.code, "other", res.reason)
+                }
+            }
+        }
         if (op.opType in ACCOUNT_REQUIRED_OPS) {
             val accId = payload.stringField("accountId")
             if (accId.isNullOrBlank()) {

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney, useLedgerText } from '@renderer/i18n'
 import {
@@ -70,22 +70,17 @@ import { Dialog } from '../components/common/Dialog'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedNumberInput } from '../components/common/MaskedNumberInput'
 import { MaskedValue } from '../components/common/MaskedValue'
-import { HoldingsInsightsBoard } from '../components/holdings/HoldingsInsightsBoard'
 import { AccountModal } from '../components/modals/AccountModal'
 import { StockSplitModal } from '../components/modals/StockSplitModal'
-import { LookthroughPanel } from '../components/v4/LookthroughPanel'
-import { TaxonomyManagerPanel } from '../components/v4/TaxonomyManagerPanel'
-import { WatchlistPanel } from '../components/v4/WatchlistPanel'
 import { ReconciliationLockPanel } from '../components/v7/ReconciliationLockPanel'
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
-import { ActivitiesExplorerPanel } from '../components/v19/ActivitiesExplorerPanel'
 import { BrokerLiveHubPanel } from '../components/v191/BrokerLiveHubPanel'
+import { MarketRadarPanel } from '../components/wavec/MarketRadarPanel'
 import {
   QdiiReferenceBanner,
   type QdiiReferenceEstimate
 } from '../components/wavec/QdiiReferenceBanner'
 import {
-  FundOverlapAndDiscoveryPanel,
   type FundWithDisclosures
 } from '../components/wavec/FundOverlapAndDiscoveryPanel'
 import {
@@ -94,18 +89,52 @@ import {
   type BatchOcrCommitPayload,
   type OcrExtractedRow
 } from '../components/wavec/BatchOcrReconcileModal'
-import {
-  PublicQuoteAndKlineWorkbench,
-  type PublicKlineTarget
-} from '../components/wavec/PublicQuoteAndKlineWorkbench'
-import { MarketRadarPanel } from '../components/wavec/MarketRadarPanel'
-import { PortfolioCompositionPanel } from '../components/holdings/PortfolioCompositionPanel'
+import { type PublicKlineTarget } from '../components/wavec/PublicQuoteAndKlineWorkbench'
 import { useVirtualRows } from '../hooks/useVirtualRows'
 import { useAppStore } from '../stores/useAppStore'
+
+const HoldingsInsightsBoard = lazy(() =>
+  import('../components/holdings/HoldingsInsightsBoard').then((m) => ({
+    default: m.HoldingsInsightsBoard
+  }))
+)
+const LookthroughPanel = lazy(() =>
+  import('../components/v4/LookthroughPanel').then((m) => ({ default: m.LookthroughPanel }))
+)
+const TaxonomyManagerPanel = lazy(() =>
+  import('../components/v4/TaxonomyManagerPanel').then((m) => ({ default: m.TaxonomyManagerPanel }))
+)
+const WatchlistPanel = lazy(() =>
+  import('../components/v4/WatchlistPanel').then((m) => ({ default: m.WatchlistPanel }))
+)
+const ActivitiesExplorerPanel = lazy(() =>
+  import('../components/v19/ActivitiesExplorerPanel').then((m) => ({
+    default: m.ActivitiesExplorerPanel
+  }))
+)
+const FundOverlapAndDiscoveryPanel = lazy(() =>
+  import('../components/wavec/FundOverlapAndDiscoveryPanel').then((m) => ({
+    default: m.FundOverlapAndDiscoveryPanel
+  }))
+)
+const PublicQuoteAndKlineWorkbench = lazy(() =>
+  import('../components/wavec/PublicQuoteAndKlineWorkbench').then((m) => ({
+    default: m.PublicQuoteAndKlineWorkbench
+  }))
+)
+const PortfolioCompositionPanel = lazy(() =>
+  import('../components/holdings/PortfolioCompositionPanel').then((m) => ({
+    default: m.PortfolioCompositionPanel
+  }))
+)
+const StrategyTagsPanel = lazy(() =>
+  import('../components/v14/StrategyTagsPanel').then((m) => ({ default: m.StrategyTagsPanel }))
+)
 
 type HoldingsTab =
   | 'positions'
   | 'composition'
+  | 'strategy_tags'
   | 'market_kline'
   | 'market_radar'
   | 'broker_live'
@@ -912,6 +941,7 @@ export function HoldingsView({
   const [editingAccount, setEditingAccount] = useState<AccountRecord | null>(null)
   const [showArchivedAccounts, setShowArchivedAccounts] = useState(false)
   const [allAccountsIncludingArchived, setAllAccountsIncludingArchived] = useState<AccountRecord[]>([])
+  const [brokerApiAccountIds, setBrokerApiAccountIds] = useState<Set<string>>(() => new Set())
 
   useEffect(() => {
     if (activeTab !== 'accounts') return
@@ -921,6 +951,13 @@ export function HoldingsView({
       void api.listAccounts({ includeArchived: true }).then((res) => {
         if (!cancelled && res.ok) {
           setAllAccountsIncludingArchived(res.data)
+        }
+      })
+    }
+    if (api && typeof api.getSyncOverwritePolicy === 'function') {
+      void api.getSyncOverwritePolicy().then((res) => {
+        if (!cancelled && res.ok) {
+          setBrokerApiAccountIds(new Set(res.data.brokerApiAccounts.map((a) => a.id)))
         }
       })
     }
@@ -1644,6 +1681,11 @@ export function HoldingsView({
       id: 'composition' as const,
       label: t('v1:r5b23.composition.title'),
       testId: 'holdings-composition-tab'
+    },
+    {
+      id: 'strategy_tags' as const,
+      label: t('v14:strategyTags.tabLabel'),
+      testId: 'holdings-tab-strategy-tags'
     },
     {
       id: 'market_kline' as const,
@@ -3061,11 +3103,15 @@ export function HoldingsView({
             </section>
           ) : null}
 
-          <WatchlistPanel />
+          <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+            <WatchlistPanel />
+          </Suspense>
         </div>
       ) : null}
       {activeTab === 'market_kline' ? (
-        <PublicQuoteAndKlineWorkbench initialTarget={klineTarget} />
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+          <PublicQuoteAndKlineWorkbench initialTarget={klineTarget} />
+        </Suspense>
       ) : null}
       {activeTab === 'market_radar' ? (
         <MarketRadarPanel
@@ -3076,24 +3122,30 @@ export function HoldingsView({
         />
       ) : null}
       {activeTab === 'broker_live' ? <BrokerLiveHubPanel /> : null}
-      {activeTab === 'activities' ? <ActivitiesExplorerPanel /> : null}
+      {activeTab === 'activities' ? (
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+          <ActivitiesExplorerPanel />
+        </Suspense>
+      ) : null}
 
       {activeTab === 'insights' ? (
-        <HoldingsInsightsBoard
-          positions={positions}
-          cashBalances={cashBalances}
-          accounts={accounts}
-          fxRates={fxRates}
-          viewScope={viewScope}
-          groupScopeKey={groupScopeKey}
-          baseCurrency={baseCurrency}
-          requestedDisplayCurrency={requestedDisplayCurrency}
-          shownCurrency={shownCurrency}
-          displayFxRateMicros={displayFxRateMicros}
-          displayFxMissing={displayFxMissing}
-          privacyBlur={privacyBlur}
-          onSelectAsset={(assetId) => void openAssetReviewDrawer(assetId)}
-        />
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+          <HoldingsInsightsBoard
+            positions={positions}
+            cashBalances={cashBalances}
+            accounts={accounts}
+            fxRates={fxRates}
+            viewScope={viewScope}
+            groupScopeKey={groupScopeKey}
+            baseCurrency={baseCurrency}
+            requestedDisplayCurrency={requestedDisplayCurrency}
+            shownCurrency={shownCurrency}
+            displayFxRateMicros={displayFxRateMicros}
+            displayFxMissing={displayFxMissing}
+            privacyBlur={privacyBlur}
+            onSelectAsset={(assetId) => void openAssetReviewDrawer(assetId)}
+          />
+        </Suspense>
       ) : null}
 
       {activeTab === 'accounts' ? (
@@ -3161,6 +3213,11 @@ export function HoldingsView({
                             {t(`v1:trackingMode.${acc.defaultTrackingMode}.title`)}
                           </Badge>
                         ) : null}
+                        {brokerApiAccountIds.has(acc.id) ? (
+                          <Badge tone="ok" data-testid={`account-broker-api-badge-${acc.id}`}>
+                            {t('v14:syncOverwrite.brokerPartitionBadge')}
+                          </Badge>
+                        ) : null}
                         {acc.archived ? (
                           <Badge tone="warn">
                             {t('account.archivedBadge', { defaultValue: 'Archived' })}
@@ -3194,9 +3251,23 @@ export function HoldingsView({
         </div>
       ) : null}
 
-      {activeTab === 'composition' ? <PortfolioCompositionPanel /> : null}
-      {activeTab === 'taxonomy' ? <TaxonomyManagerPanel /> : null}
+      {activeTab === 'strategy_tags' ? (
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+          <StrategyTagsPanel viewScope={viewScope} groupScopeKey={groupScopeKey} />
+        </Suspense>
+      ) : null}
+      {activeTab === 'composition' ? (
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+          <PortfolioCompositionPanel />
+        </Suspense>
+      ) : null}
+      {activeTab === 'taxonomy' ? (
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
+          <TaxonomyManagerPanel />
+        </Suspense>
+      ) : null}
       {activeTab === 'lookthrough' ? (
+        <Suspense fallback={<div className="fv-panel h-56 p-4" />}>
         <div className="flex flex-col gap-4">
           <FundOverlapAndDiscoveryPanel
             funds={(() => {
@@ -3234,6 +3305,7 @@ export function HoldingsView({
           />
           <LookthroughPanel />
         </div>
+        </Suspense>
       ) : null}
 
       {activeTab === 'positions' ? (

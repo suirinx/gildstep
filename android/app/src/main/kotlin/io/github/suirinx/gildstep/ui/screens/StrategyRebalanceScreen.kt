@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,14 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,10 +53,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,7 +121,7 @@ fun StrategyRebalanceScreen(
     val isZh = isChineseLocale()
     val isAppLocked = LocalAppLocked.current
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
@@ -254,7 +250,7 @@ fun StrategyRebalanceScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -272,7 +268,7 @@ fun StrategyRebalanceScreen(
                             .testTag("btn_save_rebalance_strategy"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.BookmarkAdd,
+                            imageVector = GildstepIcons.BookmarkAdd,
                             contentDescription = if (isZh) "保存策略" else "Save strategy",
                             tint = colors.accent,
                         )
@@ -326,7 +322,7 @@ fun StrategyRebalanceScreen(
                                             }
                                         },
                                     ) {
-                                        Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger, modifier = Modifier.size(16.dp))
+                                        Icon(GildstepIcons.Delete, null, tint = colors.statusDanger, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(if (isZh) "删除当前策略" else "Delete Strategy", color = colors.statusDanger)
                                     }
@@ -455,7 +451,7 @@ fun StrategyRebalanceScreen(
                                 .size(48.dp)
                                 .testTag("btn_rebal_add_target"),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "添加目标" else "Add target", tint = colors.accent)
+                            Icon(GildstepIcons.Add, contentDescription = if (isZh) "添加目标" else "Add target", tint = colors.accent)
                         }
                     },
                 ) {
@@ -543,7 +539,7 @@ fun StrategyRebalanceScreen(
                                         onClick = { targets = targets.filterIndexed { i, _ -> i != idx } },
                                         modifier = Modifier.size(36.dp),
                                     ) {
-                                        Icon(Icons.Rounded.Delete, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+                                        Icon(GildstepIcons.Delete, null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -574,7 +570,7 @@ fun StrategyRebalanceScreen(
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                         ) {
-                            Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(18.dp))
+                            Icon(GildstepIcons.Tune, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isZh) "一键归一化至 100%" else "Normalize Weights to 100%")
                         }
@@ -601,7 +597,8 @@ fun StrategyRebalanceScreen(
                                     privacyMasked = privacyMasked,
                                     isZh = isZh,
                                 )
-                                clipboard.setText(AnnotatedString(text))
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("rebalance_checklist", text))
                                 scope.launch {
                                     snackbarHostState.showSnackbar(
                                         if (isZh) "已复制再平衡执行清单" else "Copied rebalance checklist",
@@ -615,7 +612,7 @@ fun StrategyRebalanceScreen(
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             border = BorderStroke(1.dp, colors.accentBorder),
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                            Icon(GildstepIcons.ContentCopy, null, tint = colors.accent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(if (isZh) "复制清单" else "Copy", color = colors.accent, style = MaterialTheme.typography.labelMedium)
                         }
@@ -702,7 +699,7 @@ fun StrategyRebalanceScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.inkMuted) },
+                            leadingIcon = { Icon(GildstepIcons.Search, null, tint = colors.inkMuted) },
                             label = { Text(if (isZh) "搜索代码或名称（如 QQQ / VOO / 513100）" else "Search ticker or name (QQQ / VOO / 513100)") },
                             singleLine = true,
                             colors = gildstepFieldColors(),

@@ -100,9 +100,8 @@ import {
   MARKET_BREADTH_TTL_MS,
   type MarketBreadthService
 } from '../services/market/marketBreadthService'
-import {
-  isExchangeCatalystMarket,
-  type SymbolCatalystService
+import type {
+  SymbolCatalystService
 } from '../services/intel/symbolCatalystService'
 import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { CustomStrategyStore } from '../services/quant/customStrategyStore'
@@ -110,11 +109,19 @@ import type { QuantService } from '../services/quant/quantService'
 import { canonicalizeSymbol } from '../services/quotes/adapters'
 import type { OhlcvService } from '../services/quotes/ohlcvService'
 import type { ShortTermDataService } from '../services/shortTerm/shortTermDataService'
-import {
-  MAX_BROKER_IMPORT_BYTES,
-  type BrokerSyncService
-} from '../services/broker/brokerSyncService'
+import type { BrokerSyncService } from '../services/broker/brokerSyncService'
 import type { DesktopDialogsLike, RendererEventBroadcaster } from './registerIpc'
+
+const MAX_BROKER_IMPORT_BYTES = 10 * 1024 * 1024
+const EXCHANGE_CATALYST_MARKETS: ReadonlySet<Market> = new Set<Market>([
+  'US',
+  'CN_A',
+  'CN_ETF',
+  'HK'
+])
+function isExchangeCatalystMarket(market: Market): boolean {
+  return EXCHANGE_CATALYST_MARKETS.has(market)
+}
 
 export interface ResearchIpcRegisterFn {
   <T>(
@@ -154,12 +161,15 @@ export interface RegisterResearchAndExecutionIpcDeps {
   getAutoExecutionService: () => AutoExecutionService
   fundamentalsMacroService: FundamentalsMacroService
   marketBreadthService: MarketBreadthService
-  symbolCatalystService: SymbolCatalystService
+  symbolCatalystService?: SymbolCatalystService
+  getSymbolCatalystService?: () => Promise<SymbolCatalystService>
   realtimeTranslationService?: RealtimeTranslationService
   isTranslationNetworkAllowed?: () => boolean
   customStrategyStore?: CustomStrategyStore
   getCustomStrategyStore?: () => Promise<CustomStrategyStore>
-  brokerSyncService: BrokerSyncService
+  brokerSyncService?: BrokerSyncService
+  getBrokerSyncService?: () => Promise<BrokerSyncService>
+  isDemoSandboxActive?: () => boolean
   broadcaster?: Pick<
     RendererEventBroadcaster,
     'sendBrokerDropFolderEvent' | 'sendSchwabCallbackEvent'
@@ -388,10 +398,13 @@ export function registerResearchAndExecutionIpcHandlers(
     getAutoExecutionService,
     fundamentalsMacroService,
     marketBreadthService,
-    symbolCatalystService,
+    symbolCatalystService: providedSymbolCatalystService,
+    getSymbolCatalystService: providedGetSymbolCatalystService,
     customStrategyStore: providedCustomStrategyStore,
     getCustomStrategyStore: providedGetCustomStrategyStore,
-    brokerSyncService,
+    brokerSyncService: providedBrokerSyncService,
+    getBrokerSyncService: providedGetBrokerSyncService,
+    isDemoSandboxActive,
     broadcaster,
     dialogs,
     localAgentService,
@@ -401,6 +414,24 @@ export function registerResearchAndExecutionIpcHandlers(
     if (providedCustomStrategyStore) return providedCustomStrategyStore
     if (providedGetCustomStrategyStore) return providedGetCustomStrategyStore()
     throw new GuardIpcError('INTERNAL_ERROR', 'Custom strategy store is not configured')
+  }
+  const getBrokerSyncService = async (): Promise<BrokerSyncService> => {
+    if (providedBrokerSyncService) return providedBrokerSyncService
+    if (providedGetBrokerSyncService) return providedGetBrokerSyncService()
+    throw new GuardIpcError('INTERNAL_ERROR', 'Broker sync service is not configured')
+  }
+  const getSymbolCatalystService = async (): Promise<SymbolCatalystService> => {
+    if (providedSymbolCatalystService) return providedSymbolCatalystService
+    if (providedGetSymbolCatalystService) return providedGetSymbolCatalystService()
+    throw new GuardIpcError('INTERNAL_ERROR', 'Symbol catalyst service is not configured')
+  }
+  const assertNotDemoBrokerBlocked = (): void => {
+    if (isDemoSandboxActive?.()) {
+      throw new DbEngineError(
+        'DEMO_MODE_BROKER_BLOCKED',
+        'Broker connections and sync writes are disabled while in Demo Sandbox Mode.'
+      )
+    }
   }
   const nowProvider = deps.nowProvider ?? (() => new Date())
 
@@ -1402,13 +1433,14 @@ export function registerResearchAndExecutionIpcHandlers(
   //      (IBKR Flex / Charles Schwab OAuth2 / Firstrade CSV/OFX & Drop Folder)
   // -------------------------------------------------------------------------
 
-  register(IPC_CHANNELS.BROKER_SYNC_GET_STATUS, { allowWhenDbUnhealthy: true }, () =>
-    brokerSyncService.getStatus()
+  register(IPC_CHANNELS.BROKER_SYNC_GET_STATUS, { allowWhenDbUnhealthy: true }, async () =>
+    (await getBrokerSyncService()).getStatus()
   )
 
-  register(IPC_CHANNELS.BROKER_SYNC_UPDATE_CONFIG, { allowWhenDbUnhealthy: true }, (payload) => {
+  register(IPC_CHANNELS.BROKER_SYNC_UPDATE_CONFIG, { allowWhenDbUnhealthy: true }, async (payload) => {
+    assertNotDemoBrokerBlocked()
     const parsed = updateBrokerSyncConfigSchema.parse(payload)
-    const status = brokerSyncService.updateConfig(parsed)
+    const status = (await getBrokerSyncService()).updateConfig(parsed)
     deps.onBrokerSyncConfigUpdated?.(parsed.provider)
     onSafeLog?.('broker_sync_config_updated', parsed.provider)
     return status
@@ -1433,6 +1465,7 @@ export function registerResearchAndExecutionIpcHandlers(
   )
 
   register(IPC_CHANNELS.BROKER_SYNC_FETCH_PREVIEW, {}, async (payload, ctx) => {
+    assertNotDemoBrokerBlocked()
     const parsed = fetchBrokerSyncPreviewSchema.parse(payload)
     let effectiveInput: FetchBrokerSyncPreviewInput = parsed
 
@@ -1493,7 +1526,7 @@ export function registerResearchAndExecutionIpcHandlers(
       ledgerGeneration: guard.getLedgerGeneration(),
       ledgerMutationRevision: getLedgerMutationRevision()
     }
-    return brokerSyncService.fetchPreview(
+    return (await getBrokerSyncService()).fetchPreview(
       requireRepos(),
       requireHealthyEngine(),
       effectiveInput,
@@ -1502,14 +1535,16 @@ export function registerResearchAndExecutionIpcHandlers(
   })
 
   register(IPC_CHANNELS.BROKER_SYNC_COMMIT_PREVIEW, { mutatesDb: true }, async (payload) => {
+    assertNotDemoBrokerBlocked()
     const parsed = commitBrokerSyncPreviewSchema.parse(payload)
     const sessionCtx = {
       profile: getProfile(),
       ledgerGeneration: guard.getLedgerGeneration(),
       ledgerMutationRevision: getLedgerMutationRevision()
     }
+    const svc = await getBrokerSyncService()
     const result = await guard.runWrite(() =>
-      brokerSyncService.commitPreview(requireRepos(), requireHealthyEngine(), parsed, sessionCtx)
+      svc.commitPreview(requireRepos(), requireHealthyEngine(), parsed, sessionCtx)
     )
     if (result.importedTxCount > 0 || result.calibratedCurrencies.length > 0) {
       markLedgerMutated()
@@ -1518,9 +1553,10 @@ export function registerResearchAndExecutionIpcHandlers(
     return result
   })
 
-  register(IPC_CHANNELS.BROKER_SYNC_BUILD_SCHWAB_AUTH_URL, { allowWhenDbUnhealthy: true }, (payload) => {
+  register(IPC_CHANNELS.BROKER_SYNC_BUILD_SCHWAB_AUTH_URL, { allowWhenDbUnhealthy: true }, async (payload) => {
+    assertNotDemoBrokerBlocked()
     const parsed = buildSchwabAuthUrlSchema.parse(payload)
-    return brokerSyncService.buildSchwabAuthUrl(parsed)
+    return (await getBrokerSyncService()).buildSchwabAuthUrl(parsed)
   })
 
   // -------------------------------------------------------------------------
@@ -1607,11 +1643,12 @@ export function registerResearchAndExecutionIpcHandlers(
 
   register(IPC_CHANNELS.INTEL_GET_SYMBOL_CATALYSTS, {}, async (payload) => {
     const parsed = getSymbolCatalystsSchema.parse(payload)
+    const catalystSvc = await getSymbolCatalystService()
     let result: Awaited<ReturnType<SymbolCatalystService['getSymbolCatalysts']>>
     if (!isExchangeCatalystMarket(parsed.market) && parsed.includeMarketNewsflash !== true) {
-      result = await symbolCatalystService.getSymbolCatalysts(parsed)
+      result = await catalystSvc.getSymbolCatalysts(parsed)
     } else if (parsed.forceRefresh !== true && parsed.includeMarketNewsflash !== true) {
-      const cached = symbolCatalystService.getCachedCatalysts(parsed.symbol, parsed.market)
+      const cached = catalystSvc.getCachedCatalysts(parsed.symbol, parsed.market)
       if (cached && cached.status !== 'source_failed') {
         const limit = parsed.limit ?? 20
         result = {
@@ -1620,11 +1657,11 @@ export function registerResearchAndExecutionIpcHandlers(
         }
       } else {
         assertProxyHealthyForOutbound(dialogText('quotes'))
-        result = await symbolCatalystService.getSymbolCatalysts(parsed)
+        result = await catalystSvc.getSymbolCatalysts(parsed)
       }
     } else {
       assertProxyHealthyForOutbound(dialogText('quotes'))
-      result = await symbolCatalystService.getSymbolCatalysts(parsed)
+      result = await catalystSvc.getSymbolCatalysts(parsed)
     }
 
     const translator = deps.realtimeTranslationService
@@ -1698,8 +1735,9 @@ export function registerResearchAndExecutionIpcHandlers(
     IPC_CHANNELS.BROKER_SYNC_START_SCHWAB_LISTENER,
     { allowWhenDbUnhealthy: true },
     async (payload) => {
+      assertNotDemoBrokerBlocked()
       const parsed = startSchwabListenerSchema.parse(payload)
-      const started = await brokerSyncService.startSchwabOAuthCallbackListener(parsed ?? {})
+      const started = await (await getBrokerSyncService()).startSchwabOAuthCallbackListener(parsed ?? {})
       // Prevent unhandled rejection when listener times out or is manually stopped before callback
       void started.waitForCode.catch(() => undefined)
       const { waitForCode: _waitForCode, ...serializable } = started
@@ -1708,19 +1746,22 @@ export function registerResearchAndExecutionIpcHandlers(
     }
   )
 
-  register(IPC_CHANNELS.BROKER_SYNC_STOP_SCHWAB_LISTENER, { allowWhenDbUnhealthy: true }, () => {
-    brokerSyncService.stopSchwabOAuthCallbackListener()
+  register(IPC_CHANNELS.BROKER_SYNC_STOP_SCHWAB_LISTENER, { allowWhenDbUnhealthy: true }, async () => {
+    const svc = await getBrokerSyncService()
+    svc.stopSchwabOAuthCallbackListener()
     onSafeLog?.('broker_schwab_listener_stopped', 'ok')
-    return brokerSyncService.getSchwabOAuthCallbackListenerStatus()
+    return svc.getSchwabOAuthCallbackListenerStatus()
   })
 
   register(
     IPC_CHANNELS.BROKER_SYNC_SET_FIRSTRADE_WATCHER,
     { allowWhenDbUnhealthy: true },
-    (payload) => {
+    async (payload) => {
+      assertNotDemoBrokerBlocked()
       const parsed = setFirstradeWatcherSchema.parse(payload)
+      const svc = await getBrokerSyncService()
       if (parsed.enabled) {
-        const status = brokerSyncService.startFirstradeDropFolderWatcher(
+        const status = svc.startFirstradeDropFolderWatcher(
           (ev) => {
             if (!guard.isLocked()) {
               broadcaster?.sendBrokerDropFolderEvent?.(ev)
@@ -1734,16 +1775,19 @@ export function registerResearchAndExecutionIpcHandlers(
         onSafeLog?.('broker_firstrade_watcher_started', 'watching')
         return status
       }
-      brokerSyncService.stopFirstradeDropFolderWatcher()
+      svc.stopFirstradeDropFolderWatcher()
       onSafeLog?.('broker_firstrade_watcher_stopped', 'stopped')
-      return brokerSyncService.getFirstradeWatcherStatus()
+      return svc.getFirstradeWatcherStatus()
     }
   )
 
-  register(IPC_CHANNELS.BROKER_SYNC_GET_WATCHER_STATUS, { allowWhenDbUnhealthy: true }, () => ({
-    schwabListener: brokerSyncService.getSchwabOAuthCallbackListenerStatus(),
-    firstradeWatcher: brokerSyncService.getFirstradeWatcherStatus()
-  }))
+  register(IPC_CHANNELS.BROKER_SYNC_GET_WATCHER_STATUS, { allowWhenDbUnhealthy: true }, async () => {
+    const svc = await getBrokerSyncService()
+    return {
+      schwabListener: svc.getSchwabOAuthCallbackListenerStatus(),
+      firstradeWatcher: svc.getFirstradeWatcherStatus()
+    }
+  })
 
   // -------------------------------------------------------------------------
   // 11l. v1.6.0 Annual Portfolio Attribution, Realized Tax P&L,
@@ -1862,8 +1906,9 @@ export function registerResearchAndExecutionIpcHandlers(
         const scope = parsed.newsflashScope ?? 'all'
         const limit = parsed.newsflashLimit ?? 80
         try {
+          const catalystSvc = await getSymbolCatalystService()
           const cachedNews =
-            !forceRefresh ? symbolCatalystService.getCachedMarketNewsflash(scope, 48) : null
+            !forceRefresh ? catalystSvc.getCachedMarketNewsflash(scope, 48) : null
           if (cachedNews && cachedNews.status !== 'source_failed') {
             marketNewsflash = cachedNews.items.slice(0, limit)
           } else {
@@ -1874,7 +1919,7 @@ export function registerResearchAndExecutionIpcHandlers(
               proxyAllowed = false
             }
             if (proxyAllowed) {
-              const liveNews = await symbolCatalystService.getMarketNewsflash({
+              const liveNews = await catalystSvc.getMarketNewsflash({
                 scope,
                 limit,
                 windowHours: 48,

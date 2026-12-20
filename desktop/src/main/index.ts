@@ -46,26 +46,18 @@ import { SecurityGuard } from './security/guard'
 import {
   QUOTES_SESSION_PARTITION,
   QuoteSessionClient,
-  createLazyElectronSession
+  createLazyElectronSession,
+  toElectronProxyConfig
 } from './services/quotes/sessionClient'
 import { QuoteService } from './services/quotes/quoteService'
-import { INTEL_SESSION_PARTITION, IntelService } from './services/intel/intelService'
-import {
-  createSymbolCatalystService,
-  type SymbolCatalystService
-} from './services/intel/symbolCatalystService'
-import { BYOK_AI_SESSION_PARTITION, OcrService } from './services/ocr/ocrService'
-import { McpService } from './services/mcp/mcpService'
-import {
-  DesktopSyncRuntime,
-  SYNC_GDRIVE_SESSION_PARTITION,
-  SYNC_WEBDAV_SESSION_PARTITION
-} from './ipc/syncRuntimeBridge'
-import {
-  BROKER_SYNC_SESSION_PARTITION,
-  BrokerSyncService
-} from './services/broker/brokerSyncService'
-import { BrokerLiveHubService } from './services/broker/brokerLiveHubService'
+import type { IntelService } from './services/intel/intelService'
+import type { SymbolCatalystService } from './services/intel/symbolCatalystService'
+import type { OcrService } from './services/ocr/ocrService'
+import type { McpService } from './services/mcp/mcpService'
+import type { DesktopSyncRuntime } from './ipc/syncRuntimeBridge'
+import type { BrokerSyncService } from './services/broker/brokerSyncService'
+import type { BrokerLiveHubService } from './services/broker/brokerLiveHubService'
+import { ProxyConfigStore } from './services/proxyConfigStore'
 import { readLastBackupDrillFromDisk } from './services/backup/backupDrillReader'
 import { shouldFireMarketCloseReminder } from './services/agent/localAgentService'
 import { RuntimeTelemetryHub } from './services/agent/runtimeTelemetryHub'
@@ -83,6 +75,7 @@ import {
 import {
   createAppTray,
   createMainWindow,
+  installMacApplicationMenu,
   loadMainWindowContent,
   pruneStaleChromiumCachesOnVersionChange,
   recordGpuCrashSafeMode,
@@ -91,6 +84,14 @@ import {
   wirePowerAndIdleLock,
   type AppTrayHandle
 } from './window/desktopShell'
+
+const INTEL_SESSION_PARTITION = 'persist:market-intel' as const
+const BYOK_AI_SESSION_PARTITION = 'persist:byok-ai' as const
+const AI_PROVIDER_SESSION_PARTITION = 'persist:ai-provider' as const
+const SYNC_GDRIVE_SESSION_PARTITION = 'persist:sync-gdrive' as const
+const SYNC_WEBDAV_SESSION_PARTITION = 'persist:sync-webdav' as const
+const SYNC_S3_SESSION_PARTITION = 'persist:sync-s3' as const
+const BROKER_SYNC_SESSION_PARTITION = 'persist:broker-sync' as const
 import {
   createGuardWriteGateBridge,
   createWindowEventBroadcaster,
@@ -632,24 +633,70 @@ if (isStep0Probe) {
       })
       const quoteService = new QuoteService({ sessionClient: quoteSessionClient })
 
-      // 3b. v0.5–v1.5 isolated services (strictly separate lazy partitions from persist:market-quotes)
+      // 3b. v0.5–v1.5 isolated services (strictly separate lazy partitions + lazy dynamic imports to keep startup lean & fast)
+      const proxyConfigStore = new ProxyConfigStore(DEFAULT_APP_SETTINGS.proxy)
       const intelElectronSession = createIsolatedLazyPartition(INTEL_SESSION_PARTITION)
-      intelService = new IntelService({
-        session: intelElectronSession,
-        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy
-      })
-      symbolCatalystService = createSymbolCatalystService({
-        session: intelElectronSession,
-        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy
-      })
-
       const byokElectronSession = createIsolatedLazyPartition(BYOK_AI_SESSION_PARTITION)
-      ocrService = new OcrService({
-        securityDir: storagePaths.securityDir,
-        safeStorage,
-        byokSession: byokElectronSession,
-        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy
+      const aiProviderElectronSession = createIsolatedLazyPartition(AI_PROVIDER_SESSION_PARTITION)
+      proxyConfigStore.registerTarget({
+        name: 'aiProvider',
+        updateProxyConfig: async (proxy) => {
+          await aiProviderElectronSession.closeAllConnections()
+          await aiProviderElectronSession.setProxy(toElectronProxyConfig(proxy))
+        }
       })
+      const syncGdriveElectronSession = createIsolatedLazyPartition(SYNC_GDRIVE_SESSION_PARTITION)
+      const syncWebdavElectronSession = createIsolatedLazyPartition(SYNC_WEBDAV_SESSION_PARTITION)
+      const syncS3ElectronSession = createIsolatedLazyPartition(SYNC_S3_SESSION_PARTITION)
+      const brokerSyncElectronSession = createIsolatedLazyPartition(BROKER_SYNC_SESSION_PARTITION)
+
+      const getIntelService = async (): Promise<IntelService> => {
+        if (intelService) return intelService
+        const { IntelService } = await import('./services/intel/intelService')
+        const svc = new IntelService({
+          session: intelElectronSession,
+          initialProxyConfig: proxyConfigStore.getProxyConfig()
+        })
+        await proxyConfigStore.applyToNewTarget({
+          name: 'intel',
+          updateProxyConfig: (p) => svc.updateProxyConfig(p)
+        })
+        intelService = svc
+        return svc
+      }
+
+      const getSymbolCatalystService = async (): Promise<SymbolCatalystService> => {
+        if (symbolCatalystService) return symbolCatalystService
+        const { createSymbolCatalystService } = await import('./services/intel/symbolCatalystService')
+        const svc = createSymbolCatalystService({
+          session: intelElectronSession,
+          initialProxyConfig: proxyConfigStore.getProxyConfig()
+        })
+        await proxyConfigStore.applyToNewTarget({
+          name: 'symbolCatalyst',
+          updateProxyConfig: (p) => svc.updateProxyConfig(p)
+        })
+        symbolCatalystService = svc
+        return svc
+      }
+
+      const getOcrService = async (): Promise<OcrService> => {
+        if (ocrService) return ocrService
+        const { OcrService } = await import('./services/ocr/ocrService')
+        const svc = new OcrService({
+          securityDir: storagePaths.securityDir,
+          safeStorage,
+          byokSession: byokElectronSession,
+          initialProxyConfig: proxyConfigStore.getProxyConfig()
+        })
+        await proxyConfigStore.applyToNewTarget({
+          name: 'ocr',
+          updateProxyConfig: (p) => svc.updateProxyConfig(p),
+          setProxyOutageBlocked: (b) => svc.setProxyOutageBlocked(b)
+        })
+        ocrService = svc
+        return svc
+      }
 
       let sendMcpApproval: ((approval: McpPendingApprovalRecord) => void) | null = null
       const runMcpVerifiedBackup = async () => {
@@ -659,6 +706,7 @@ if (isStep0Probe) {
           !currentEngine ||
           !currentEngine.isOpen() ||
           !activeProfile ||
+          profileManager?.isDemoSandboxActive() ||
           guard.getDbHealth() !== 'healthy'
         ) {
           return null
@@ -672,166 +720,202 @@ if (isStep0Probe) {
         )
       }
 
-      mcpService = new McpService({
-        securityDir: storagePaths.securityDir,
-        appVersion: APP_VERSION,
-        guard,
-        runtimeTelemetryHub,
-        uiControlBridge,
-        onApprovalRequested: (approval) => {
-          sendMcpApproval?.(approval)
-        },
-        withAuthorizedRepos: (fn) => {
-          const repos = ipcRuntime?.getRepositories()
-          if (!repos) {
-            throw new Error('Active database repositories are unavailable')
-          }
-          const mcpRepos = {
-            ...repos,
-            engine: profileManager?.getCurrentEngine() ?? null,
-            maintenanceRepo: ipcRuntime?.createMaintenanceRepo() ?? null,
-            ohlcvService: ipcRuntime?.getOhlcvService() ?? null,
-            diagnosticsService: ipcRuntime?.getDiagnosticsService() ?? null,
-            healthCenterService: ipcRuntime?.getHealthCenterService() ?? null,
-            decisionWorkbenchService: ipcRuntime?.getDecisionWorkbenchService() ?? null,
-            quantService: ipcRuntime?.getQuantService() ?? null,
-            shortTermDataService: ipcRuntime?.getShortTermDataService() ?? null,
-            fundamentalsMacroService: ipcRuntime?.getFundamentalsMacroService() ?? null,
-            symbolCatalystService:
-              ipcRuntime?.getSymbolCatalystService() ?? symbolCatalystService ?? null,
-            autoExecutionService: ipcRuntime?.getAutoExecutionService() ?? null,
-            brokerSyncService: ipcRuntime?.getBrokerSyncService() ?? brokerSyncService ?? null,
-            brokerLiveHubService:
-              ipcRuntime?.getBrokerLiveHubService() ?? brokerLiveHubService ?? null,
-            agentUndoJournal: ipcRuntime?.getAgentUndoJournal() ?? null,
-            uiControlBridge,
-            runtimeTelemetryHub,
-            setMarketDataSourcePreference: (pref: Parameters<ReturnType<NonNullable<typeof ipcRuntime>['getRound5Runtime']>['setMarketDataSourcePreference']>[0]) =>
-              ipcRuntime!.getRound5Runtime().setMarketDataSourcePreference(pref),
-            getUpcomingEarnings: () =>
-              ipcRuntime?.getRound5Runtime().getCachedUsTop50Earnings() ?? [],
-            onLedgerMutated: (info: {
-              reason: string
-              source: 'mcp' | 'undo'
-              undoEntryId?: string | null
-              affectedEventIds?: string[]
-            }) => {
-              ipcRuntime?.markLedgerMutated()
-              uiControlBridge.notifyLedgerMutated({
-                reason: info.reason,
-                source: info.source,
-                ledgerGeneration: guard.getLedgerGeneration(),
-                undoEntryId: info.undoEntryId,
-                affectedEventIds: info.affectedEventIds
-              })
-            },
-            resetDemoProfile: (input?: { reason?: string }) =>
-              ipcRuntime!.resetDemoProfileForMcp(input),
-            restoreVerifiedBackup: (input: { backupPath: string; reason?: string }) =>
-              ipcRuntime!.restoreVerifiedBackupForMcp(input),
-            undoAgentAction: (input?: { entryId?: string }) =>
-              ipcRuntime!.undoAgentActionForMcp(input),
-            createVerifiedBackup: () => runMcpVerifiedBackup(),
-            createPreWriteBackup: () => runMcpVerifiedBackup(),
-            refreshQuotes: async () => {
-              const res = await ipcRuntime?.refreshQuotesAndEvaluateAlerts()
-              return res
-                ? {
-                    updatedCount: res.updatedCount,
-                    fxUpdatedCount: res.fxUpdatedCount,
-                    failedCount: res.failedCount,
-                    refreshedAt: res.refreshedAt
-                  }
-                : { updatedCount: 0 }
+      const getMcpService = async (): Promise<McpService> => {
+        if (mcpService) return mcpService
+        const { McpService } = await import('./services/mcp/mcpService')
+        mcpService = new McpService({
+          securityDir: storagePaths.securityDir,
+          appVersion: APP_VERSION,
+          guard,
+          runtimeTelemetryHub,
+          uiControlBridge,
+          onApprovalRequested: (approval) => {
+            sendMcpApproval?.(approval)
+          },
+          withAuthorizedRepos: (fn) => {
+            const repos = ipcRuntime?.getRepositories()
+            if (!repos) {
+              throw new Error('Active database repositories are unavailable')
             }
+            const mcpRepos = {
+              ...repos,
+              engine: profileManager?.getCurrentEngine() ?? null,
+              maintenanceRepo: ipcRuntime?.createMaintenanceRepo() ?? null,
+              ohlcvService: ipcRuntime?.getOhlcvService() ?? null,
+              diagnosticsService: ipcRuntime?.getDiagnosticsService() ?? null,
+              healthCenterService: ipcRuntime?.getHealthCenterService() ?? null,
+              decisionWorkbenchService: ipcRuntime?.getDecisionWorkbenchService() ?? null,
+              quantService: ipcRuntime?.getQuantService() ?? null,
+              shortTermDataService: ipcRuntime?.getShortTermDataService() ?? null,
+              fundamentalsMacroService: ipcRuntime?.getFundamentalsMacroService() ?? null,
+              symbolCatalystService:
+                ipcRuntime?.getSymbolCatalystService() ?? symbolCatalystService ?? null,
+              autoExecutionService: ipcRuntime?.getAutoExecutionService() ?? null,
+              brokerSyncService: ipcRuntime?.getBrokerSyncService() ?? brokerSyncService ?? null,
+              brokerLiveHubService:
+                ipcRuntime?.getBrokerLiveHubService() ?? brokerLiveHubService ?? null,
+              agentUndoJournal: ipcRuntime?.getAgentUndoJournal() ?? null,
+              uiControlBridge,
+              runtimeTelemetryHub,
+              setMarketDataSourcePreference: (
+                pref: Parameters<
+                  ReturnType<NonNullable<typeof ipcRuntime>['getRound5Runtime']>['setMarketDataSourcePreference']
+                >[0]
+              ) => ipcRuntime!.getRound5Runtime().setMarketDataSourcePreference(pref),
+              getUpcomingEarnings: () =>
+                ipcRuntime?.getRound5Runtime().getCachedUsTop50Earnings() ?? [],
+              onLedgerMutated: (info: {
+                reason: string
+                source: 'mcp' | 'undo'
+                undoEntryId?: string | null
+                affectedEventIds?: string[]
+              }) => {
+                ipcRuntime?.markLedgerMutated()
+                uiControlBridge.notifyLedgerMutated({
+                  reason: info.reason,
+                  source: info.source,
+                  ledgerGeneration: guard.getLedgerGeneration(),
+                  undoEntryId: info.undoEntryId,
+                  affectedEventIds: info.affectedEventIds
+                })
+              },
+              resetDemoProfile: (input?: { reason?: string }) =>
+                ipcRuntime!.resetDemoProfileForMcp(input),
+              restoreVerifiedBackup: (input: { backupPath: string; reason?: string }) =>
+                ipcRuntime!.restoreVerifiedBackupForMcp(input),
+              undoAgentAction: (input?: { entryId?: string }) =>
+                ipcRuntime!.undoAgentActionForMcp(input),
+              createVerifiedBackup: () => runMcpVerifiedBackup(),
+              createPreWriteBackup: () => runMcpVerifiedBackup(),
+              refreshQuotes: async () => {
+                const res = await ipcRuntime?.refreshQuotesAndEvaluateAlerts()
+                return res
+                  ? {
+                      updatedCount: res.updatedCount,
+                      fxUpdatedCount: res.fxUpdatedCount,
+                      failedCount: res.failedCount,
+                      refreshedAt: res.refreshedAt
+                    }
+                  : { updatedCount: 0 }
+              }
+            }
+            return fn(mcpRepos)
           }
-          return fn(mcpRepos)
-        }
-      })
+        })
+        return mcpService
+      }
 
-      const syncGdriveElectronSession = createIsolatedLazyPartition(SYNC_GDRIVE_SESSION_PARTITION)
-      const syncWebdavElectronSession = createIsolatedLazyPartition(SYNC_WEBDAV_SESSION_PARTITION)
-      syncRuntime = new DesktopSyncRuntime({
-        securityDir: storagePaths.securityDir,
-        storagePaths,
-        safeStorage,
-        gdriveSession: syncGdriveElectronSession,
-        webdavSession: syncWebdavElectronSession,
-        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy,
-        getEngine: () => profileManager?.getCurrentEngine() ?? null,
-        isLocked: () => guard.isLocked(),
-        isDbReadOnly: () => guard.getDbHealth() !== 'healthy' || guard.getWriteGate() !== 'open',
-        onSafeLog: safeLog,
-        openExternalUrl: (url) => shell.openExternal(url)
-      })
+      const getSyncRuntime = async (): Promise<DesktopSyncRuntime> => {
+        if (syncRuntime) return syncRuntime
+        const { DesktopSyncRuntime } = await import('./ipc/syncRuntimeBridge')
+        const rt = new DesktopSyncRuntime({
+          securityDir: storagePaths.securityDir,
+          storagePaths,
+          safeStorage,
+          gdriveSession: syncGdriveElectronSession,
+          webdavSession: syncWebdavElectronSession,
+          s3Session: syncS3ElectronSession,
+          initialProxyConfig: proxyConfigStore.getProxyConfig(),
+          getEngine: () => profileManager?.getCurrentEngine() ?? null,
+          isLocked: () => guard.isLocked(),
+          isDbReadOnly: () => guard.getDbHealth() !== 'healthy' || guard.getWriteGate() !== 'open',
+          isDemoMode: () => profileManager?.isDemoSandboxActive() ?? false,
+          onSafeLog: safeLog,
+          openExternalUrl: (url) => shell.openExternal(url)
+        })
+        await proxyConfigStore.applyToNewTarget({
+          name: 'sync',
+          updateProxyConfig: (p) => rt.updateProxyConfig(p),
+          setProxyOutageBlocked: (b) => rt.setProxyOutageBlocked(b)
+        })
+        syncRuntime = rt
+        return rt
+      }
 
-      const brokerSyncElectronSession = createIsolatedLazyPartition(BROKER_SYNC_SESSION_PARTITION)
-      brokerSyncService = new BrokerSyncService({
-        securityDir: storagePaths.securityDir,
-        safeStorage,
-        session: brokerSyncElectronSession,
-        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy
-      })
+      const getBrokerSyncService = async (): Promise<BrokerSyncService> => {
+        if (brokerSyncService) return brokerSyncService
+        const { BrokerSyncService } = await import('./services/broker/brokerSyncService')
+        const svc = new BrokerSyncService({
+          securityDir: storagePaths.securityDir,
+          safeStorage,
+          session: brokerSyncElectronSession,
+          initialProxyConfig: proxyConfigStore.getProxyConfig()
+        })
+        await proxyConfigStore.applyToNewTarget({
+          name: 'brokerSync',
+          updateProxyConfig: (p) => svc.updateProxyConfig(p)
+        })
+        brokerSyncService = svc
+        return svc
+      }
 
-      brokerLiveHubService = new BrokerLiveHubService({
-        securityDir: storagePaths.securityDir,
-        brokerSyncService,
-        session: brokerSyncElectronSession,
-        getActiveProfile: () => profileManager?.getActiveProfile() ?? 'real',
-        getBaseCurrency: () => {
-          try {
-            return ipcRuntime?.getRepositories()?.portfolio.getSettings().baseCurrency ?? 'USD'
-          } catch {
-            return 'USD'
-          }
-        },
-        getFxRatesToBase: () => {
-          const base = (() => {
+      const getBrokerLiveHubService = async (): Promise<BrokerLiveHubService> => {
+        if (brokerLiveHubService) return brokerLiveHubService
+        const [bSync, { BrokerLiveHubService }] = await Promise.all([
+          getBrokerSyncService(),
+          import('./services/broker/brokerLiveHubService')
+        ])
+        brokerLiveHubService = new BrokerLiveHubService({
+          securityDir: storagePaths.securityDir,
+          brokerSyncService: bSync,
+          session: brokerSyncElectronSession,
+          getActiveProfile: () => profileManager?.getActiveProfile() ?? 'real',
+          getBaseCurrency: () => {
             try {
               return ipcRuntime?.getRepositories()?.portfolio.getSettings().baseCurrency ?? 'USD'
             } catch {
-              return 'USD' as CurrencyCode
+              return 'USD'
             }
-          })()
-          const out: Record<string, number> = { [base]: 1 }
-          try {
-            const liveRates = ipcRuntime?.getRepositories()?.portfolio.getFxRates() ?? []
-            const fxMap = new Map(liveRates.map((r) => [r.pair, r]))
-            for (const cur of ['USD', 'CNY', 'HKD', 'EUR', 'GBP', 'JPY', 'SGD', 'KRW'] as const) {
-              if (cur === base) {
-                out[cur] = 1
-                continue
+          },
+          getFxRatesToBase: () => {
+            const base = (() => {
+              try {
+                return ipcRuntime?.getRepositories()?.portfolio.getSettings().baseCurrency ?? 'USD'
+              } catch {
+                return 'USD' as CurrencyCode
               }
-              const micros = resolveFxRateMicros(cur, base, fxMap)
-              if (micros !== null && micros > 0) {
-                out[cur] = micros / FX_SCALE
+            })()
+            const out: Record<string, number> = { [base]: 1 }
+            try {
+              const liveRates = ipcRuntime?.getRepositories()?.portfolio.getFxRates() ?? []
+              const fxMap = new Map(liveRates.map((r) => [r.pair, r]))
+              for (const cur of ['USD', 'CNY', 'HKD', 'EUR', 'GBP', 'JPY', 'SGD', 'KRW'] as const) {
+                if (cur === base) {
+                  out[cur] = 1
+                  continue
+                }
+                const micros = resolveFxRateMicros(cur, base, fxMap)
+                if (micros !== null && micros > 0) {
+                  out[cur] = micros / FX_SCALE
+                }
               }
+            } catch {
+              // Use default base rate only
             }
-          } catch {
-            // Use default base rate only
+            return out
+          },
+          getLocalPositions: () => {
+            try {
+              return (
+                ipcRuntime
+                  ?.getRepositories()
+                  ?.portfolio.listPositions({ scope: 'investment' })
+                  .map((p) => ({
+                    symbol: p.asset.symbol,
+                    name: p.asset.name,
+                    market: p.asset.market,
+                    currency: p.asset.currency,
+                    quantityScaled: p.quantityScaled,
+                    marketValueBaseMinor: p.marketValueBaseMinor
+                  })) ?? []
+              )
+            } catch {
+              return []
+            }
           }
-          return out
-        },
-        getLocalPositions: () => {
-          try {
-            return (
-              ipcRuntime
-                ?.getRepositories()
-                ?.portfolio.listPositions({ scope: 'investment' })
-                .map((p) => ({
-                  symbol: p.asset.symbol,
-                  name: p.asset.name,
-                  market: p.asset.market,
-                  currency: p.asset.currency,
-                  quantityScaled: p.quantityScaled,
-                  marketValueBaseMinor: p.marketValueBaseMinor
-                })) ?? []
-            )
-          } catch {
-            return []
-          }
-        }
-      })
+        })
+        return brokerLiveHubService
+      }
 
       // 3c. v0.7 Sandbox Backup Restore Drill & Manual Read-Only GitHub Update Check (lazy-loaded cold paths)
       setBackupDrillReader(() =>
@@ -1052,6 +1136,10 @@ if (isStep0Probe) {
           if (!ipcRuntime) return null
           return ipcRuntime.getRound5Runtime().runBackgroundMorningBrief(nowIso)
         },
+        onCheckWeeklyPatrol: async (nowIso) => {
+          if (!ipcRuntime || profileManager?.isDemoSandboxActive()) return
+          await ipcRuntime.runDueWeeklyPatrol(nowIso)
+        },
         quoteIntervalMinutes: DEFAULT_APP_SETTINGS.quoteRefreshIntervalMinutes,
         quoteIntervalSeconds: 30,
         isWindowVisible: () =>
@@ -1095,18 +1183,21 @@ if (isStep0Probe) {
         writeGateBridge,
         quoteSessionClient,
         quoteService,
-        intelService,
-        symbolCatalystService,
-        ocrService,
-        mcpService,
+        getIntelService,
+        getSymbolCatalystService,
+        getOcrService,
+        getMcpService,
         getEmergencyKitService,
-        syncRuntime,
-        brokerSyncService,
-        brokerLiveHubService,
+        getSyncRuntime,
+        getBrokerSyncService,
+        getBrokerLiveHubService,
         getBackupDrillService,
         getAppUpdaterService,
         runtimeTelemetryHub,
         uiControlBridge,
+        safeStorage,
+        aiProviderSession: aiProviderElectronSession,
+        proxyConfigStore,
         notifier,
         scheduler,
         dialogs: {
@@ -1191,36 +1282,24 @@ if (isStep0Probe) {
         // Round 6 one-time migration cleanup: purge retired social provider key preference only
         ipcRuntime.getRound5Runtime().cleanupLegacySocialKeys()
 
-        const proxyTargets: Array<{ name: string; apply: () => Promise<void> }> = [
-          { name: 'quote', apply: () => quoteSessionClient!.applyProxyConfig(initialSettings.proxy) },
-          { name: 'intel', apply: () => intelService!.updateProxyConfig(initialSettings.proxy) },
-          {
-            name: 'symbolCatalyst',
-            apply: () => symbolCatalystService!.updateProxyConfig(initialSettings.proxy)
-          },
-          { name: 'ocr', apply: () => ocrService!.updateProxyConfig(initialSettings.proxy) },
-          { name: 'sync', apply: () => syncRuntime!.updateProxyConfig(initialSettings.proxy) },
-          { name: 'brokerSync', apply: () => brokerSyncService!.updateProxyConfig(initialSettings.proxy) }
-        ]
-        const proxyResults = await Promise.allSettled(proxyTargets.map((t) => t.apply()))
-        const failedProxyTargets: string[] = []
-        for (let i = 0; i < proxyResults.length; i += 1) {
-          if (proxyResults[i].status === 'rejected') {
-            failedProxyTargets.push(proxyTargets[i].name)
-          }
+        const proxyStoreRes = await proxyConfigStore.applyAll(initialSettings.proxy)
+        const quoteProxyRes = await Promise.allSettled([
+          quoteSessionClient!.applyProxyConfig(initialSettings.proxy)
+        ])
+        const failedProxyTargets: string[] = [...proxyStoreRes.failedTargets]
+        if (quoteProxyRes[0].status === 'rejected') {
+          failedProxyTargets.push('quote')
         }
         if (failedProxyTargets.length > 0) {
           // P1 fail-closed: NEVER leave mixed proxy state across sessions on startup!
           safeLog('initial_proxy_apply_failed_closed', failedProxyTargets.join(','))
+          proxyConfigStore.markOutageBlocked(true)
           const failClosedProxy = { mode: 'custom', protocol: 'http', host: '', port: 0 } as const
-          ocrService.setProxyOutageBlocked(true)
-          syncRuntime.setProxyOutageBlocked(true)
           await Promise.allSettled([
             quoteSessionClient.applyProxyConfig(failClosedProxy),
-            intelService.updateProxyConfig(failClosedProxy),
-            symbolCatalystService.updateProxyConfig(failClosedProxy),
-            brokerSyncService.updateProxyConfig(failClosedProxy)
+            proxyConfigStore.applyAll(failClosedProxy)
           ])
+          proxyConfigStore.markOutageBlocked(true)
           ;(
             ipcRuntime as unknown as { markProxyOutageBlocked?: (reason?: string) => void } | null
           )?.markProxyOutageBlocked?.(failedProxyTargets.join(','))
@@ -1256,6 +1335,7 @@ if (isStep0Probe) {
           if (currentEngine && currentEngine.isOpen()) {
             currentEngine.exec('PRAGMA shrink_memory;')
           }
+          ipcRuntime?.trimIdleMemory()
         } catch {
           // Best-effort memory release only
         }
@@ -1272,6 +1352,45 @@ if (isStep0Probe) {
         devOrigin,
         rendererHtmlPath
       })
+
+      // Standard macOS application menu (Cmd+, Settings, Cmd+Q Quit, Cmd+W Close) — no-op on Windows
+      installMacApplicationMenu({
+        onOpenSettings: () => {
+          showAndFocusMainWindow()
+          if (mainWin && !mainWin.isDestroyed() && !mainWin.webContents.isLoading()) {
+            broadcaster.sendTrayAction?.('open_settings')
+          }
+        },
+        onTogglePrivacy: () => {
+          if (mainWin && !mainWin.isDestroyed() && !mainWin.webContents.isLoading()) {
+            broadcaster.sendTrayAction?.('toggle_privacy')
+          } else if (!guard.isLocked()) {
+            guard.setPrivacyBlur(!guard.isPrivacyBlurred())
+          }
+        },
+        onRefreshQuotes: () => {
+          if (mainWin && !mainWin.isDestroyed() && !mainWin.webContents.isLoading()) {
+            broadcaster.sendTrayAction?.('refresh_quotes')
+          }
+        },
+        onRequestQuit: () => {
+          isQuitting = true
+          app.quit()
+        }
+      })
+
+      // Only warm McpService on startup if the user explicitly enabled MCP in mcp-config.json
+      try {
+        const mcpCfgPath = path.join(storagePaths.securityDir, 'mcp-config.json')
+        if (fs.existsSync(mcpCfgPath)) {
+          const parsedMcp = JSON.parse(fs.readFileSync(mcpCfgPath, 'utf8')) as { enabled?: boolean }
+          if (parsedMcp?.enabled === true) {
+            void getMcpService().catch(() => undefined)
+          }
+        }
+      } catch {
+        // Non-fatal: MCP stays lazy
+      }
 
       // 10. System Tray & Power/Idle Auto-Lock
       const isRendererReadyForTrayAction = (): boolean =>
@@ -1315,6 +1434,7 @@ if (isStep0Probe) {
       })
 
       const abortSensitiveTasksOnLock = (): void => {
+        mcpService?.invalidateTokensOnContextChange('lock')
         intelService?.abortAllInFlight()
         symbolCatalystService?.abortAllInFlight()
         syncRuntime?.onDeviceLockedOrSleep()
@@ -1336,6 +1456,7 @@ if (isStep0Probe) {
       disposePowerLock = wirePowerAndIdleLock({
         guard,
         mcpService,
+        getMcpService: () => mcpService,
         onPowerLockOrSuspend: abortSensitiveTasksOnLock,
         getSettings: () => {
           const s = readCurrentSettings()
@@ -1367,7 +1488,14 @@ if (isStep0Probe) {
             didScheduleStartupBackup = true
             try {
               const currentEngine = profileManager?.getCurrentEngine()
-              if (!currentEngine || !currentEngine.isOpen() || !profileManager) return
+              if (
+                !currentEngine ||
+                !currentEngine.isOpen() ||
+                !profileManager ||
+                profileManager.isDemoSandboxActive()
+              ) {
+                return
+              }
               const activeProf = profileManager.getActiveProfile()
               const backupNow = new Date()
               const existingBackups = listBackups(storagePaths, activeProf).filter(

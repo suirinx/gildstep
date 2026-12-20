@@ -484,6 +484,9 @@ export type IpcErrorCode =
   | 'OVERPAYMENT_ERROR'
   | 'PROFILE_MISMATCH'
   | 'DEMO_DISABLED'
+  | 'DEMO_MODE_SYNC_BLOCKED'
+  | 'DEMO_MODE_BROKER_BLOCKED'
+  | 'OVERWRITE_CONFIRMATION_REQUIRED'
   | 'STALE_GENERATION'
   | 'INVALID_PREVIEW_TOKEN'
   | 'INVALID_FILE_HANDLE'
@@ -952,6 +955,43 @@ export const IPC_CHANNELS = {
   DIAGNOSTICS_LIST_RUNTIME_EVENTS: 'diagnostics:listRuntimeEvents',
   DIAGNOSTICS_REPORT_RENDERER_ERROR: 'diagnostics:reportRendererError',
   AGENT_UI_REPORT_STATE: 'agentUi:reportState',
+
+  // v1.4.0 Deep Analytics, Direct API Key, Weekly Patrol Brief, NL Quick Entry, Demo Sandbox, CSV Templates, Strategy Tags & Sync Helpers
+  ANALYTICS_GET_TWRR_BENCHMARK_OVERLAY: 'analytics:getTwrrBenchmarkOverlay',
+  ANALYTICS_GET_THREE_FACTOR_ATTRIBUTION: 'analytics:getThreeFactorAttribution',
+  ANALYTICS_GET_DIVIDEND_CALENDAR_V14: 'analytics:getDividendCalendarV14',
+  ANALYTICS_RUN_WHAT_IF_STRESS: 'analytics:runWhatIfStress',
+  ANALYTICS_SIMULATE_LUMP_SUM_VS_DCA: 'analytics:simulateLumpSumVsDca',
+
+  AGENT_SAVE_DIRECT_API_KEY_CONFIG: 'agent:saveDirectApiKeyConfig',
+  AGENT_CLEAR_DIRECT_API_KEY: 'agent:clearDirectApiKey',
+  AGENT_TEST_DIRECT_API_KEY: 'agent:testDirectApiKeyConnection',
+  AGENT_GET_PATROL_SCHEDULE: 'agent:getPatrolSchedule',
+  AGENT_UPDATE_PATROL_SCHEDULE: 'agent:updatePatrolSchedule',
+  AGENT_RUN_WEEKLY_PATROL_NOW: 'agent:runWeeklyPatrolNow',
+  AGENT_LIST_WEEKLY_BRIEFS: 'agent:listWeeklyBriefs',
+  AGENT_PARSE_NL_QUICK_ENTRY: 'agent:parseNlQuickEntry',
+  AGENT_CONFIRM_NL_QUICK_ENTRY: 'agent:confirmNlQuickEntryDraft',
+
+  DEMO_GET_STATUS: 'demo:getStatus',
+  DEMO_ENTER: 'demo:enter',
+  DEMO_EXIT: 'demo:exit',
+  DEMO_RESET: 'demo:reset',
+
+  IMPORT_GET_SAMPLE_CSV: 'import:getSampleCsv',
+  PORTFOLIO_LIST_STRATEGY_TAGS: 'portfolio:listStrategyTags',
+  PORTFOLIO_SET_ASSET_STRATEGY_TAGS: 'portfolio:setAssetStrategyTags',
+  PORTFOLIO_UPSERT_CUSTOM_STRATEGY_TAG: 'portfolio:upsertCustomStrategyTag',
+  PORTFOLIO_DELETE_CUSTOM_STRATEGY_TAG: 'portfolio:deleteCustomStrategyTag',
+
+  SYNC_V1_GET_S3_CONFIG: 'syncV1:getS3Config',
+  SYNC_V1_SAVE_S3_CONFIG: 'syncV1:saveS3Config',
+  SYNC_V1_CLEAR_S3_CONFIG: 'syncV1:clearS3Config',
+  SYNC_V1_TEST_S3_CONNECTION: 'syncV1:testS3Connection',
+  SYNC_DETECT_CLOUD_FOLDERS: 'sync:detectCloudFolders',
+  SYNC_V1_GET_OVERWRITE_POLICY: 'syncV1:getOverwritePolicy',
+  SYNC_V1_PREVIEW_OVERWRITE_SYNC: 'syncV1:previewOverwriteSync',
+  SYNC_V1_EXECUTE_OVERWRITE_SYNC: 'syncV1:executeOverwriteSync',
 
   // Window & OS Shell
   WINDOW_MINIMIZE: 'window:minimize',
@@ -4007,6 +4047,93 @@ export interface FolioApi {
     recentToastCodes?: string[]
   }) => Promise<IpcResult<RendererUiStateSnapshot>>
 
+  // v1.4.0 Deep Analytics, Direct API Key, Weekly Patrol, NL Quick Entry, Demo Sandbox, Templates, Tags & Sync
+  getTwrrBenchmarkOverlay: (
+    input?: import('./v14Contracts').GetTwrrBenchmarkOverlayInput
+  ) => Promise<IpcResult<import('./v14Contracts').TwrrBenchmarkOverlayResponse>>
+  getThreeFactorAttribution: (
+    input?: import('./v14Contracts').GetThreeFactorAttributionInput
+  ) => Promise<IpcResult<import('./v14Contracts').ThreeFactorAttributionResult>>
+  getDividendCalendarV14: (
+    input?: import('./v14Contracts').GetDividendCalendarV14Input
+  ) => Promise<IpcResult<import('./v14Contracts').DividendCalendarV14Result>>
+  runWhatIfStress: (
+    input: import('./v14Contracts').RunWhatIfStressInput
+  ) => Promise<IpcResult<import('./v14Contracts').WhatIfStressResult>>
+  simulateLumpSumVsDca: (
+    input: import('./v14Contracts').SimulateLumpSumVsDcaInput
+  ) => Promise<IpcResult<import('./v14Contracts').LumpSumVsDcaSimulationResult>>
+
+  saveDirectApiKeyConfig: (
+    input: import('./v14Contracts').SaveDirectApiKeyConfigIpcInput
+  ) => Promise<IpcResult<LocalAgentConfigRecord>>
+  clearDirectApiKey: () => Promise<IpcResult<LocalAgentConfigRecord>>
+  testDirectApiKeyConnection: () => Promise<
+    IpcResult<import('./v14Contracts').DirectApiKeyTestIpcResult>
+  >
+  getPatrolSchedule: () => Promise<
+    IpcResult<import('./v14Contracts').WeeklyPatrolScheduleIpcConfig>
+  >
+  updatePatrolSchedule: (
+    input: import('./v14Contracts').UpdateWeeklyPatrolScheduleIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').WeeklyPatrolScheduleIpcConfig>>
+  runWeeklyPatrolNow: (
+    input?: import('./v14Contracts').RunWeeklyPatrolNowIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').RunWeeklyPatrolNowIpcResult>>
+  listWeeklyBriefs: () => Promise<IpcResult<import('./v14Contracts').AiWeeklyBriefV1[]>>
+  parseNlQuickEntry: (
+    input: import('./v14Contracts').ParseNlQuickEntryIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').ParseNlQuickEntryIpcResult>>
+  confirmNlQuickEntryDraft: (
+    input: import('./v14Contracts').ConfirmNlQuickEntryDraftIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').ConfirmNlQuickEntryDraftIpcResult>>
+
+  getDemoSandboxStatus: () => Promise<IpcResult<import('./v14Contracts').DemoSandboxStatusIpc>>
+  enterDemoSandbox: (
+    input?: import('./v14Contracts').EnterDemoSandboxIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').DemoSandboxTransitionIpcResult>>
+  exitDemoSandbox: () => Promise<
+    IpcResult<import('./v14Contracts').DemoSandboxTransitionIpcResult>
+  >
+  resetDemoSandbox: (
+    input?: import('./v14Contracts').EnterDemoSandboxIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').DemoSandboxTransitionIpcResult>>
+
+  getImportSampleCsv: (
+    input: import('./v14Contracts').GetImportSampleCsvIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').GetImportSampleCsvIpcResult>>
+  listStrategyTags: (
+    input?: import('./v14Contracts').ListStrategyTagsIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').StrategyTagsOverviewResult>>
+  setAssetStrategyTags: (
+    input: import('./v14Contracts').SetAssetStrategyTagsIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').SetAssetStrategyTagsIpcResult>>
+  upsertCustomStrategyTag: (
+    input: import('./v14Contracts').UpsertCustomStrategyTagIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').StrategyTagDefinition[]>>
+  deleteCustomStrategyTag: (
+    input: import('./v14Contracts').DeleteCustomStrategyTagIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').StrategyTagDefinition[]>>
+
+  getS3SyncConfig: () => Promise<IpcResult<import('./v14Contracts').DesktopS3ConfigIpcRecord>>
+  saveS3SyncConfig: (
+    input: import('./v14Contracts').SaveDesktopS3ConfigIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').DesktopS3ConfigIpcRecord>>
+  clearS3SyncConfig: () => Promise<IpcResult<import('./v14Contracts').DesktopS3ConfigIpcRecord>>
+  testS3SyncConnection: () => Promise<IpcResult<TestSyncConnectionResult>>
+  detectCloudSyncFolders: () => Promise<
+    IpcResult<import('./v14Contracts').DetectedCloudFolderIpcItem[]>
+  >
+  getSyncOverwritePolicy: () => Promise<
+    IpcResult<import('./v14Contracts').SyncOverwritePolicySummaryIpc>
+  >
+  previewOverwriteSync: (
+    input: import('./v14Contracts').SyncOverwritePreviewIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').SyncOverwritePreviewIpcResult>>
+  executeOverwriteSync: (
+    input: import('./v14Contracts').SyncOverwriteExecuteIpcInput
+  ) => Promise<IpcResult<import('./v14Contracts').SyncOverwriteExecutionIpcResult>>
+
   // Window & OS Shell
   minimizeWindow: () => Promise<IpcResult<void>>
   toggleMaximizeWindow: () => Promise<IpcResult<{ maximized: boolean }>>
@@ -4038,6 +4165,7 @@ export interface FolioApi {
 
 export type FolioBridgeApi = FolioApi
 export type GildstepApi = FolioApi
+export * from './v14Contracts'
 
 declare global {
   interface Window {

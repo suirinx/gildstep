@@ -566,25 +566,22 @@ describe('v0.5.1 Startup Hardening & Window Resilience', () => {
     }
   })
 
-  it('P1: applies startup proxy config fail-closed across all 4 sessions strictly before window creation', () => {
+  it('P1: applies startup proxy config fail-closed across quote session & lazy ProxyConfigStore strictly before window creation', () => {
     const mainIndexSrc = fs.readFileSync(
       path.resolve(__dirname, '../../src/main/index.ts'),
       'utf-8'
     )
-    const proxyApplyPos = mainIndexSrc.indexOf('const proxyResults = await Promise.allSettled(')
-    const createWinPos = mainIndexSrc.indexOf('mainWin = createWindowInstance()')
+    const proxyApplyPos = mainIndexSrc.indexOf('const proxyStoreRes = await proxyConfigStore.applyAll(')
+    const createWinPos = mainIndexSrc.indexOf('mainWin = createWindowInstance(')
     expect(proxyApplyPos).toBeGreaterThan(-1)
     expect(createWinPos).toBeGreaterThan(-1)
     expect(proxyApplyPos).toBeLessThan(createWinPos)
 
-    expect(mainIndexSrc).toContain("quoteSessionClient!.applyProxyConfig(initialSettings.proxy)")
-    expect(mainIndexSrc).toContain("intelService!.updateProxyConfig(initialSettings.proxy)")
-    expect(mainIndexSrc).toContain("ocrService!.updateProxyConfig(initialSettings.proxy)")
-    expect(mainIndexSrc).toContain("syncRuntime!.updateProxyConfig(initialSettings.proxy)")
+    expect(mainIndexSrc).toContain('proxyConfigStore.applyAll(initialSettings.proxy)')
+    expect(mainIndexSrc).toContain('quoteSessionClient!.applyProxyConfig(initialSettings.proxy)')
     expect(mainIndexSrc).toContain("safeLog('initial_proxy_apply_failed_closed'")
-    expect(mainIndexSrc).toContain('ocrService.setProxyOutageBlocked(true)')
-    expect(mainIndexSrc).toContain('syncRuntime.setProxyOutageBlocked(true)')
     expect(mainIndexSrc).toContain('quoteSessionClient.applyProxyConfig(failClosedProxy)')
-    expect(mainIndexSrc).toContain('intelService.updateProxyConfig(failClosedProxy)')
+    expect(mainIndexSrc).toContain('proxyConfigStore.applyAll(failClosedProxy)')
+    expect(mainIndexSrc).toContain('markProxyOutageBlocked')
   })
 })

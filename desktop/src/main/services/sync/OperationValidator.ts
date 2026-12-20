@@ -12,6 +12,7 @@ import {
   parseStrictScaledPrice
 } from '../../../shared/engine/money'
 import { CURRENCIES, type CurrencyCode } from '../../../shared/types/domain'
+import { validateAndSanitizeWeeklyBriefV1 } from '../../../shared/engine/weeklyBrief'
 import { verifyOperationSignature } from './KeyManager'
 import type { ConflictKind } from './SyncContracts'
 
@@ -67,6 +68,7 @@ export const KNOWN_V1_OP_TYPES = new Set<string>([
   'FUND_DISCLOSURE_UPSERT',
   'REBALANCE_TARGET_UPSERT',
   'CSV_PRESET_UPSERT',
+  'AI_WEEKLY_BRIEF_UPSERT',
   // Sync governance
   'CONFLICT_RESOLVE',
   'DEVICE_PAIR',
@@ -283,6 +285,19 @@ export function validateIncomingOperation(
   }
 
   const payload = op.payload as Record<string, unknown>
+
+  // 7b. v1.4 AI Weekly Brief envelope validation (<= 64 KiB, sanitized, non-economic)
+  if (op.opType === 'AI_WEEKLY_BRIEF_UPSERT') {
+    const briefCheck = validateAndSanitizeWeeklyBriefV1(payload, { rejectUnsafeMarkup: true })
+    if (!briefCheck.ok) {
+      return {
+        status: 'rejected',
+        errorCode: briefCheck.errorCode ?? 'INVALID_BRIEF_PAYLOAD',
+        detail: briefCheck.error ?? 'AI_WEEKLY_BRIEF_UPSERT payload failed strict validation'
+      }
+    }
+    return { status: 'valid' }
+  }
 
   // 8. Strict economic payload schema & precision validation (ZERO default guessing!)
   if (payload.currency !== undefined && payload.currency !== null) {

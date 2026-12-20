@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,18 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Balance
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -196,7 +186,7 @@ fun PlanScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -236,7 +226,7 @@ fun PlanScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Rounded.HealthAndSafety, null, tint = colors.sageAccent)
+                            Icon(GildstepIcons.HealthAndSafety, null, tint = colors.sageAccent)
                             Column {
                                 Text(
                                     text = stringResource(R.string.health_title),
@@ -252,7 +242,7 @@ fun PlanScreen(
                                 }
                             }
                         }
-                        Icon(Icons.Rounded.ChevronRight, null, tint = colors.inkMuted)
+                        Icon(GildstepIcons.ChevronRight, null, tint = colors.inkMuted)
                     }
                 }
             }
@@ -421,7 +411,7 @@ fun PlanScreen(
                     title = stringResource(R.string.plan_goals_section),
                     trailing = {
                         IconButton(onClick = { showAddGoalDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent)
+                            Icon(GildstepIcons.Add, contentDescription = null, tint = colors.accent)
                         }
                     },
                 ) {
@@ -476,7 +466,7 @@ fun PlanScreen(
                                 .size(48.dp)
                                 .testTag("btn_add_sip_plan"),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "新建定投计划" else "New SIP plan", tint = colors.accent)
+                            Icon(GildstepIcons.Add, contentDescription = if (isZh) "新建定投计划" else "New SIP plan", tint = colors.accent)
                         }
                     },
                 ) {
@@ -634,20 +624,20 @@ fun PlanScreen(
                                     horizontalArrangement = Arrangement.End,
                                 ) {
                                     IconButton(onClick = { openEditSipDialog(plan) }, modifier = Modifier.size(40.dp)) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = if (isZh) "编辑" else "Edit", tint = colors.inkSecondary)
+                                        Icon(GildstepIcons.Edit, contentDescription = if (isZh) "编辑" else "Edit", tint = colors.inkSecondary)
                                     }
                                     IconButton(onClick = { viewModel.toggleDcaPlanActive(plan) }, modifier = Modifier.size(40.dp)) {
                                         Icon(
-                                            imageVector = if (plan.active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            imageVector = if (plan.active) GildstepIcons.Pause else GildstepIcons.PlayArrow,
                                             contentDescription = if (plan.active) (if (isZh) "暂停" else "Pause") else (if (isZh) "恢复" else "Resume"),
                                             tint = colors.accent,
                                         )
                                     }
                                     IconButton(onClick = { viewModel.skipNextDcaPlanRun(plan) }, modifier = Modifier.size(40.dp)) {
-                                        Icon(Icons.Rounded.SkipNext, contentDescription = if (isZh) "跳过本期" else "Skip next", tint = colors.inkSecondary)
+                                        Icon(GildstepIcons.SkipNext, contentDescription = if (isZh) "跳过本期" else "Skip next", tint = colors.inkSecondary)
                                     }
                                     IconButton(onClick = { viewModel.deleteDcaPlan(plan) }, modifier = Modifier.size(40.dp)) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = if (isZh) "删除" else "Delete", tint = colors.statusDanger)
+                                        Icon(GildstepIcons.Delete, contentDescription = if (isZh) "删除" else "Delete", tint = colors.statusDanger)
                                     }
                                 }
                             }
@@ -744,7 +734,7 @@ fun PlanScreen(
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
+                                            imageVector = GildstepIcons.CheckCircle,
                                             contentDescription = if (isZh) "标记已还/待还" else "Mark paid/active",
                                             tint = if (ob.active) colors.inkMuted else colors.statusOk,
                                             modifier = Modifier.size(18.dp),
@@ -754,13 +744,13 @@ fun PlanScreen(
                                         onClick = { openEditObligationDialog(ob) },
                                         modifier = Modifier.size(36.dp),
                                     ) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                        Icon(GildstepIcons.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                                     }
                                     IconButton(
                                         onClick = { viewModel.deleteObligation(ob.id) },
                                         modifier = Modifier.size(36.dp),
                                     ) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.statusDanger, modifier = Modifier.size(18.dp))
+                                        Icon(GildstepIcons.Delete, contentDescription = null, tint = colors.statusDanger, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -777,7 +767,7 @@ fun PlanScreen(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.Add, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(6.dp))
                         Text(if (isZh) "添加固定账单 / 刚性支出" else "Add Fixed Bill / Mandatory Expense")
                     }
@@ -799,7 +789,7 @@ fun PlanScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     ) {
-                        Icon(Icons.Rounded.Balance, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.Balance, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(6.dp))
                         Text(if (isZh) "打开单标的 / 双模式再平衡工作台" else "Open Holding-Level Dual-Mode Rebalance")
                     }

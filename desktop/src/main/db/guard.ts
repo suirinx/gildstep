@@ -90,6 +90,15 @@ export function listUnrecognizedDataDirArtifacts(dataDir: string, mainDbPath: st
     if (lower === '.restore-ops' && entry.isDirectory()) {
       continue
     }
+    // Isolated v1.4 ephemeral demo sandbox files must never trigger real-ledger corruption recovery
+    if (
+      lower === 'gildstep-demo.sqlite' ||
+      lower === 'gildstep-demo.sqlite-wal' ||
+      lower === 'gildstep-demo.sqlite-shm' ||
+      lower === 'gildstep-demo.sqlite-journal'
+    ) {
+      continue
+    }
     if (knownNames.has(lower)) {
       continue
     }

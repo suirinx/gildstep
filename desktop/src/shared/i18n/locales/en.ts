@@ -26,6 +26,7 @@ import checkin from './en/checkin.json'
 import obligationDialogs from './en/obligationDialogs.json'
 import shareCard from './en/shareCard.json'
 import shortTerm from './en/shortTerm.json'
+import v14 from './en/v14.json'
 
 export const enLocaleResources = {
   common,
@@ -55,7 +56,8 @@ export const enLocaleResources = {
   checkin,
   obligationDialogs,
   shareCard,
-  shortTerm
+  shortTerm,
+  v14
 }
 
 export default enLocaleResources

@@ -242,7 +242,8 @@ export const TRAY_ACTION_TYPES = [
   'toggle_privacy',
   'refresh_quotes',
   'quick_record',
-  'lock_app'
+  'lock_app',
+  'open_settings'
 ] as const
 
 export type TrayActionType = (typeof TRAY_ACTION_TYPES)[number]

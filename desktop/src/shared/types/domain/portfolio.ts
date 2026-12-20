@@ -171,13 +171,20 @@ export const IMPORT_PRESET_IDS = [
   'futu_cn',
   'tiger_brokers',
   'ibkr_activity',
+  'schwab_csv',
   'cn_broker_gb',
   'eastmoney_cn',
   'tonghuashun_cn',
   'tiantian_fund',
   'alipay_fund',
   'okx_spot',
-  'binance_spot'
+  'binance_spot',
+  'snowball_x',
+  'huatai_cn',
+  'cmb_sec_cn',
+  'citic_cn',
+  'wechat_lct',
+  'danjuan_fund'
 ] as const
 
 export type ImportPresetId = (typeof IMPORT_PRESET_IDS)[number]
@@ -734,6 +741,7 @@ export type XirrStatus =
   | 'insufficient_cashflows'
   | 'no_unique_root'
   | 'missing_valuation'
+  | 'incomplete_cashflow_history'
 
 export interface XirrResult {
   rate: number | null

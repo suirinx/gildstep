@@ -538,8 +538,11 @@ export class PaperTradingDb {
     try {
       this.db.exec('PRAGMA busy_timeout = 5000;')
       this.db.exec('PRAGMA foreign_keys = ON;')
+      this.db.exec('PRAGMA cache_size = -4000;')
+      this.db.exec('PRAGMA temp_store = MEMORY;')
       if (this.dbPath !== ':memory:') {
         this.db.exec('PRAGMA journal_mode = WAL;')
+        this.db.exec('PRAGMA journal_size_limit = 4194304;')
       }
       this.db.exec('PRAGMA synchronous = FULL;')
       this.db.exec(PAPER_TRADING_SCHEMA_V1_DDL)

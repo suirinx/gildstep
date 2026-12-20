@@ -281,3 +281,12 @@ Before responding to the user:
 1. Verify all numeric claims come directly from MCP tool outputs, MCP resources, or the pasted `AnalysisContextPack`.
 2. Ensure `schemaVersion` is numeric `1`, `summary` is present, `rawAction` uses the exact 8-state enum (`strong_buy | buy | accumulate | hold | watch | trim | reduce | sell`), and price fields use `PRICE_SCALE = 1e6` integers or `null`.
 3. For import, return one JSON object without Markdown fences or commentary. Include the summary, guardrails and invalidation conditions within the supported JSON fields.
+
+---
+
+## 8. v1.4.0 Capabilities & Safety Contracts
+
+1. **Direct HTTPS API Key & Data Sharing Policy**: In addition to guarded local MCP and local CLI agents, Gildstep v1.4.0 supports direct HTTPS API keys (`openai_compatible`, `anthropic`, `gemini`) stored strictly in OS encrypted vaults (`safeStorage` on Desktop, Android Keystore on Android) and never synced or echoed. Users may switch between `full` (Full Data Sharing, default after provider opt-in) and `redacted` (Redacted Summary) anytime; local UI Privacy Mode masks on-screen amounts independently.
+2. **Synced Weekly Patrol Brief (`ai_weekly_brief_v1`)**: Weekly patrol summaries aggregate the 11-rule audit count, max allocation drift, and upcoming 7-day earnings into a plain-text, sanitized (`<= 64 KiB`) envelope carried over E2E-encrypted sync without modifying financial holdings.
+3. **Natural Language Quick Entry Preview (`nl_quick_entry_draft_v1`)**: Both rule-parsed and AI-assisted natural-language entries MUST produce a structured confirmation preview and NEVER write to SQLite until explicitly confirmed by the user.
+4. **Physically Isolated Demo Sandbox & Locked Overwrite Sync**: Demo Mode uses an isolated database (`gildstep-demo.sqlite` / `gildstep_demo.db`) where all sync and broker actions are hard-blocked (`DEMO_MODE_SYNC_BLOCKED` / `DEMO_MODE_BROKER_BLOCKED`). Multi-device sync operates in Locked Snapshot Overwrite Mode (`gildstep-sync-snapshot.gsenc`) with mandatory user confirmation, pre-overwrite local backups, and separate Broker API account isolation.

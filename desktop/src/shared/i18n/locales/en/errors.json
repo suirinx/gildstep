@@ -43,6 +43,9 @@
     "AGENT_RUN_IN_PROGRESS": "A local analysis is already running. Wait for it to finish.",
     "IO_ERROR": "Could not read or write the file. Check file permissions and available disk space.",
     "CANCELLED": "The operation was cancelled.",
+    "DEMO_MODE_SYNC_BLOCKED": "Sync is disabled while Demo Sandbox Mode is active.",
+    "DEMO_MODE_BROKER_BLOCKED": "Broker connections are disabled while Demo Sandbox Mode is active.",
+    "OVERWRITE_CONFIRMATION_REQUIRED": "Explicit overwrite confirmation is required before running snapshot sync.",
     "INTERNAL_ERROR": "The operation could not be completed. Check the current status before trying again."
   }
 }

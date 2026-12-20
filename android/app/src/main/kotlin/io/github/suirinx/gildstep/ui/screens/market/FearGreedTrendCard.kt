@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens.market
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -18,8 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -123,7 +123,7 @@ fun FearGreedWithTrendCard(
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                    imageVector = GildstepIcons.Refresh,
                     contentDescription = if (isZh) "刷新市场情绪" else "Refresh sentiment",
                     tint = colors.accent,
                 )

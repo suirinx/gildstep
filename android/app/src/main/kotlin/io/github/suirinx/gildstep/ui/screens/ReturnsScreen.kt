@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -49,6 +50,7 @@ fun ReturnsScreen(
     privacyMasked: Boolean,
     hideTrendCharts: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
+    onOpenDeepAnalytics: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -75,6 +77,42 @@ fun ReturnsScreen(
                     }
                 },
             )
+        }
+
+        // v1.4 Deep Analytics Entry (TWRR vs MWRR + Benchmarks + 3-Factor + Dividends + What-If)
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenDeepAnalytics),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.accentSoft,
+                border = BorderStroke(1.dp, colors.accentBorder),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (isZh) "进入深度投资分析中心" else "Open Deep Investment Analytics",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                        )
+                        Text(
+                            text = if (isZh) "TWRR/MWRR 基准对比 · 三因子精确归因 · 分红日历与 YoC · What-If 压力测试" else "Benchmark Overlay · 3-Factor Attribution · Dividend YoC · What-If Sandbox",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    Text(
+                        text = if (isZh) "打开" else "Open",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.accent,
+                    )
+                }
+            }
         }
 
         // C10: Linked Today / Monthly / Annual P&L KPI Strip

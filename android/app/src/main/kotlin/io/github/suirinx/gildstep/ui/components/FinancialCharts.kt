@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,9 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -500,7 +499,7 @@ fun ReturnCalendarSection(
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
+                        imageVector = GildstepIcons.ChevronLeft,
                         contentDescription = stringResource(R.string.cd_previous_month),
                         tint = if (safeIdx > 0) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f),
                     )
@@ -536,7 +535,7 @@ fun ReturnCalendarSection(
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
+                        imageVector = GildstepIcons.ChevronRight,
                         contentDescription = stringResource(R.string.cd_next_month),
                         tint = if (safeIdx < months.lastIndex) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f),
                     )

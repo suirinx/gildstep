@@ -48,19 +48,26 @@ describe('importPresets engine — TSV/CSV paste, 7 broker presets & ReDoS-free 
     expect(preview.missingFxRowIndices).toEqual([])
   })
 
-  it('registers metadata for all 11 broker presets', () => {
+  it('registers metadata for all 18 broker presets (including schwab_csv & v1.4 6 new domestic/broker presets)', () => {
     expect(Object.keys(IMPORT_PRESETS).sort()).toEqual([
       'alipay_fund',
       'binance_spot',
+      'citic_cn',
+      'cmb_sec_cn',
       'cn_broker_gb',
+      'danjuan_fund',
       'eastmoney_cn',
       'futu_cn',
       'generic',
+      'huatai_cn',
       'ibkr_activity',
       'okx_spot',
+      'schwab_csv',
+      'snowball_x',
       'tiantian_fund',
       'tiger_brokers',
-      'tonghuashun_cn'
+      'tonghuashun_cn',
+      'wechat_lct'
     ])
   })
 

@@ -140,6 +140,12 @@ fun localizedCsvPreset(preset: BuiltinCsvPresetId, isZh: Boolean): String = when
     BuiltinCsvPresetId.ALIPAY_FUND -> if (isZh) "支付宝基金" else "Alipay Fund"
     BuiltinCsvPresetId.OKX_SPOT -> if (isZh) "OKX 现货" else "OKX Spot"
     BuiltinCsvPresetId.BINANCE_SPOT -> if (isZh) "币安现货" else "Binance Spot"
+    BuiltinCsvPresetId.SNOWBALL_X -> if (isZh) "雪盈证券" else "Snowball X"
+    BuiltinCsvPresetId.HUATAI_CN -> if (isZh) "华泰证券" else "Huatai Securities"
+    BuiltinCsvPresetId.CMB_SEC_CN -> if (isZh) "招商证券" else "CMB Securities"
+    BuiltinCsvPresetId.CITIC_CN -> if (isZh) "中信证券" else "CITIC Securities"
+    BuiltinCsvPresetId.WECHAT_LCT -> if (isZh) "微信理财通" else "WeChat Wealth"
+    BuiltinCsvPresetId.DANJUAN_FUND -> if (isZh) "蛋卷/雪球基金" else "Danjuan Fund"
 }
 
 fun localizedCsvPresetById(presetId: String, isZh: Boolean): String {

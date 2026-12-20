@@ -1129,10 +1129,10 @@ describe('Round 7 Wave 1 Backend Verification Suite', () => {
       ...Object.values(GILDSTEP_MARKET_CHANNELS),
       ...Object.values(ROUND5_IPC_CHANNELS)
     ]
-    expect(Object.values(IPC_CHANNELS)).toHaveLength(346)
+    expect(Object.values(IPC_CHANNELS)).toHaveLength(377)
     expect(Object.values(ROUND5_IPC_CHANNELS)).toHaveLength(54)
-    expect(allChannels).toHaveLength(429)
-    expect(new Set(allChannels).size).toBe(429)
+    expect(allChannels).toHaveLength(460)
+    expect(new Set(allChannels).size).toBe(460)
 
     const noopRenderer: IpcRendererLike = {
       invoke: vi.fn(async () => ({ ok: true, data: null })),

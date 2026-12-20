@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
+import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinatorState
@@ -76,6 +77,9 @@ data class HoldingsUiState(
     val selectedDetail: AssetDetailState? = null,
     val quoteCoordinatorState: MarketQuoteCoordinatorState = MarketQuoteCoordinatorState(),
     val statusMessage: String? = null,
+    val strategyTags: List<LedgerRepository.StrategyTagRecord> = emptyList(),
+    val assetStrategyTags: Map<String, List<LedgerRepository.StrategyTagRecord>> = emptyMap(),
+    val groupByStrategyTag: Boolean = false,
 )
 
 /**
@@ -102,6 +106,41 @@ class HoldingsViewModel(
         if (container.lockManager.isLocked) return
         viewModelScope.launch {
             withContext(Dispatchers.IO) { container.brokerOrderGuard.acknowledge() }
+        }
+    }
+
+    fun setGroupByStrategyTag(enabled: Boolean) {
+        _uiState.update { it.copy(groupByStrategyTag = enabled) }
+    }
+
+    fun createStrategyTag(name: String, color: String = "#1D7A5F") {
+        viewModelScope.launch {
+            runCatching { container.ledgerRepo.createStrategyTag(name, color) }
+                .onSuccess { triggerFlow.value += 1L }
+                .onFailure { _uiState.update { it.copy(statusMessage = "TAG_CREATE_FAILED") } }
+        }
+    }
+
+    fun deleteStrategyTag(tagId: String) {
+        viewModelScope.launch {
+            runCatching { container.ledgerRepo.deleteStrategyTag(tagId) }
+                .onSuccess { triggerFlow.value += 1L }
+        }
+    }
+
+    fun toggleAssetStrategyTag(assetId: String, tagId: String) {
+        viewModelScope.launch {
+            val currentTags = _uiState.value.assetStrategyTags[assetId].orEmpty()
+            val hasTag = currentTags.any { it.id == tagId }
+            runCatching {
+                if (hasTag) {
+                    container.ledgerRepo.removeStrategyTagFromAsset(assetId, tagId)
+                } else {
+                    container.ledgerRepo.assignStrategyTagToAsset(assetId, tagId)
+                }
+            }.onSuccess {
+                triggerFlow.value += 1L
+            }
         }
     }
 
@@ -498,6 +537,8 @@ class HoldingsViewModel(
                 val latestHolding = summary.holdings.firstOrNull { it.assetId == existing.holding.assetId }
                 if (latestHolding != null) existing.copy(holding = latestHolding) else existing
             }
+            val strategyTags = container.ledgerRepo.listStrategyTags()
+            val assetStrategyTags = container.ledgerRepo.listAssetStrategyTagAssignments()
 
             HoldingsUiState(
                 isLoading = false,
@@ -514,6 +555,9 @@ class HoldingsViewModel(
                 selectedDetail = refreshedDetail,
                 quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
                 statusMessage = cur.statusMessage,
+                strategyTags = strategyTags,
+                assetStrategyTags = assetStrategyTags,
+                groupByStrategyTag = cur.groupByStrategyTag,
             )
         }
         _uiState.update { current ->

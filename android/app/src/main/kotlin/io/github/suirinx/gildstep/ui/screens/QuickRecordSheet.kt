@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -19,14 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -134,7 +128,7 @@ fun QuickRecordSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = colors.statusOk, modifier = Modifier.size(20.dp))
+                            Icon(GildstepIcons.CheckCircle, null, tint = colors.statusOk, modifier = Modifier.size(20.dp))
                             Text(
                                 text = stringResource(R.string.record_committed_undo),
                                 style = MaterialTheme.typography.bodySmall,
@@ -169,7 +163,7 @@ fun QuickRecordSheet(
                     border = BorderStroke(1.dp, colors.accentBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                 ) {
-                    Icon(Icons.Rounded.DocumentScanner, null, modifier = Modifier.size(18.dp))
+                    Icon(GildstepIcons.DocumentScanner, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.record_shortcut_ocr),
@@ -190,7 +184,7 @@ fun QuickRecordSheet(
                     border = BorderStroke(1.dp, colors.borderStrong),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                 ) {
-                    Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(18.dp))
+                    Icon(GildstepIcons.UploadFile, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.record_shortcut_csv),
@@ -203,7 +197,7 @@ fun QuickRecordSheet(
             }
         }
 
-        // 1-Sentence Offline NL Bookkeeping Box
+        // 1-Sentence Hybrid Offline + Optional AI NL Bookkeeping Box (ALWAYS opens Confirmation Preview!)
         item {
             SectionCard {
                 Row(
@@ -223,8 +217,8 @@ fun QuickRecordSheet(
                             .testTag("input_nl_sentence"),
                     )
                     Button(
-                        onClick = { viewModel.parseNaturalLanguageSentence() },
-                        enabled = state.nlSentence.isNotBlank(),
+                        onClick = { viewModel.previewNaturalLanguageDraft(useAiAssist = false) },
+                        enabled = state.nlSentence.isNotBlank() && !state.isParsingAiNl,
                         modifier = Modifier
                             .heightIn(min = 52.dp)
                             .testTag("btn_nl_parse"),
@@ -234,11 +228,106 @@ fun QuickRecordSheet(
                             contentColor = colors.accent,
                         ),
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                        Icon(GildstepIcons.AutoAwesome, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.action_parse))
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isZh) "所有自然语言草稿均需在确认弹窗核对后才会入账" else "All NL drafts require explicit review in confirmation sheet before save",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { viewModel.previewNaturalLanguageDraft(useAiAssist = true) },
+                        enabled = state.nlSentence.isNotBlank() && !state.isParsingAiNl,
+                        modifier = Modifier.testTag("btn_nl_ai_assist"),
+                    ) {
+                        Text(
+                            text = if (state.isParsingAiNl) "..." else if (isZh) "AI 辅助解析" else "AI Assist",
+                            color = colors.accent,
+                        )
+                    }
+                }
+            }
+
+            // Mandatory User Confirmation Modal (`nl_quick_entry_draft_v1`, Section B.4 — NEVER blind-commit!)
+            state.pendingNlDraftV1?.takeIf { !isAppLocked }?.let { draft ->
+                val resolvedAccName = draft.accountHint?.let { hint ->
+                    state.accounts.firstOrNull { it.name.contains(hint, ignoreCase = true) }?.name
+                } ?: state.accounts.firstOrNull { it.id == state.selectedAccountId }?.name
+                    ?: if (isZh) "默认投资账户" else "Default Account"
+                val displayAccName = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else resolvedAccName
+                val maskedGross = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (draft.grossAmountStr ?: "--")
+                val maskedQty = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (draft.quantityStr ?: "--")
+                val maskedPrice = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (draft.unitPriceStr ?: "--")
+                val maskedFee = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.feeStr
+
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { viewModel.dismissNlDraftPreview() },
+                    title = {
+                        Text(
+                            text = if (isZh) {
+                                "核对自然语言记账草稿 (${if (draft.source == "ai_assisted") "AI 辅助" else "离线规则"})"
+                            } else {
+                                "Confirm NL Draft (${if (draft.source == "ai_assisted") "AI-Assisted" else "Offline Parser"})"
+                            },
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${if (isZh) "交易类型" else "Event"}: ${localizedEventType(draft.eventType, isZh)}")
+                            Text("${if (isZh) "目标账户" else "Account"}: $displayAccName")
+                            Text("${if (isZh) "日期" else "Date"}: ${draft.eventDate}")
+                            if (!draft.symbol.isNullOrBlank()) {
+                                Text("${if (isZh) "标的" else "Symbol"}: ${draft.symbol} (${draft.market ?: "--"})")
+                            }
+                            Text("${if (isZh) "数量 / 单价" else "Qty / Price"}: $maskedQty / $maskedPrice (${draft.currency})")
+                            Text("${if (isZh) "金额 / 费用" else "Gross / Fee"}: $maskedGross / $maskedFee ${draft.currency}")
+                            if (draft.warnings.isNotEmpty()) {
+                                val localizedWarnings = draft.warnings.map { localizedNlDraftMessage(it, isZh) }
+                                Text(
+                                    text = "${if (isZh) "提示" else "Warnings"}: ${localizedWarnings.joinToString("；")}",
+                                    color = colors.statusWarn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (draft.validationErrors.isNotEmpty()) {
+                                val localizedErrors = draft.validationErrors.map { localizedNlDraftMessage(it, isZh) }
+                                Text(
+                                    text = "${if (isZh) "校验错误（无法直接提交）" else "Validation errors"}: ${localizedErrors.joinToString("；")}",
+                                    color = colors.statusDanger,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { viewModel.confirmNlDraft(commitImmediately = false) }) {
+                                Text(if (isZh) "填入表单编辑" else "Fill Form")
+                            }
+                            Button(
+                                onClick = { viewModel.confirmNlDraft(commitImmediately = true) },
+                                enabled = draft.isValidForConfirm && !state.isSubmitting,
+                            ) {
+                                Text(if (isZh) "确认入账" else "Confirm & Save")
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissNlDraftPreview() }) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                    },
+                )
             }
         }
 
@@ -372,7 +461,7 @@ fun QuickRecordSheet(
                         value = state.symbol,
                         onValueChange = { s -> viewModel.onSymbolSearchQueryChanged(s) },
                         label = { Text(if (isZh) "搜索标的（代码 / 名称 / 拼音首字母）" else "Search Symbol (Ticker / Name / Pinyin)") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.inkMuted) },
+                        leadingIcon = { Icon(GildstepIcons.Search, null, tint = colors.inkMuted) },
                         trailingIcon = {
                             if (state.isSearchingOnline) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
@@ -665,7 +754,7 @@ fun QuickRecordSheet(
                         color = colors.inkSecondary,
                     )
                     Icon(
-                        imageVector = if (state.showAdvancedFields) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = if (state.showAdvancedFields) GildstepIcons.ExpandLess else GildstepIcons.ExpandMore,
                         contentDescription = null,
                         tint = colors.inkSecondary,
                     )
@@ -845,4 +934,21 @@ private fun formatQuoteSourceLabel(sourceTag: String?, isZh: Boolean): String? =
     "coingecko" -> if (isZh) "CoinGecko" else "CoinGecko"
     "cache" -> if (isZh) "本地缓存价" else "Cached Quote"
     else -> if (isZh) "市场行情" else "Public Quote"
+}
+
+private fun localizedNlDraftMessage(raw: String, isZh: Boolean): String = when {
+    raw == "LOW_CONFIDENCE_REVIEW_FIELDS" -> if (isZh) "解析置信度较低，请仔细核对各项字段" else "Low parsing confidence; please verify all fields"
+    raw == "MISSING_SYMBOL" -> if (isZh) "缺少标的代码" else "Missing symbol"
+    raw == "MISSING_QUANTITY" -> if (isZh) "缺少成交数量" else "Missing quantity"
+    raw == "MISSING_PRICE_OR_AMOUNT" -> if (isZh) "缺少成交单价或总金额" else "Missing unit price or gross amount"
+    raw == "MISSING_AMOUNT" -> if (isZh) "缺少金额" else "Missing amount"
+    raw.startsWith("INVALID_EVENT_TYPE:") -> if (isZh) "不支持的交易类型" else "Unsupported event type"
+    raw.startsWith("INVALID_CURRENCY:") -> if (isZh) "不支持的币种" else "Unsupported currency"
+    raw.startsWith("INVALID_DATE:") -> if (isZh) "日期格式无效" else "Invalid date format"
+    raw.startsWith("INVALID_QUANTITY:") -> if (isZh) "数量格式无效" else "Invalid quantity format"
+    raw.startsWith("INVALID_UNIT_PRICE:") -> if (isZh) "单价格式无效" else "Invalid unit price format"
+    raw.startsWith("INVALID_GROSS_AMOUNT:") -> if (isZh) "总金额格式无效" else "Invalid gross amount format"
+    raw.startsWith("INVALID_FEE:") -> if (isZh) "手续费格式无效" else "Invalid fee format"
+    raw.startsWith("INVALID_TAX:") -> if (isZh) "税费格式无效" else "Invalid tax format"
+    else -> if (isZh) "请核对草稿字段后提交" else "Please review draft fields before saving"
 }

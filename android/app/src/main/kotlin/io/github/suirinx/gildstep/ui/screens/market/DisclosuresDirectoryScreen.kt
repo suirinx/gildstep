@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens.market
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
@@ -20,15 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -150,18 +143,18 @@ fun DisclosuresDirectoryScreen(
                 ),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
+                        Icon(GildstepIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
                 title = { Text(if (isZh) "持仓披露" else "Public Disclosures") },
                 actions = {
                     if (mainTab == DisclosureMainTab.INSTITUTIONAL_13F) {
                         IconButton(onClick = { showAddCikDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "添加机构 CIK" else "Add CIK", tint = colors.accent)
+                            Icon(GildstepIcons.Add, contentDescription = if (isZh) "添加机构 CIK" else "Add CIK", tint = colors.accent)
                         }
                     } else if (mainTab == DisclosureMainTab.CONGRESS_PTR) {
                         IconButton(onClick = { showImportPtrDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = if (isZh) "导入议员申报" else "Import PTR", tint = colors.accent)
+                            Icon(GildstepIcons.UploadFile, contentDescription = if (isZh) "导入议员申报" else "Import PTR", tint = colors.accent)
                         }
                     }
                 },
@@ -280,7 +273,7 @@ fun DisclosuresDirectoryScreen(
                                     modifier = Modifier.size(44.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (isSub) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                        imageVector = if (isSub) GildstepIcons.NotificationsActive else GildstepIcons.NotificationsNone,
                                         contentDescription = if (isZh) "订阅更新" else "Subscribe",
                                         tint = if (isSub) colors.accent else colors.inkMuted,
                                     )
@@ -394,7 +387,7 @@ fun DisclosuresDirectoryScreen(
                                     enabled = !state.isLoadingHousePtrDirectory,
                                     modifier = Modifier.size(40.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新众议院索引" else "Refresh House index", tint = colors.accent)
+                                    Icon(GildstepIcons.Refresh, contentDescription = if (isZh) "刷新众议院索引" else "Refresh House index", tint = colors.accent)
                                 }
                             },
                         ) {
@@ -426,7 +419,7 @@ fun DisclosuresDirectoryScreen(
                                 onClick = { showImportPtrDialog = true },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                                Icon(GildstepIcons.UploadFile, null, modifier = Modifier.size(16.dp))
                                 Text(if (isZh) " 导入议员申报 (CSV / JSON)" else " Import PTR (CSV / JSON)")
                             }
                             ptrFeedback?.let { fb ->
@@ -711,7 +704,7 @@ fun DisclosuresDirectoryScreen(
                         onClick = { openUrl(detail.filingUrl ?: detail.institution.secBrowseUrl) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Icon(GildstepIcons.OpenInNew, null, modifier = Modifier.size(16.dp))
                         Text(if (isZh) " 查看 SEC 申报原文" else " Open SEC EDGAR Filing")
                     }
                     Spacer(modifier = Modifier.height(16.dp))
@@ -855,7 +848,7 @@ fun DisclosuresDirectoryScreen(
                 }
                 item {
                     OutlinedButton(onClick = { openUrl(grp.secUrl) }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Icon(GildstepIcons.OpenInNew, null, modifier = Modifier.size(16.dp))
                         Text(if (isZh) " 打开 SEC EDGAR 官方申报页" else " Open SEC EDGAR Filings")
                     }
                     Spacer(modifier = Modifier.height(16.dp))
@@ -1066,7 +1059,7 @@ fun DisclosuresDirectoryScreen(
                                     onClick = { openUrl(filing.pdfUrl) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(15.dp))
+                                    Icon(GildstepIcons.OpenInNew, null, modifier = Modifier.size(15.dp))
                                     Text(if (isZh) " 查看官方 PDF" else " Open PDF", maxLines = 1)
                                 }
                                 if (parsed == null || parsed.isScannedPdf || parsed.ocrErrorDetail != null || parsed.trades.isEmpty() || parsed.isPartialOcr) {
@@ -1078,7 +1071,7 @@ fun DisclosuresDirectoryScreen(
                                         if (isOcrBusy) {
                                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.accent)
                                         } else {
-                                            Icon(Icons.Rounded.DocumentScanner, null, modifier = Modifier.size(15.dp))
+                                            Icon(GildstepIcons.DocumentScanner, null, modifier = Modifier.size(15.dp))
                                         }
                                         Text(
                                             text = if (parsed?.ocrAttempted == true) {
@@ -1163,7 +1156,7 @@ fun DisclosuresDirectoryScreen(
                     }
                     item {
                         OutlinedButton(onClick = { openUrl(head.officialUrl) }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                            Icon(GildstepIcons.OpenInNew, null, modifier = Modifier.size(16.dp))
                             Text(if (isZh) " 前往官方披露网站" else " Open Official Portal")
                         }
                         Spacer(modifier = Modifier.height(16.dp))

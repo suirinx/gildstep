@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,11 +18,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -86,7 +83,7 @@ fun UiCustomizationScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -213,14 +210,14 @@ fun UiCustomizationScreen(
                                 enabled = idx > 0,
                                 modifier = Modifier.size(40.dp),
                             ) {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = null, tint = if (idx > 0) colors.inkSecondary else colors.inkMuted.copy(alpha = 0.3f))
+                                Icon(GildstepIcons.ArrowUpward, contentDescription = null, tint = if (idx > 0) colors.inkSecondary else colors.inkMuted.copy(alpha = 0.3f))
                             }
                             IconButton(
                                 onClick = { viewModel.moveOverviewModule(key, moveUp = false) },
                                 enabled = idx < orderedModules.lastIndex,
                                 modifier = Modifier.size(40.dp),
                             ) {
-                                Icon(Icons.Rounded.ArrowDownward, contentDescription = null, tint = if (idx < orderedModules.lastIndex) colors.inkSecondary else colors.inkMuted.copy(alpha = 0.3f))
+                                Icon(GildstepIcons.ArrowDownward, contentDescription = null, tint = if (idx < orderedModules.lastIndex) colors.inkSecondary else colors.inkMuted.copy(alpha = 0.3f))
                             }
                             Switch(
                                 checked = key in prefs.overviewVisibleSections,
@@ -243,7 +240,7 @@ fun UiCustomizationScreen(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, colors.borderStrong),
                 ) {
-                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = colors.accent)
+                    Icon(GildstepIcons.RestartAlt, contentDescription = null, tint = colors.accent)
                     Spacer(modifier = Modifier.size(6.dp))
                     Text(if (isZh) "恢复默认布局与导航" else "Reset Default Layout", color = colors.inkPrimary)
                 }

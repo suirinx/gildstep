@@ -1,6 +1,6 @@
 {
   "name": "gildstep-analyst",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Zero-API-key personal portfolio analyst & ledger operations skill for 星阶 · Gildstep via its guarded local MCP v2 server (http://127.0.0.1:19450/mcp, SSE /mcp/events, 4 gildstep:// resources, or mcp-stdio-bridge.js; 38 read-only + 21 opt-in full-control with snapshot Undo Journal + 2 approval-gated destructive + 2 Plan A human-confirmed broker tools, 11-rule contradiction audit, 5-domain permissions & emergency kill switch) and exported AnalysisContextPack JSON.",
   "author": "Gildstep Contributors",
   "homepage": "https://github.com/suirinx/gildstep",

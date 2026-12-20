@@ -28,9 +28,7 @@ import { StatusBar } from './components/layout/StatusBar'
 import { TitleBar } from './components/layout/TitleBar'
 import { WorkspaceContextHeader } from './components/layout/WorkspaceContextHeader'
 import { AgentTakeoverHudBanner } from './components/agent/AgentTakeoverHudBanner'
-import { BrokerTradeApprovalModal } from './components/v191/BrokerTradeApprovalModal'
-import { AgentEnhancementOnboardingModal } from './components/modals/AgentEnhancementOnboardingModal'
-import { OnboardingWizard } from './components/onboarding/OnboardingWizard'
+import { DemoSandboxBanner } from './components/v14/DemoSandboxBanner'
 import {
   DEFAULT_UI_THEME_FALLBACK,
   UI_ZOOM_PCT_OPTIONS,
@@ -135,6 +133,22 @@ const GoogleDriveByoModal = lazyNamed(
 const FindFundWizardModal = lazyNamed(
   () => import('./components/modals/FindFundWizardModal'),
   'FindFundWizardModal'
+)
+const NlQuickEntryModal = lazyNamed(
+  () => import('./components/v14/NlQuickEntryModal'),
+  'NlQuickEntryModal'
+)
+const BrokerTradeApprovalModal = lazyNamed(
+  () => import('./components/v191/BrokerTradeApprovalModal'),
+  'BrokerTradeApprovalModal'
+)
+const OnboardingWizard = lazyNamed(
+  () => import('./components/onboarding/OnboardingWizard'),
+  'OnboardingWizard'
+)
+const AgentEnhancementOnboardingModal = lazyNamed(
+  () => import('./components/modals/AgentEnhancementOnboardingModal'),
+  'AgentEnhancementOnboardingModal'
 )
 
 export const LAZY_SECONDARY_VIEW_IDS: readonly NavViewId[] = [
@@ -996,36 +1010,39 @@ export default function App({ views, renderModals }: AppProps) {
     startupUpdateCheckedRef.current = true
 
     let cancelled = false
-    void (async () => {
-      const stateRes = await loadAppUpdateState()
-      if (cancelled || !stateRes || !stateRes.ok) return
-      const updSettings = stateRes.data.settings
-      if (!updSettings.autoCheckOnStartup) return
-      const checkRes = await checkGithubUpdate({ force: false })
-      if (cancelled || !checkRes || !checkRes.ok) return
-      if (checkRes.data.updateAvailable && !checkRes.data.packageUnavailable && updSettings.autoDownloadUpdates) {
-        const latest = useAppStore.getState()
-        if (
-          latest.security.isLocked ||
-          latest.security.lockConfigState === 'lock_config_corrupted'
-        ) {
-          return
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const stateRes = await loadAppUpdateState()
+        if (cancelled || !stateRes || !stateRes.ok) return
+        const updSettings = stateRes.data.settings
+        if (!updSettings.autoCheckOnStartup) return
+        const checkRes = await checkGithubUpdate({ force: false })
+        if (cancelled || !checkRes || !checkRes.ok) return
+        if (checkRes.data.updateAvailable && !checkRes.data.packageUnavailable && updSettings.autoDownloadUpdates) {
+          const latest = useAppStore.getState()
+          if (
+            latest.security.isLocked ||
+            latest.security.lockConfigState === 'lock_config_corrupted'
+          ) {
+            return
+          }
+          const dlStatus = latest.appUpdateState?.download.status
+          if (
+            dlStatus !== 'downloading' &&
+            dlStatus !== 'ready_to_install' &&
+            dlStatus !== 'installing'
+          ) {
+            await downloadAppUpdate({
+              targetVersion: checkRes.data.latestVersion ?? undefined
+            })
+          }
         }
-        const dlStatus = latest.appUpdateState?.download.status
-        if (
-          dlStatus !== 'downloading' &&
-          dlStatus !== 'ready_to_install' &&
-          dlStatus !== 'installing'
-        ) {
-          await downloadAppUpdate({
-            targetVersion: checkRes.data.latestVersion ?? undefined
-          })
-        }
-      }
-    })()
+      })()
+    }, 2500)
 
     return () => {
       cancelled = true
+      window.clearTimeout(timer)
     }
   }, [
     bootstrapped,
@@ -1132,10 +1149,13 @@ export default function App({ views, renderModals }: AppProps) {
       security.isLocked || security.lockConfigState === 'lock_config_corrupted'
     if (isLocked || !bootstrapped) return
     if (dbHealthState && dbHealthState !== 'healthy') return
-    void loadMcpPendingApprovals()
-    void listPendingTradeApprovals()
-    void loadAgentTakeoverState()
-    void loadAgentUndoJournal({ limit: 15, includeUndone: true })
+    const timer = window.setTimeout(() => {
+      void loadMcpPendingApprovals()
+      void listPendingTradeApprovals()
+      void loadAgentTakeoverState()
+      void loadAgentUndoJournal({ limit: 15, includeUndone: true })
+    }, 1200)
+    return () => window.clearTimeout(timer)
   }, [
     bootstrapped,
     dbHealthState,
@@ -1199,6 +1219,9 @@ export default function App({ views, renderModals }: AppProps) {
             break
           case 'lock_app':
             if (!locked && state.security.isLockEnabled) void state.lockApp()
+            break
+          case 'open_settings' as TrayActionType:
+            if (!locked) state.setActiveView('settings')
             break
         }
       })
@@ -1420,23 +1443,35 @@ export default function App({ views, renderModals }: AppProps) {
         qdiiSessionLabel
       })
     }
+    pushSummary(null, null)
     const r5 = window.gildstepRound5
     if (r5?.fetchOvernightQuotes) {
-      void r5
-        .fetchOvernightQuotes({ symbols: ['QQQ', 'SPY'] })
-        .then((res) => {
-          if (res && res.ok && res.data && res.data.qdiiOvernightReferenceBps !== null) {
-            const bps = res.data.qdiiOvernightReferenceBps
-            const estText = `${bps > 0 ? '+' : ''}${(bps / 100).toFixed(2)}%`
-            const sess = res.data.quotes[0]?.sessionState ?? null
-            pushSummary(estText, sess)
-          } else {
-            pushSummary(null, null)
-          }
-        })
-        .catch(() => pushSummary(null, null))
-    } else {
-      pushSummary(null, null)
+      const cacheKey = 'gildstep.trayOvernightTs'
+      const nowMs = Date.now()
+      const lastTs = Number(window.sessionStorage?.getItem(cacheKey) ?? '0')
+      if (!Number.isFinite(lastTs) || nowMs - lastTs >= 300_000) {
+        try {
+          window.sessionStorage?.setItem(cacheKey, String(nowMs))
+        } catch {
+          // ignore storage quota errors
+        }
+        const timer = window.setTimeout(() => {
+          void r5
+            .fetchOvernightQuotes({ symbols: ['QQQ', 'SPY'] })
+            .then((res) => {
+              if (res && res.ok && res.data && res.data.qdiiOvernightReferenceBps !== null) {
+                const bps = res.data.qdiiOvernightReferenceBps
+                const estText = `${bps > 0 ? '+' : ''}${(bps / 100).toFixed(2)}%`
+                const sess = res.data.quotes[0]?.sessionState ?? null
+                pushSummary(estText, sess)
+              }
+            })
+            .catch(() => {
+              // keep immediate tray summary
+            })
+        }, 1800)
+        return () => window.clearTimeout(timer)
+      }
     }
   }, [bootstrapped, overview, security.isLocked, security.privacyBlur])
 
@@ -1572,6 +1607,11 @@ export default function App({ views, renderModals }: AppProps) {
           void state.lockApp()
           return
         }
+        if (key === ',' && dbHealthy) {
+          e.preventDefault()
+          state.setActiveView('settings')
+          return
+        }
       }
 
       if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -1632,6 +1672,7 @@ export default function App({ views, renderModals }: AppProps) {
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--ink-primary)' }}
     >
       <TitleBar />
+      <DemoSandboxBanner />
       <AppUpdateBanner />
       <BrokerDropFolderBanner />
       <AgentTakeoverHudBanner />
@@ -1683,6 +1724,7 @@ export default function App({ views, renderModals }: AppProps) {
         {activeModal === 'tailscale_pairing' ? <TailscalePairingModal /> : null}
         {activeModal === 'gdrive_byo' ? <GoogleDriveByoModal /> : null}
         {activeModal === 'find_fund' ? <FindFundWizardModal /> : null}
+        {activeModal === 'nl_quick_entry' ? <NlQuickEntryModal /> : null}
       </Suspense>
       {/* Keep AssetReviewDrawer in its own Suspense boundary so opening a lazy modal never suspends an open drawer */}
       <Suspense fallback={<DrawerLoadingSkeleton />}>
@@ -1691,9 +1733,11 @@ export default function App({ views, renderModals }: AppProps) {
       {renderModals ? renderModals() : null}
 
       <McpApprovalModal />
-      <BrokerTradeApprovalModal />
-      <OnboardingWizard />
-      <AgentEnhancementOnboardingModal />
+      <Suspense fallback={null}>
+        <BrokerTradeApprovalModal />
+        <OnboardingWizard />
+        <AgentEnhancementOnboardingModal />
+      </Suspense>
 
       <ToastStack />
     </div>

@@ -37,6 +37,8 @@ data class SettingsUiState(
     val statusMessage: String? = null,
     val marketSourceProbes: List<MarketSourceProbeResult> = emptyList(),
     val isProbingSources: Boolean = false,
+    val isDemoMode: Boolean = false,
+    val isDemoBusy: Boolean = false,
 )
 
 /**
@@ -60,6 +62,32 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.ledgerRevision.collectLatest {
                 loadAccountsAndBackups()
+            }
+        }
+        viewModelScope.launch {
+            container.isDemoMode.collectLatest { demo ->
+                _uiState.update { it.copy(isDemoMode = demo) }
+            }
+        }
+    }
+
+    fun toggleDemoMode(enable: Boolean) {
+        viewModelScope.launch {
+            if (_uiState.value.isDemoBusy) return@launch
+            _uiState.update { it.copy(isDemoBusy = true, statusMessage = null) }
+            val ok = runCatching {
+                if (enable) container.enterDemoMode() else container.exitDemoMode()
+            }.getOrDefault(false)
+            _uiState.update {
+                it.copy(
+                    isDemoBusy = false,
+                    isDemoMode = container.isDemoMode.value,
+                    statusMessage = if (ok) {
+                        if (enable) "DEMO_MODE_ENTERED" else "DEMO_MODE_EXITED"
+                    } else {
+                        "DEMO_MODE_SWITCH_FAILED"
+                    },
+                )
             }
         }
     }

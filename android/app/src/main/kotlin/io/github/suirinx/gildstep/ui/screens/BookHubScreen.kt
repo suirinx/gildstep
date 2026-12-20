@@ -56,6 +56,7 @@ fun BookHubScreen(
     onOpenAddHolding: () -> Unit,
     onOpenBrokerConnect: () -> Unit = {},
     onOpenBrokerOrders: (broker: String) -> Unit = { onOpenBrokerConnect() },
+    onOpenDeepAnalytics: () -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -140,6 +141,7 @@ fun BookHubScreen(
                     privacyMasked = privacyMasked,
                     hideTrendCharts = hideTrendCharts,
                     listState = returnsListState,
+                    onOpenDeepAnalytics = onOpenDeepAnalytics,
                 )
             }
         }

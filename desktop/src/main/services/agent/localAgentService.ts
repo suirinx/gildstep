@@ -33,6 +33,18 @@ import {
   type LoopbackHttpRequestFn
 } from './ollamaLocalClient'
 import {
+  DEFAULT_DIRECT_API_KEY_CONFIG,
+  DirectApiKeyError,
+  clearEncryptedAiApiKey,
+  hasEncryptedAiApiKey,
+  readEncryptedAiApiKey,
+  runDirectApiKeyCompletion,
+  saveEncryptedAiApiKey,
+  validateAiProviderBaseUrl,
+  type DirectApiKeyFetchFn
+} from './directApiKeyClient'
+import type { SafeStorageLike } from '../ocr/ocrService'
+import {
   DEFAULT_CONCENTRATION_LIMIT_PCT,
   MAX_BOUNDED_TOOL_RETRIES,
   deriveMultiLensSynthesisFromArtifact,
@@ -71,6 +83,8 @@ import {
   type CrossAssetMacroRegime
 } from '../../../shared/engine/crossAssetContext'
 import {
+  AGENT_API_KEY_PROTOCOLS,
+  AGENT_DATA_SHARING_MODES,
   AGENT_PRIVACY_MODES,
   AGENT_PROVIDER_IDS,
   AGENT_TARGET_MODES,
@@ -81,6 +95,8 @@ import {
   VIEW_SCOPES
 } from '../../../shared/types/domain'
 import type {
+  AgentApiKeyProtocol,
+  AgentDataSharingMode,
   AgentPrivacyMode,
   AgentProviderId,
   BindableAgentProviderId,
@@ -275,6 +291,28 @@ export interface LocalAgentServiceDeps {
   streamThrottleMs?: number
   /** Optional injectable loopback HTTP transport for Ollama tests. */
   ollamaRequestImpl?: LoopbackHttpRequestFn
+  /** OS safeStorage used to encrypt/decrypt Direct API Key at rest (fail-closed if unavailable). */
+  safeStorage?: SafeStorageLike | null
+  /** Isolated HTTP fetch implementation (e.g. persist:ai-provider Electron session) for Direct API Key calls. */
+  apiKeyFetchImpl?: DirectApiKeyFetchFn
+}
+
+export interface SaveDirectApiKeyConfigInput {
+  apiKey?: string
+  protocol?: AgentApiKeyProtocol
+  baseUrl?: string
+  model?: string
+  dataSharingMode?: AgentDataSharingMode
+  setAsPreferred?: boolean
+}
+
+export interface DirectApiKeyTestResult {
+  ok: boolean
+  protocol: AgentApiKeyProtocol
+  model: string
+  latencyMs: number
+  errorCode?: string | null
+  message: string
 }
 
 export interface RunLockedSymbolFollowUpInput {
@@ -300,6 +338,20 @@ export interface LocalAgentService {
   detectProviders(): Promise<DetectedAgentProvider[]>
   /** Queries strictly loopback-only local Ollama/LM Studio models (`127.0.0.1`/`localhost` ONLY). */
   listLocalOllamaModels(baseUrlOverride?: string): Promise<OllamaModelsListResult>
+  /** Saves Direct API Key config (key sealed via OS safeStorage) and defaults dataSharingMode to 'full' unless explicitly 'redacted'. */
+  saveDirectApiKeyConfig(input: SaveDirectApiKeyConfigInput): LocalAgentConfigRecord
+  /** Clears encrypted Direct API Key from disk. */
+  clearDirectApiKey(): LocalAgentConfigRecord
+  /** Tests connectivity to the configured Direct API Key endpoint without leaking secrets. */
+  testDirectApiKeyConnection(): Promise<DirectApiKeyTestResult>
+  /** Executes a short JSON/text prompt via the configured Direct API Key or local Ollama provider (used for NL quick-entry assist). */
+  runAuxiliaryPrompt?(args: {
+    systemPrompt?: string
+    userPrompt: string
+    jsonMode?: boolean
+    maxTokens?: number
+    signal?: AbortSignal
+  }): Promise<{ text: string; provider: AgentProviderId; model: string }>
   /** Safely probes a supported local CLI (claude / codex / agy) on trusted PATH and binds it when responsive. */
   bindProviderCli(input: BindLocalAgentCliInput): Promise<BindLocalAgentCliResult>
   /** Safely probes `claude` on trusted PATH and binds it as approved custom CLI when responsive. */
@@ -516,6 +568,7 @@ const PROVIDER_DISPLAY_NAMES: Record<AgentProviderId, string> = {
   codex: 'Codex CLI',
   claude: CLAUDE_CLI_DISPLAY_LABEL,
   ollama: 'Local Ollama (127.0.0.1)',
+  api_key: 'Direct API Key (HTTPS)',
   get custom_cli() { return agentText('cli_custom') },
   get manual_paste() { return agentText('cli_paste') }
 }
@@ -1025,6 +1078,8 @@ export function readBoundedOutputFile(filePath: string, maxBytes = AGENT_OUTPUT_
 interface PersistedAgentConfigFile extends LocalAgentConfigRecord {
   /** Main-process-only canonical path approved via native file dialog (NEVER exposed to renderer). */
   approvedCustomCliPath: string | null
+  /** Tracks whether user has explicitly configured an AI provider at least once (drives default-full policy). */
+  providerConfiguredOnce?: boolean
 }
 
 function isOneOf<T extends string>(list: readonly T[], value: unknown): value is T {
@@ -1042,15 +1097,26 @@ function sanitizeOptionalAbsPath(value: unknown): string | null {
 function defaultPersistedConfig(): PersistedAgentConfigFile {
   return {
     ...DEFAULT_LOCAL_AGENT_CONFIG,
-    approvedCustomCliPath: null
+    approvedCustomCliPath: null,
+    providerConfiguredOnce: false
   }
 }
 
-function toPublicConfig(persisted: PersistedAgentConfigFile): LocalAgentConfigRecord {
+function toPublicConfig(
+  persisted: PersistedAgentConfigFile,
+  securityDir?: string
+): LocalAgentConfigRecord {
+  const dataSharingMode: AgentDataSharingMode =
+    persisted.dataSharingMode === 'full' || persisted.dataSharingMode === 'redacted'
+      ? persisted.dataSharingMode
+      : persisted.privacyMode === 'full_amounts' && persisted.includeAmounts
+        ? 'full'
+        : 'redacted'
   return {
     preferredProvider: persisted.preferredProvider,
     includeAmounts: persisted.includeAmounts,
     privacyMode: persisted.privacyMode,
+    dataSharingMode,
     defaultStrategyLens: persisted.defaultStrategyLens,
     customCliLabel: persisted.approvedCustomCliPath ? path.basename(persisted.approvedCustomCliPath) : null,
     customCliConfigured: Boolean(persisted.approvedCustomCliPath),
@@ -1058,11 +1124,24 @@ function toPublicConfig(persisted: PersistedAgentConfigFile): LocalAgentConfigRe
     marketCloseReminderEnabled: persisted.marketCloseReminderEnabled,
     ollamaBaseUrl: persisted.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL,
     ollamaModel: persisted.ollamaModel ?? null,
+    apiKeyProtocol: persisted.apiKeyProtocol ?? DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol,
+    apiKeyBaseUrl: persisted.apiKeyBaseUrl ?? DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl,
+    apiKeyModel: persisted.apiKeyModel ?? DEFAULT_DIRECT_API_KEY_CONFIG.model,
+    hasStoredApiKey: securityDir ? hasEncryptedAiApiKey(securityDir) : Boolean(persisted.hasStoredApiKey),
     defaultModelOverride: persisted.defaultModelOverride ?? null,
     autoPostMarketReview: persisted.autoPostMarketReview === true,
     timeoutSeconds: persisted.timeoutSeconds,
     maxIntelHeadlines: persisted.maxIntelHeadlines,
     updatedAt: persisted.updatedAt
+  }
+}
+
+function sanitizeOptionalAiProviderUrl(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+  try {
+    return validateAiProviderBaseUrl(value).toString().replace(/\/+$/, '')
+  } catch {
+    return DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
   }
 }
 
@@ -1114,12 +1193,22 @@ function sanitizeLoadedConfig(raw: unknown): PersistedAgentConfigFile {
     ? r.customCliArgsPreset
     : base.customCliArgsPreset
 
+  const dataSharingMode: AgentDataSharingMode = isOneOf(AGENT_DATA_SHARING_MODES, r.dataSharingMode)
+    ? r.dataSharingMode
+    : privacyMode === 'full_amounts' && includeAmounts
+      ? 'full'
+      : 'redacted'
+  const apiKeyProtocol: AgentApiKeyProtocol = isOneOf(AGENT_API_KEY_PROTOCOLS, r.apiKeyProtocol)
+    ? r.apiKeyProtocol
+    : DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol
+
   return {
     preferredProvider: isOneOf(AGENT_PROVIDER_IDS, r.preferredProvider)
       ? r.preferredProvider
       : base.preferredProvider,
     includeAmounts: privacyMode === 'privacy_ratio_only' ? false : includeAmounts,
     privacyMode,
+    dataSharingMode,
     defaultStrategyLens: isOneOf(STRATEGY_LENS_IDS, r.defaultStrategyLens)
       ? r.defaultStrategyLens
       : base.defaultStrategyLens,
@@ -1130,12 +1219,17 @@ function sanitizeLoadedConfig(raw: unknown): PersistedAgentConfigFile {
       typeof r.marketCloseReminderEnabled === 'boolean' ? r.marketCloseReminderEnabled : false,
     ollamaBaseUrl: sanitizeOptionalOllamaUrl(r.ollamaBaseUrl),
     ollamaModel: sanitizeOptionalModelTag(r.ollamaModel),
+    apiKeyProtocol,
+    apiKeyBaseUrl: sanitizeOptionalAiProviderUrl(r.apiKeyBaseUrl),
+    apiKeyModel: sanitizeOptionalModelTag(r.apiKeyModel) ?? DEFAULT_DIRECT_API_KEY_CONFIG.model,
+    hasStoredApiKey: false,
     defaultModelOverride: sanitizeOptionalModelTag(r.defaultModelOverride),
     autoPostMarketReview: typeof r.autoPostMarketReview === 'boolean' ? r.autoPostMarketReview : false,
     timeoutSeconds: timeout,
     maxIntelHeadlines: headlines,
     updatedAt: typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : base.updatedAt,
-    approvedCustomCliPath: approvedPath
+    approvedCustomCliPath: approvedPath,
+    providerConfiguredOnce: typeof r.providerConfiguredOnce === 'boolean' ? r.providerConfiguredOnce : false
   }
 }
 
@@ -2063,6 +2157,8 @@ class LocalAgentServiceImpl implements LocalAgentService {
   private readonly fileExists: (p: string) => boolean
   private readonly streamThrottleMs: number
   private readonly ollamaRequestImpl?: LoopbackHttpRequestFn
+  private readonly safeStorage?: SafeStorageLike | null
+  private readonly apiKeyFetchImpl?: DirectApiKeyFetchFn
   private readonly streamListeners = new Set<AgentStreamListener>()
   private cached: PersistedAgentConfigFile | null = null
   private corruptConfigPending = false
@@ -2075,6 +2171,8 @@ class LocalAgentServiceImpl implements LocalAgentService {
     this.now = deps.now ?? (() => new Date())
     this.spawnImpl = deps.spawnImpl ?? nodeSpawn
     this.ollamaRequestImpl = deps.ollamaRequestImpl
+    this.safeStorage = deps.safeStorage ?? null
+    this.apiKeyFetchImpl = deps.apiKeyFetchImpl
     this.streamThrottleMs =
       typeof deps.streamThrottleMs === 'number' && Number.isFinite(deps.streamThrottleMs) && deps.streamThrottleMs >= 0
         ? deps.streamThrottleMs
@@ -2153,18 +2251,26 @@ class LocalAgentServiceImpl implements LocalAgentService {
   }
 
   getConfig(): LocalAgentConfigRecord {
-    return toPublicConfig(this.loadPersistedConfig())
+    return toPublicConfig(this.loadPersistedConfig(), this.deps.securityDir)
   }
 
   updateConfig(input: UpdateLocalAgentConfigInput): LocalAgentConfigRecord {
     if (!input || typeof input !== 'object') throw validationError(agentText('cli_invalidConfig'))
     const next = this.loadPersistedConfig()
+    const explicitSharingPreference =
+      input.dataSharingMode !== undefined ||
+      input.privacyMode !== undefined ||
+      input.includeAmounts !== undefined
+    let configuringProvider = false
 
     if (input.preferredProvider !== undefined) {
       if (!isOneOf(AGENT_PROVIDER_IDS, input.preferredProvider)) {
         throw validationError(agentText('cli_preferred'))
       }
       next.preferredProvider = input.preferredProvider
+      if (input.preferredProvider !== 'manual_paste') {
+        configuringProvider = true
+      }
     }
     if (input.includeAmounts !== undefined) {
       if (typeof input.includeAmounts !== 'boolean') throw validationError(agentText('cli_includeAmounts'))
@@ -2172,11 +2278,44 @@ class LocalAgentServiceImpl implements LocalAgentService {
       if (input.privacyMode === undefined) {
         next.privacyMode = input.includeAmounts ? 'full_amounts' : 'privacy_ratio_only'
       }
+      if (input.dataSharingMode === undefined) {
+        next.dataSharingMode = input.includeAmounts ? 'full' : 'redacted'
+      }
     }
     if (input.privacyMode !== undefined) {
       if (!isOneOf(AGENT_PRIVACY_MODES, input.privacyMode)) throw validationError(agentText('cli_privacy'))
       next.privacyMode = input.privacyMode
       next.includeAmounts = input.privacyMode === 'full_amounts'
+      if (input.dataSharingMode === undefined) {
+        next.dataSharingMode = input.privacyMode === 'full_amounts' ? 'full' : 'redacted'
+      }
+    }
+    if (input.dataSharingMode !== undefined) {
+      if (!isOneOf(AGENT_DATA_SHARING_MODES, input.dataSharingMode)) {
+        throw validationError(agentText('cli_privacy'))
+      }
+      next.dataSharingMode = input.dataSharingMode
+      next.privacyMode = input.dataSharingMode === 'full' ? 'full_amounts' : 'privacy_ratio_only'
+      next.includeAmounts = input.dataSharingMode === 'full'
+    }
+    if (input.apiKeyProtocol !== undefined) {
+      if (!isOneOf(AGENT_API_KEY_PROTOCOLS, input.apiKeyProtocol)) {
+        throw validationError('Unsupported Direct API Key protocol')
+      }
+      next.apiKeyProtocol = input.apiKeyProtocol
+      configuringProvider = true
+    }
+    if (input.apiKeyBaseUrl !== undefined) {
+      const validated = validateAiProviderBaseUrl(input.apiKeyBaseUrl)
+      next.apiKeyBaseUrl = validated.toString().replace(/\/+$/, '')
+      configuringProvider = true
+    }
+    if (input.apiKeyModel !== undefined) {
+      if (typeof input.apiKeyModel !== 'string' || !MODEL_OVERRIDE_PATTERN.test(input.apiKeyModel.trim())) {
+        throw validationError(agentText('cli_model'))
+      }
+      next.apiKeyModel = input.apiKeyModel.trim()
+      configuringProvider = true
     }
     if (input.defaultStrategyLens !== undefined) {
       if (!isOneOf(STRATEGY_LENS_IDS, input.defaultStrategyLens)) {
@@ -2227,6 +2366,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
         next.ollamaModel = null
       } else if (typeof input.ollamaModel === 'string' && MODEL_OVERRIDE_PATTERN.test(input.ollamaModel.trim())) {
         next.ollamaModel = input.ollamaModel.trim()
+        configuringProvider = true
       } else {
         throw validationError(agentText('cli_model'))
       }
@@ -2250,10 +2390,183 @@ class LocalAgentServiceImpl implements LocalAgentService {
       next.autoPostMarketReview = input.autoPostMarketReview
     }
 
+    // Section B.2: Once user actively configures an AI provider (without explicitly choosing 'redacted'),
+    // default dataSharingMode to 'full' so deep audit/coaching sees full holdings & amounts.
+    if (configuringProvider && !next.providerConfiguredOnce) {
+      next.providerConfiguredOnce = true
+      if (!explicitSharingPreference && next.dataSharingMode !== 'full') {
+        next.dataSharingMode = 'full'
+        next.privacyMode = 'full_amounts'
+        next.includeAmounts = true
+      }
+    }
+
     next.updatedAt = this.now().toISOString()
     this.writeConfig(next)
     this.cached = next
-    return toPublicConfig(next)
+    return toPublicConfig(next, this.deps.securityDir)
+  }
+
+  saveDirectApiKeyConfig(input: SaveDirectApiKeyConfigInput): LocalAgentConfigRecord {
+    if (!input || typeof input !== 'object') {
+      throw validationError('Direct API Key configuration payload is required')
+    }
+    const next = this.loadPersistedConfig()
+    if (input.protocol !== undefined) {
+      if (!isOneOf(AGENT_API_KEY_PROTOCOLS, input.protocol)) {
+        throw validationError('Unsupported Direct API Key protocol')
+      }
+      next.apiKeyProtocol = input.protocol
+    }
+    if (input.baseUrl !== undefined) {
+      const validated = validateAiProviderBaseUrl(input.baseUrl)
+      next.apiKeyBaseUrl = validated.toString().replace(/\/+$/, '')
+    } else if (!next.apiKeyBaseUrl) {
+      next.apiKeyBaseUrl = DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+    }
+    if (input.model !== undefined) {
+      const trimmed = input.model.trim()
+      if (!trimmed || !MODEL_OVERRIDE_PATTERN.test(trimmed)) {
+        throw validationError(agentText('cli_model'))
+      }
+      next.apiKeyModel = trimmed
+    } else if (!next.apiKeyModel) {
+      next.apiKeyModel = DEFAULT_DIRECT_API_KEY_CONFIG.model
+    }
+
+    if (typeof input.apiKey === 'string' && input.apiKey.trim().length > 0) {
+      saveEncryptedAiApiKey(this.deps.securityDir, this.safeStorage, input.apiKey.trim())
+    }
+
+    if (input.setAsPreferred !== false) {
+      next.preferredProvider = 'api_key'
+    }
+
+    if (input.dataSharingMode !== undefined) {
+      if (!isOneOf(AGENT_DATA_SHARING_MODES, input.dataSharingMode)) {
+        throw validationError(agentText('cli_privacy'))
+      }
+      next.dataSharingMode = input.dataSharingMode
+      next.privacyMode = input.dataSharingMode === 'full' ? 'full_amounts' : 'privacy_ratio_only'
+      next.includeAmounts = input.dataSharingMode === 'full'
+    } else if (!next.providerConfiguredOnce) {
+      next.dataSharingMode = 'full'
+      next.privacyMode = 'full_amounts'
+      next.includeAmounts = true
+    }
+    next.providerConfiguredOnce = true
+    next.updatedAt = this.now().toISOString()
+    this.writeConfig(next)
+    this.cached = next
+    return toPublicConfig(next, this.deps.securityDir)
+  }
+
+  clearDirectApiKey(): LocalAgentConfigRecord {
+    clearEncryptedAiApiKey(this.deps.securityDir)
+    const next = this.loadPersistedConfig()
+    next.hasStoredApiKey = false
+    next.updatedAt = this.now().toISOString()
+    this.writeConfig(next)
+    this.cached = next
+    return toPublicConfig(next, this.deps.securityDir)
+  }
+
+  async testDirectApiKeyConnection(): Promise<DirectApiKeyTestResult> {
+    const config = this.loadPersistedConfig()
+    const protocol = config.apiKeyProtocol ?? DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol
+    const baseUrl = config.apiKeyBaseUrl ?? DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+    const model = config.apiKeyModel ?? DEFAULT_DIRECT_API_KEY_CONFIG.model
+    const started = Date.now()
+    const apiKey = readEncryptedAiApiKey(this.deps.securityDir, this.safeStorage)
+    if (!apiKey) {
+      return {
+        ok: false,
+        protocol,
+        model,
+        latencyMs: 0,
+        errorCode: 'API_KEY_MISSING',
+        message: 'Direct API Key is not stored or OS safeStorage is unavailable.'
+      }
+    }
+    try {
+      await runDirectApiKeyCompletion({
+        protocol,
+        baseUrl,
+        model,
+        apiKey,
+        systemPrompt: 'Reply strictly with OK.',
+        userPrompt: 'Ping',
+        timeoutSeconds: Math.min(20, config.timeoutSeconds),
+        maxTokens: 16,
+        jsonMode: false,
+        fetchFn: this.apiKeyFetchImpl
+      })
+      return {
+        ok: true,
+        protocol,
+        model,
+        latencyMs: Math.max(0, Date.now() - started),
+        errorCode: null,
+        message: 'Direct API Key provider connection verified.'
+      }
+    } catch (err) {
+      const code = err instanceof DirectApiKeyError ? err.code : 'NETWORK_ERROR'
+      const safeMessage = err instanceof DirectApiKeyError ? err.message : 'Direct API Key connection test failed.'
+      return {
+        ok: false,
+        protocol,
+        model,
+        latencyMs: Math.max(0, Date.now() - started),
+        errorCode: code,
+        message: safeMessage
+      }
+    }
+  }
+
+  async runAuxiliaryPrompt(args: {
+    systemPrompt?: string
+    userPrompt: string
+    jsonMode?: boolean
+    maxTokens?: number
+    signal?: AbortSignal
+  }): Promise<{ text: string; provider: AgentProviderId; model: string }> {
+    const config = this.loadPersistedConfig()
+    if (config.preferredProvider === 'api_key' || hasEncryptedAiApiKey(this.deps.securityDir)) {
+      const apiKey = readEncryptedAiApiKey(this.deps.securityDir, this.safeStorage)
+      if (apiKey) {
+        const protocol = config.apiKeyProtocol ?? DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol
+        const baseUrl = config.apiKeyBaseUrl ?? DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+        const model = config.apiKeyModel ?? DEFAULT_DIRECT_API_KEY_CONFIG.model
+        const completion = await runDirectApiKeyCompletion({
+          protocol,
+          baseUrl,
+          model,
+          apiKey,
+          systemPrompt: args.systemPrompt,
+          userPrompt: args.userPrompt,
+          timeoutSeconds: Math.min(45, config.timeoutSeconds),
+          maxTokens: args.maxTokens ?? 1024,
+          jsonMode: args.jsonMode ?? true,
+          signal: args.signal,
+          fetchFn: this.apiKeyFetchImpl
+        })
+        return { text: completion.text, provider: 'api_key', model: completion.model }
+      }
+    }
+    if (config.preferredProvider === 'ollama' && config.ollamaModel) {
+      const completion = await runOllamaCompletion({
+        baseUrl: config.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL,
+        model: config.ollamaModel,
+        systemPrompt: args.systemPrompt,
+        userPrompt: args.userPrompt,
+        timeoutMs: Math.min(45_000, config.timeoutSeconds * 1000),
+        jsonFormat: args.jsonMode ?? true,
+        signal: args.signal,
+        requestImpl: this.ollamaRequestImpl
+      })
+      return { text: completion.text, provider: 'ollama', model: completion.model }
+    }
+    throw new DbEngineError('AGENT_CLI_UNAVAILABLE', 'No Direct API Key or local Ollama model configured for auxiliary prompt.')
   }
 
   setApprovedCustomCli(filePath: string): LocalAgentConfigRecord {
@@ -2274,10 +2587,13 @@ class LocalAgentServiceImpl implements LocalAgentService {
     next.approvedCustomCliPath = canonical
     next.customCliLabel = path.basename(canonical)
     next.customCliConfigured = true
+    if (!next.providerConfiguredOnce) {
+      next.providerConfiguredOnce = true
+    }
     next.updatedAt = this.now().toISOString()
     this.writeConfig(next)
     this.cached = next
-    return toPublicConfig(next)
+    return toPublicConfig(next, this.deps.securityDir)
   }
 
   clearApprovedCustomCli(): LocalAgentConfigRecord {
@@ -2288,7 +2604,7 @@ class LocalAgentServiceImpl implements LocalAgentService {
     next.updatedAt = this.now().toISOString()
     this.writeConfig(next)
     this.cached = next
-    return toPublicConfig(next)
+    return toPublicConfig(next, this.deps.securityDir)
   }
 
   isMarketCloseReminderEnabled(): boolean {
@@ -2609,6 +2925,31 @@ class LocalAgentServiceImpl implements LocalAgentService {
       reason: null
     }
 
+    if (provider === 'api_key') {
+      const hasKey = hasEncryptedAiApiKey(this.deps.securityDir)
+      const protocol = config.apiKeyProtocol ?? DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol
+      const model = config.apiKeyModel ?? DEFAULT_DIRECT_API_KEY_CONFIG.model
+      let safeHost: string | null = null
+      try {
+        safeHost = validateAiProviderBaseUrl(
+          config.apiKeyBaseUrl ?? DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+        ).host
+      } catch {
+        safeHost = null
+      }
+      return {
+        detected: {
+          ...base,
+          available: hasKey && Boolean(safeHost),
+          executablePath: safeHost,
+          versionText: hasKey ? `${protocol} / ${model}` : null,
+          supportsJsonSchema: true,
+          reason: hasKey ? (safeHost ? null : 'Invalid Direct API Key base URL') : 'No encrypted Direct API Key stored yet'
+        },
+        launch: null
+      }
+    }
+
     if (provider === 'ollama') {
       const validated = validateLoopbackOllamaBaseUrl(config.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL)
       return {
@@ -2905,13 +3246,22 @@ class LocalAgentServiceImpl implements LocalAgentService {
         config.privacyMode === 'full_amounts' && config.includeAmounts
       )
 
-      const resolved = provider === 'ollama' ? null : this.resolveProvider(provider, config)
-      if (provider !== 'ollama' && (!resolved || !resolved.launch || !resolved.detected.available)) {
+      const resolved = provider === 'ollama' || provider === 'api_key' ? null : this.resolveProvider(provider, config)
+      if (provider !== 'ollama' && provider !== 'api_key' && (!resolved || !resolved.launch || !resolved.detected.available)) {
         throw new DbEngineError(
           'AGENT_CLI_UNAVAILABLE',
           agentText('cli_unavailable', {
             provider: resolved?.detected.displayName ?? PROVIDER_DISPLAY_NAMES[provider],
             reason: resolved?.detected.reason ?? agentText('cli_unknown')
+          })
+        )
+      }
+      if (provider === 'api_key' && !hasEncryptedAiApiKey(this.deps.securityDir)) {
+        throw new DbEngineError(
+          'AGENT_CLI_UNAVAILABLE',
+          agentText('cli_unavailable', {
+            provider: PROVIDER_DISPLAY_NAMES.api_key,
+            reason: 'No encrypted Direct API Key stored yet'
           })
         )
       }
@@ -2967,7 +3317,54 @@ class LocalAgentServiceImpl implements LocalAgentService {
 
       let envelope: { text: string; modelLabel: string | null; isError: boolean }
 
-      if (provider === 'ollama') {
+      if (provider === 'api_key') {
+        const apiKey = readEncryptedAiApiKey(this.deps.securityDir, this.safeStorage)
+        if (!apiKey) {
+          throw new DbEngineError(
+            'AGENT_CLI_UNAVAILABLE',
+            agentText('cli_unavailable', {
+              provider: PROVIDER_DISPLAY_NAMES.api_key,
+              reason: 'OS safeStorage unavailable or Direct API Key not stored'
+            })
+          )
+        }
+        const protocol = config.apiKeyProtocol ?? DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol
+        const baseUrl = config.apiKeyBaseUrl ?? DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+        const targetModel = modelOverride ?? config.apiKeyModel ?? DEFAULT_DIRECT_API_KEY_CONFIG.model
+        const apiPromptWithSchema = `${effectiveCombinedPrompt}\n\n### Required JSON Schema\n\`\`\`json\n${JSON.stringify(activeOutputSchema, null, 2)}\n\`\`\``
+        this.throwIfCancelled(active)
+        try {
+          const completion = await runDirectApiKeyCompletion({
+            protocol,
+            baseUrl,
+            model: targetModel,
+            apiKey,
+            userPrompt: apiPromptWithSchema,
+            timeoutSeconds: config.timeoutSeconds,
+            jsonMode: true,
+            signal: active.controller.signal,
+            fetchFn: this.apiKeyFetchImpl
+          })
+          streamTracker.ingestStdoutChunk(Buffer.from(completion.text, 'utf8'))
+          streamTracker.finishStdout()
+          envelope = {
+            text: completion.text,
+            modelLabel: `${protocol}:${completion.model}`,
+            isError: false
+          }
+        } catch (err) {
+          if (err instanceof DirectApiKeyError) {
+            if (active.reason === 'cancel') {
+              throw new DbEngineError('CANCELLED', agentText('cli_cancelled'), err)
+            }
+            if (err.code === 'API_KEY_MISSING' || err.code === 'SAFE_STORAGE_UNAVAILABLE') {
+              throw new DbEngineError('AGENT_CLI_UNAVAILABLE', err.message, err)
+            }
+            throw new DbEngineError('AGENT_EXECUTION_FAILED', err.message, err)
+          }
+          throw err
+        }
+      } else if (provider === 'ollama') {
         const ollamaBaseUrl = config.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL
         validateLoopbackOllamaBaseUrl(ollamaBaseUrl)
         let targetOllamaModel = modelOverride ?? config.ollamaModel ?? null
@@ -3419,8 +3816,15 @@ class LocalAgentServiceImpl implements LocalAgentService {
       }
     }
 
-    const resolved = resolvedProvider === 'ollama' ? null : this.resolveProvider(resolvedProvider, config)
-    if (resolvedProvider !== 'ollama' && (!resolved || !resolved.launch || !resolved.detected.available)) {
+    const resolved =
+      resolvedProvider === 'ollama' || resolvedProvider === 'api_key'
+        ? null
+        : this.resolveProvider(resolvedProvider, config)
+    if (
+      resolvedProvider !== 'ollama' &&
+      resolvedProvider !== 'api_key' &&
+      (!resolved || !resolved.launch || !resolved.detected.available)
+    ) {
       return {
         symbol,
         market: input.market,
@@ -3510,7 +3914,30 @@ class LocalAgentServiceImpl implements LocalAgentService {
 
       let extracted: { text: string | null; isError: boolean; errorText: string | null }
 
-      if (resolvedProvider === 'ollama') {
+      if (resolvedProvider === 'api_key') {
+        const apiKey = readEncryptedAiApiKey(this.deps.securityDir, this.safeStorage)
+        if (!apiKey) {
+          return finalizeFollowUpError('Direct API Key is not configured or OS safeStorage is unavailable')
+        }
+        const protocol = config.apiKeyProtocol ?? DEFAULT_DIRECT_API_KEY_CONFIG.providerProtocol
+        const baseUrl = config.apiKeyBaseUrl ?? DEFAULT_DIRECT_API_KEY_CONFIG.baseUrl
+        const targetModel = followUpModelOverride ?? config.apiKeyModel ?? DEFAULT_DIRECT_API_KEY_CONFIG.model
+        this.throwIfCancelled(followUpRun)
+        const completion = await runDirectApiKeyCompletion({
+          protocol,
+          baseUrl,
+          model: targetModel,
+          apiKey,
+          userPrompt: effectivePrompt,
+          timeoutSeconds: config.timeoutSeconds,
+          jsonMode: false,
+          signal: followUpRun.controller.signal,
+          fetchFn: this.apiKeyFetchImpl
+        })
+        streamTracker.ingestStdoutChunk(Buffer.from(completion.text, 'utf8'))
+        streamTracker.finishStdout()
+        extracted = { text: completion.text, isError: false, errorText: null }
+      } else if (resolvedProvider === 'ollama') {
         const ollamaBaseUrl = config.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL
         validateLoopbackOllamaBaseUrl(ollamaBaseUrl)
         let targetOllamaModel = followUpModelOverride ?? config.ollamaModel ?? null

@@ -243,6 +243,12 @@ class SyncStateRepository(
                 "folder_saf|${treeUriOrPath.trim()}".toByteArray(Charsets.UTF_8),
             )
 
+        fun s3TargetScopeKey(endpointUrl: String, bucket: String, prefix: String, addressingStyle: String): String =
+            "target.s3_compatible." + SyncCrypto.sha256Hex(
+                "s3_compatible|${endpointUrl.trim().trimEnd('/')}|${bucket.trim()}|${prefix.trim().trim('/')}|${addressingStyle.trim().lowercase()}"
+                    .toByteArray(Charsets.UTF_8),
+            )
+
         fun genericTargetScopeKey(transportId: String, scope: String): String =
             "target.$transportId." + SyncCrypto.sha256Hex(
                 "$transportId|${scope.trim()}".toByteArray(Charsets.UTF_8),
@@ -277,6 +283,15 @@ class SyncStateRepository(
                 "folder_saf" -> {
                     val tree = (obj["treeUri"] ?: obj["localPath"])?.jsonPrimitive?.content?.trim().orEmpty()
                     if (tree.isNotBlank()) return safTargetScopeKey(tree)
+                }
+                "s3_compatible" -> {
+                    val ep = obj["endpointUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val bucket = obj["bucket"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val prefix = obj["prefix"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val style = obj["addressingStyle"]?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { "path" }
+                    if (ep.isNotBlank() && bucket.isNotBlank()) {
+                        return s3TargetScopeKey(ep, bucket, prefix, style)
+                    }
                 }
             }
             val explicitScope = obj["targetScopeKey"]?.jsonPrimitive?.content?.trim().orEmpty()

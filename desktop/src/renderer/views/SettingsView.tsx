@@ -77,6 +77,8 @@ import { ClearAllLedgerModal } from '../components/modals/ClearAllLedgerModal'
 import { SyncCenterSection } from '../components/settings/SyncCenterSection'
 import { V5SettingsSections } from '../components/settings/V5SettingsSections'
 import { V7SettingsSections } from '../components/v7/V7SettingsSections'
+import { DemoSandboxSettingsCard } from '../components/v14/DemoSandboxBanner'
+import { DirectApiKeyAndPatrolSection } from '../components/v14/DirectApiKeyAndPatrolSection'
 import {
   DEFAULT_LANDING_ROUTE_OPTIONS,
   DEFAULT_PINNED_MARKET_TOOLS,
@@ -2371,6 +2373,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             hidden={!showLedger}
             className={showLedger ? 'order-2 flex flex-col gap-4' : 'hidden'}
           >
+      <DemoSandboxSettingsCard />
       {/* Local Personal Ledger Status & Valuation Timezone (Zero-Demo Production Ledger) */}
       <section className="fv-panel overflow-hidden">
         <div
@@ -4134,6 +4137,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             hidden={!showAgent}
             className={showAgent ? 'order-5 flex flex-col gap-4' : 'hidden'}
           >
+      <DirectApiKeyAndPatrolSection />
       <AgentFeatureSettingsSection />
       {uiExperienceMode === 'pro' ? (
         <div data-testid="developer-mcp-pro-panel" className="space-y-2">

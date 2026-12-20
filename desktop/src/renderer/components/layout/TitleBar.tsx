@@ -13,11 +13,13 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Wallet,
   X
 } from 'lucide-react'
 import { useAppStore } from '../../stores/useAppStore'
+import { formatShortcutLabel } from '../../utils/platform'
 
 export interface TitleBarProps {
   /** Minimal mode used on LockScreen & RecoveryScreen (only brand + window controls) */
@@ -161,7 +163,9 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
               <Search size={13} strokeWidth={1.75} className="shrink-0" />
               <span className="truncate">{t('v1:titlebar.searchLabel')}</span>
             </span>
-            <span className="hidden shrink-0 font-mono text-[10.5px] sm:inline">Ctrl+K</span>
+            <span className="hidden shrink-0 font-mono text-[10.5px] sm:inline">
+              {formatShortcutLabel('K')}
+            </span>
           </button>
         </div>
       ) : (
@@ -291,6 +295,21 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
                       <span>{t('nav.trade')}</span>
                     </span>
                     <span className="fv-kbd">N</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="titlebar-nl-quick-entry-btn"
+                    onClick={() => {
+                      setQuickMenuOpen(false)
+                      openModal('nl_quick_entry')
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    <Sparkles size={13.5} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+                    <span>{t('v14:ai.nlOpenBtn')}</span>
                   </button>
 
                   <button

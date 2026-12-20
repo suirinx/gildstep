@@ -60,6 +60,21 @@
 -keepclasseswithmembers class io.github.suirinx.gildstep.widget.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.ai.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.ai.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.suirinx.gildstep.ai.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.broker.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.broker.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.suirinx.gildstep.broker.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep class io.github.suirinx.gildstep.GildstepApplication { *; }
 
 # Preserve Glance AppWidget receiver & widget class
 -keep class io.github.suirinx.gildstep.widget.GildstepWidgetReceiver { *; }

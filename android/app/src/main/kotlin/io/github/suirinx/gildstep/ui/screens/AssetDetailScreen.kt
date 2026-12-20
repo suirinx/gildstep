@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,12 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddAlert
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -147,7 +143,7 @@ fun AssetDetailScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
+                            imageVector = GildstepIcons.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -198,7 +194,7 @@ fun AssetDetailScreen(
                                     .testTag("btn_asset_detail_more"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    imageVector = GildstepIcons.MoreVert,
                                     contentDescription = if (isZh) "持仓操作" else "Holding actions",
                                     tint = colors.inkPrimary,
                                 )
@@ -212,7 +208,7 @@ fun AssetDetailScreen(
                                     if (onEditHoldingPosition != null) {
                                         DropdownMenuItem(
                                             text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                            leadingIcon = { Icon(GildstepIcons.Edit, null, tint = colors.accent) },
                                             onClick = {
                                                 overflowExpanded = false
                                                 showEditHoldingDialog = true
@@ -222,7 +218,7 @@ fun AssetDetailScreen(
                                     if (onDeleteHoldingPosition != null) {
                                         DropdownMenuItem(
                                             text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
-                                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                                            leadingIcon = { Icon(GildstepIcons.Delete, null, tint = colors.statusDanger) },
                                             onClick = {
                                                 overflowExpanded = false
                                                 showDeleteHoldingDialog = true
@@ -496,7 +492,7 @@ fun AssetDetailScreen(
                     title = stringResource(R.string.detail_price_alerts),
                     trailing = {
                         IconButton(onClick = { showAlertDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.AddAlert, contentDescription = null, tint = colors.accent)
+                            Icon(GildstepIcons.AddAlert, contentDescription = null, tint = colors.accent)
                         }
                     },
                 ) {

@@ -5,17 +5,28 @@ on:
     branches:
       - main
   pull_request:
+    paths:
+      - 'desktop/**'
+      - 'scripts/**'
+      - 'docs/test-vectors/**'
+      - 'docs/*golden-vectors.json'
+      - 'docs/assets/**'
+      - 'plugin/**'
+      - '.agents/**'
+      - '.github/actions/**'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: gildstep-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
-    name: Clean-Room, Icons, Typecheck & Unit Tests
+    name: Gildstep Windows CI
     runs-on: windows-latest
     defaults:
       run:
@@ -27,13 +38,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Guard sensitive tracked files
-        working-directory: ${{ github.workspace }}
-        run: ./desktop/scripts/guard-sensitive-files.ps1
-
-      - name: Test sensitive file guard
-        working-directory: ${{ github.workspace }}
-        run: ./desktop/tests/release/guard-sensitive-files.ps1
+      - name: Run hygiene, clean-room & icon guards
+        uses: ./.github/actions/gildstep-guards
 
       - name: Setup Node.js 24 (matches Electron 45 runtime)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -42,11 +48,15 @@ jobs:
           cache: 'npm'
           cache-dependency-path: desktop/package-lock.json
 
-      - name: Run clean-room and icon verification
-        working-directory: ${{ github.workspace }}
-        run: |
-          node scripts/check-clean-room.mjs
-          node scripts/verify-icons.mjs
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: ${{ runner.os }}-electron-builder-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-builder-
 
       - name: Install dependencies
         working-directory: desktop
@@ -56,14 +66,180 @@ jobs:
         working-directory: desktop
         run: npm run typecheck
 
+      - name: Run Cross-Platform Golden Vector Gate
+        working-directory: desktop
+        run: npm run test:golden
+
       - name: Run full Vitest suite
         working-directory: desktop
         run: npm run test
 
-      - name: Build production Electron bundle
+      - name: Build & Package Unpacked Windows Electron App (with Fuses & Locale Prune)
         working-directory: desktop
-        run: npm run build
+        run: npm run pack:dir
+
+      - name: Analyze Desktop Bundle & ASAR Size
+        working-directory: desktop
+        run: npm run analyze:bundle
+
+      - name: Run Packaged Electron Smoke Gate (Step 0/1 SQLite, WAL, Session & Schema)
+        working-directory: desktop
+        run: npm run smoke:packaged -- --timeout-ms 60000
 
       - name: Run Electron Business E2E Suite (Playwright)
         working-directory: desktop
         run: npm run test:e2e:packaged -- --timeout-ms 60000
+
+  verify-macos:
+    name: Gildstep macOS CI
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run hygiene, clean-room & icon guards
+        uses: ./.github/actions/gildstep-guards
+
+      - name: Setup Node.js 24 (matches Electron 45 runtime)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: ${{ runner.os }}-electron-builder-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-builder-
+
+      - name: Read & Verify Package Version
+        id: meta
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected numeric X.Y.Z version in desktop/package.json, got: $version" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Verified package version: v${version}"
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        working-directory: desktop
+        run: npm run typecheck
+
+      - name: Run Cross-Platform Golden Vector Gate
+        working-directory: desktop
+        run: npm run test:golden
+
+      - name: Run full Vitest suite
+        working-directory: desktop
+        run: npm run test
+
+      - name: Build & Package macOS DMG (arm64 + x64)
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:mac
+
+      - name: Verify 5/5 Electron Fuses & Locale Pruning on Packaged macOS .app Bundles
+        working-directory: desktop
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { KEEP_DARWIN_LPROJS, verifyElectronFuses } = require('./scripts/prune-locales.cjs')
+
+          async function main() {
+            const releaseDir = path.resolve('release')
+            const appPaths = fs
+              .readdirSync(releaseDir, { withFileTypes: true })
+              .filter((entry) => entry.isDirectory() && entry.name.startsWith('mac'))
+              .map((entry) => path.join(releaseDir, entry.name, 'Gildstep.app'))
+              .filter((appPath) => fs.existsSync(appPath))
+              .sort()
+
+            if (appPaths.length !== 2) {
+              throw new Error(`Expected 2 packaged macOS .app bundles (arm64 + x64), found ${appPaths.length}: ${appPaths.join(', ')}`)
+            }
+
+            const allowedLower = new Set([...KEEP_DARWIN_LPROJS].map((name) => name.toLowerCase()))
+            for (const appPath of appPaths) {
+              await verifyElectronFuses(appPath)
+              const icnsPath = path.join(appPath, 'Contents', 'Resources', 'icon.icns')
+              if (!fs.existsSync(icnsPath) || fs.statSync(icnsPath).size <= 0) {
+                throw new Error(`Missing or empty icon.icns in ${appPath}`)
+              }
+              const asarPath = path.join(appPath, 'Contents', 'Resources', 'app.asar')
+              if (!fs.existsSync(asarPath) || fs.statSync(asarPath).size <= 0) {
+                throw new Error(`Missing or empty app.asar in ${appPath}`)
+              }
+              const fwRes = path.join(
+                appPath,
+                'Contents',
+                'Frameworks',
+                'Electron Framework.framework',
+                'Versions',
+                'A',
+                'Resources'
+              )
+              const lprojs = fs
+                .readdirSync(fwRes, { withFileTypes: true })
+                .filter((e) => !e.isSymbolicLink() && e.isDirectory() && e.name.toLowerCase().endsWith('.lproj'))
+                .map((e) => e.name)
+              const unexpected = lprojs.filter((name) => !allowedLower.has(name.toLowerCase()))
+              if (unexpected.length > 0) {
+                throw new Error(`Unpruned .lproj directories in ${appPath}: ${unexpected.join(', ')}`)
+              }
+              console.log(`[macos-verify] PASS: ${path.relative(releaseDir, appPath)} (5/5 Fuses, icon.icns, app.asar, kept .lproj=[${lprojs.sort().join(', ')}])`)
+            }
+          }
+
+          main().catch((err) => {
+            console.error(err)
+            process.exit(1)
+          })
+          EOF
+
+      - name: Analyze Desktop Bundle & ASAR Size
+        working-directory: desktop
+        run: npm run analyze:bundle
+
+      - name: Verify macOS DMGs and Generate MACOS-SHA256SUMS.txt
+        working-directory: desktop/release
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          arm64_dmg="Gildstep-${PKG_VERSION}-mac-arm64.dmg"
+          x64_dmg="Gildstep-${PKG_VERSION}-mac-x64.dmg"
+          test -f "$arm64_dmg"
+          test -f "$x64_dmg"
+          shasum -a 256 "$arm64_dmg" "$x64_dmg" > MACOS-SHA256SUMS.txt
+          shasum -a 256 -c MACOS-SHA256SUMS.txt
+          cat MACOS-SHA256SUMS.txt
+
+      - name: Upload macOS CI Release Artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gildstep-macos-release
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            desktop/release/Gildstep-${{ steps.meta.outputs.version }}-mac-arm64.dmg
+            desktop/release/Gildstep-${{ steps.meta.outputs.version }}-mac-x64.dmg
+            desktop/release/MACOS-SHA256SUMS.txt

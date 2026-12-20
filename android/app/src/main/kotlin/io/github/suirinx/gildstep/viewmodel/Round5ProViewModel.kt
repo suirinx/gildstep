@@ -603,6 +603,10 @@ class Round5ProViewModel(
         if (filing.docId in _uiState.value.ocrBusyDocIds) return
         if (container.lockManager.isLocked) return
         val taskVersion = ptrOcrTaskSeq.incrementAndGet()
+        if (manualOcrDocVersions.size >= 32 && !manualOcrDocVersions.containsKey(filing.docId)) {
+            val oldestKey = manualOcrDocVersions.minByOrNull { it.value }?.key
+            if (oldestKey != null) manualOcrDocVersions.remove(oldestKey)
+        }
         manualOcrDocVersions[filing.docId] = taskVersion
         val job = viewModelScope.launch {
             _uiState.update { it.copy(ocrBusyDocIds = it.ocrBusyDocIds + filing.docId) }

@@ -475,6 +475,7 @@ class BrokerConnectViewModel(
         symbol: String = _uiState.value.quoteQuerySymbol,
         moverIndex: String = "\$SPX",
     ) {
+        if (blockIfDemoMode()) return
         val startedSession = connectionSessionVersion.get()
         readableFeedJob?.cancel()
         val job = viewModelScope.launch {
@@ -717,6 +718,7 @@ class BrokerConnectViewModel(
     }
 
     fun probeIbkrGatewayCertSha256(gatewayUrl: String) {
+        if (blockIfDemoMode()) return
         val reqVersion = probeRequestVersion.incrementAndGet()
         val normalizedTarget = gatewayUrl.trim().trimEnd('/')
         probeJob?.cancel()
@@ -759,7 +761,16 @@ class BrokerConnectViewModel(
         }
     }
 
+    private fun blockIfDemoMode(): Boolean {
+        if (container.isDemoMode.value) {
+            _uiState.update { it.copy(orderPreview = null, statusCode = "DEMO_MODE_BROKER_BLOCKED") }
+            return true
+        }
+        return false
+    }
+
     fun saveIbkrLiveConfig(config: IbkrLiveConfig, privateKeyPem: String? = null) {
+        if (blockIfDemoMode()) return
         // P0 #2/#5: Immediately advance session & clear stale IBKR accounts/orders/draft account/previews!
         advanceSessionAndRevokeTransient(clearProbedCert = true, clearIbkrSessionData = true)
         viewModelScope.launch {
@@ -792,6 +803,7 @@ class BrokerConnectViewModel(
     }
 
     fun testIbkrLiveConnection() {
+        if (blockIfDemoMode()) return
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
@@ -996,6 +1008,7 @@ class BrokerConnectViewModel(
     }
 
     fun refreshIbkrLiveAccountsAndOrders() {
+        if (blockIfDemoMode()) return
         tryStartIbkrLiveRefresh()
     }
 
@@ -1031,6 +1044,7 @@ class BrokerConnectViewModel(
     }
 
     fun disconnectIbkrLive() {
+        if (blockIfDemoMode()) return
         advanceSessionAndRevokeTransient(clearProbedCert = true, clearIbkrSessionData = true)
         viewModelScope.launch {
             withContext(Dispatchers.IO) { container.androidIbkrLiveClient.disconnect() }
@@ -1108,6 +1122,7 @@ class BrokerConnectViewModel(
      * - Binds `sessionVersion` and `endpointFingerprint` into the returned `BrokerOrderPreviewResult`.
      */
     fun previewLiveOrder(privacyMasked: Boolean = false) {
+        if (blockIfDemoMode()) return
         val snap = _uiState.value
         if (!snap.brokerLiveTradingBetaEnabled) {
             _uiState.update { it.copy(orderPreview = null, statusCode = "LIVE_TRADING_BETA_DISABLED") }
@@ -1228,6 +1243,7 @@ class BrokerConnectViewModel(
         }
 
     fun submitLiveOrder(privacyMasked: Boolean = false) {
+        if (blockIfDemoMode()) return
         val snap = _uiState.value
         if (!snap.brokerLiveTradingBetaEnabled) {
             _uiState.update { it.copy(orderPreview = null, statusCode = "LIVE_TRADING_BETA_DISABLED") }
@@ -1379,6 +1395,7 @@ class BrokerConnectViewModel(
      * - Supports chained multi-step replies preserving the EXACT SAME `frozenDraft` & `resolvedConid`.
      */
     fun confirmIbkrOrderReply(replyId: String, privacyMasked: Boolean = false) {
+        if (blockIfDemoMode()) return
         val snap = _uiState.value
         if (!snap.brokerLiveTradingBetaEnabled) {
             _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "LIVE_TRADING_BETA_DISABLED") }
@@ -1505,6 +1522,7 @@ class BrokerConnectViewModel(
             null
         },
     ) {
+        if (blockIfDemoMode()) return
         if (!_uiState.value.brokerLiveTradingBetaEnabled) {
             _uiState.update { it.copy(statusCode = "LIVE_TRADING_BETA_DISABLED") }
             return
@@ -1606,6 +1624,7 @@ class BrokerConnectViewModel(
         privacyMasked: Boolean = false,
         expectedSessionVersion: Long = connectionSessionVersion.get(),
     ) {
+        if (blockIfDemoMode()) return
         val snap = _uiState.value
         if (!snap.brokerLiveTradingBetaEnabled) {
             _uiState.update { it.copy(statusCode = "LIVE_TRADING_BETA_DISABLED") }
@@ -1899,10 +1918,12 @@ class BrokerConnectViewModel(
         fillDateIso: String = LocalDate.now().toString(),
         expectedSessionVersion: Long? = null,
     ) {
+        if (blockIfDemoMode()) return
         _uiState.update { it.copy(statusCode = "MANUAL_BROKER_FILL_DISABLED") }
     }
 
     fun recordVerifiedFilledOrderToLedger(receipt: BrokerOrderReceipt) {
+        if (blockIfDemoMode()) return
         viewModelScope.launch {
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
@@ -1931,6 +1952,7 @@ class BrokerConnectViewModel(
         clientSecret: String,
         onAuthorizeUrlReady: (String) -> Unit,
     ) {
+        if (blockIfDemoMode()) return
         viewModelScope.launch {
             if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
             if (clientId.isBlank() || clientSecret.isBlank()) {
@@ -1954,6 +1976,7 @@ class BrokerConnectViewModel(
     }
 
     fun handleSchwabCallbackUri(rawCallbackOrCode: String) {
+        if (blockIfDemoMode()) return
         if (_uiState.value.isBusy || container.lockManager.isLocked) return
         advanceSessionAndRevokeTransient(clearSchwabSessionData = true)
         viewModelScope.launch {
@@ -1999,6 +2022,7 @@ class BrokerConnectViewModel(
     }
 
     fun disconnectSchwab() {
+        if (blockIfDemoMode()) return
         advanceSessionAndRevokeTransient(clearSchwabSessionData = true)
         viewModelScope.launch {
             withContext(Dispatchers.IO) { container.schwabClient.disconnect() }
@@ -2211,6 +2235,7 @@ class BrokerConnectViewModel(
     }
 
     fun refreshSchwabAccountsAndOrders() {
+        if (blockIfDemoMode()) return
         tryStartSchwabRefresh()
     }
 
@@ -2266,6 +2291,7 @@ class BrokerConnectViewModel(
         fromDraft: Boolean = false,
         privacyMasked: Boolean = false,
     ) {
+        if (blockIfDemoMode()) return
         val norm = UsStockNamePolicy.normalizeUsSymbol(symbol)
         if (norm.isBlank()) return
         val draftSym = _uiState.value.orderDraft.symbol.trim()
@@ -2479,6 +2505,7 @@ class BrokerConnectViewModel(
     }
 
     fun saveAndFetchIbkrFlex(flexToken: String, queryId: String) {
+        if (blockIfDemoMode()) return
         if (flexToken.isBlank() || queryId.isBlank()) {
             _uiState.update { it.copy(statusCode = "MISSING_CREDENTIALS") }
             return
@@ -2489,6 +2516,7 @@ class BrokerConnectViewModel(
     fun refreshIbkrFlex() = loadFlex(null)
 
     private fun loadFlex(credentials: Pair<String, String>?) {
+        if (blockIfDemoMode()) return
         if (_uiState.value.isBusy || container.lockManager.isLocked) return
         val generation = invalidateFlexRefresh()
         flexRefreshJob = viewModelScope.launch {
@@ -2525,6 +2553,7 @@ class BrokerConnectViewModel(
     }
 
     fun disconnectIbkrFlex() {
+        if (blockIfDemoMode()) return
         if (_uiState.value.isBusy && flexRefreshJob?.isActive != true) return
         val generation = invalidateFlexRefresh()
         _uiState.update {
@@ -2544,6 +2573,7 @@ class BrokerConnectViewModel(
      * Computes delta preview for position-snapshot calibration before committing (P1 #12).
      */
     fun previewBrokerSnapshotCalibration(provider: BrokerProviderId) {
+        if (blockIfDemoMode()) return
         viewModelScope.launch {
             _uiState.update { it.copy(snapshotImportPreview = emptyList()) }
             val blocked = brokerImportBlock(provider, snapshot = true)
@@ -2826,6 +2856,7 @@ class BrokerConnectViewModel(
         provider: BrokerProviderId,
         allowPositionSnapshot: Boolean = false,
     ) {
+        if (blockIfDemoMode()) return
         viewModelScope.launch {
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }

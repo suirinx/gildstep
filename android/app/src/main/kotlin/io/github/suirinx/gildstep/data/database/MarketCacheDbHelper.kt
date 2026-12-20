@@ -22,12 +22,23 @@ class MarketCacheDbHelper(
     GildstepConstants.SCHEMA_VERSION,
 ) {
 
+    @Volatile
+    internal var demoDelegate: MarketCacheDbHelper? = null
+
+    override fun getWritableDatabase(): SQLiteDatabase =
+        demoDelegate?.writableDatabase ?: super.getWritableDatabase()
+
+    override fun getReadableDatabase(): SQLiteDatabase =
+        demoDelegate?.readableDatabase ?: super.getReadableDatabase()
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
         db.setForeignKeyConstraintsEnabled(true)
         db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() }
         db.rawQuery("PRAGMA busy_timeout = 3000", null).use { it.moveToFirst() }
+        db.rawQuery("PRAGMA cache_size = -4096", null).use { it.moveToFirst() }
+        db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() }
     }
 
     override fun onCreate(db: SQLiteDatabase) {

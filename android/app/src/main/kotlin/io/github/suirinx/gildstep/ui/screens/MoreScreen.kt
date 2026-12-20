@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,30 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.AutoGraph
-import androidx.compose.material.icons.rounded.Balance
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CompareArrows
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.DonutLarge
-import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -94,6 +72,8 @@ fun MoreScreen(
     onOpenConflicts: () -> Unit,
     onOpenStrategyRebalance: () -> Unit = onOpenPlanAutoSip,
     onOpenUserManual: () -> Unit = {},
+    onOpenDeepAnalytics: () -> Unit = {},
+    onOpenAiSteward: () -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -109,7 +89,7 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "常用设置" else "Quick Settings") {
                 MoreToggleRow(
-                    icon = Icons.Rounded.Shield,
+                    icon = GildstepIcons.Shield,
                     title = if (isZh) "隐私脱敏模式" else "Privacy Mask",
                     subtitle = if (isZh) "隐藏全站金额、份数与盈亏明细" else "Mask balances, quantities, and P&L everywhere",
                     checked = privacyMasked,
@@ -118,7 +98,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreToggleRow(
-                    icon = Icons.Rounded.AutoGraph,
+                    icon = GildstepIcons.AutoGraph,
                     title = if (isZh) "关闭走势图绘制" else "Disable Trend Charts",
                     subtitle = if (isZh) "低功耗紧凑模式，仅展示数值卡片" else "Compact low-overhead numeric mode",
                     checked = preferences.hideTrendCharts,
@@ -127,7 +107,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreToggleRow(
-                    icon = Icons.Rounded.NotificationsActive,
+                    icon = GildstepIcons.NotificationsActive,
                     title = if (isZh) "通知栏常驻实时估值" else "Ongoing Live Valuation Ticker",
                     subtitle = if (isZh) "锁屏与隐私脱敏时严格隐藏金额" else "Persistent status bar ticker; lock-screen redacted",
                     checked = preferences.persistentTickerNotification,
@@ -136,7 +116,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.Tune,
+                    icon = GildstepIcons.Tune,
                     title = if (isZh) "界面与导航自定义" else "UI & Navigation Customization",
                     subtitle = if (isZh) "默认启动页、模块顺序与底部栏精简" else "Default tab, module order & bottom bar",
                     onClick = onOpenUiCustomization,
@@ -144,7 +124,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.Palette,
+                    icon = GildstepIcons.Palette,
                     title = if (isZh) "系统设置" else "Settings",
                     subtitle = if (isZh) "主题、涨跌色、隐私锁与桌面小组件" else "Themes, colors, app lock and widgets",
                     onClick = onOpenSettings,
@@ -152,7 +132,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.SystemUpdate,
+                    icon = GildstepIcons.SystemUpdate,
                     title = if (isZh) "软件更新" else "Software Updates",
                     subtitle = if (isZh) "检查新版本、校验安装包与查看发布说明" else "Check releases, verify packages & view notes",
                     onClick = onOpenSoftwareUpdates,
@@ -161,11 +141,32 @@ fun MoreScreen(
             }
         }
 
+        // Group 1.5: 深度分析与智能管家 (v1.4 Deep Analytics & AI Steward)
+        item {
+            SectionCard(title = if (isZh) "深度分析与智能管家" else "Deep Analytics & Smart Steward") {
+                MoreActionRow(
+                    icon = GildstepIcons.Analytics,
+                    title = if (isZh) "深度投资分析" else "Deep Investment Analytics",
+                    subtitle = if (isZh) "TWRR/MWRR 基准对比 · 三因子归因 · 分红日历 · What-If 沙盒" else "TWRR/MWRR Benchmarks · 3-Factor · Dividends · What-If",
+                    onClick = onOpenDeepAnalytics,
+                    testTag = "more_item_deep_analytics",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = GildstepIcons.AutoAwesome,
+                    title = if (isZh) "智能管家与同步周报" else "Smart Steward & Weekly Brief",
+                    subtitle = if (isZh) "查看桌面端加密周报 · 直连 API Key / Ollama 组合问答" else "Synced Desktop Briefs · Direct API Key / Ollama Q&A",
+                    onClick = onOpenAiSteward,
+                    testTag = "more_item_ai_steward",
+                )
+            }
+        }
+
         // Group 2: 添加与导入 (Add & Import)
         item {
             SectionCard(title = if (isZh) "添加与导入" else "Add & Import") {
                 MoreActionRow(
-                    icon = Icons.Rounded.Search,
+                    icon = GildstepIcons.Search,
                     title = if (isZh) "搜索添加持仓" else "Search & Add Holding",
                     subtitle = if (isZh) "实时搜索全市场股票、ETF 与基金，或离线截图导入" else "Search stocks, ETFs & funds live, or import via offline OCR",
                     onClick = onOpenFindFund,
@@ -173,7 +174,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.DocumentScanner,
+                    icon = GildstepIcons.DocumentScanner,
                     title = if (isZh) "离线截图 OCR 识别持仓" else "Offline Screenshot OCR Import",
                     subtitle = if (isZh) "端侧离线解析持仓与成交截图，无云端上传" else "On-device offline parser with zero cloud upload",
                     onClick = onOpenOcrImport,
@@ -181,7 +182,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.UploadFile,
+                    icon = GildstepIcons.UploadFile,
                     title = if (isZh) "券商 CSV / TSV 流水导入" else "Broker CSV / TSV Import",
                     subtitle = if (isZh) "内置主流券商模板与自定义映射" else "Built-in broker presets & custom mappings",
                     onClick = onOpenCsvImport,
@@ -189,7 +190,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.AccountBalance,
+                    icon = GildstepIcons.AccountBalance,
                     title = if (isZh) "券商连接（嘉信 / 盈透）" else "Broker Connections (Schwab / IBKR)",
                     subtitle = if (isZh) "默认只读同步与对账导入；实盘下单（Beta）默认关闭" else "Read-only sync & statements by default; Live Trading (Beta) off",
                     onClick = onOpenBrokerConnect,
@@ -202,7 +203,7 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "投资工具" else "Investment Tools") {
                 MoreActionRow(
-                    icon = Icons.Rounded.EventRepeat,
+                    icon = GildstepIcons.EventRepeat,
                     title = if (isZh) "自动定投管理与历史回测" else "Auto-SIP Plans & Backtest",
                     subtitle = if (isZh) "多基金日/周/月定投、官方净值自动结算、限额提示" else "Daily/weekly/monthly SIP, official-NAV settlement & backtest",
                     onClick = onOpenPlanAutoSip,
@@ -210,7 +211,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.DonutLarge,
+                    icon = GildstepIcons.DonutLarge,
                     title = if (isZh) "持仓构成与集中度" else "Portfolio Composition",
                     subtitle = if (isZh) "按实际市值加权的品种、方向、区域与穿透分布" else "Market-value-weighted type, theme, region & look-through",
                     onClick = onOpenPortfolioComposition,
@@ -218,7 +219,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.AutoGraph,
+                    icon = GildstepIcons.AutoGraph,
                     title = if (isZh) "组合风险回测（CAGR / 夏普 / 回撤）" else "Portfolio Risk Backtest",
                     subtitle = if (isZh) "严格区分真实历史组合 vs 当前权重模拟历史" else "Actual historical vs current-weights simulation",
                     onClick = onOpenPortfolioRiskBacktest,
@@ -226,7 +227,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.CompareArrows,
+                    icon = GildstepIcons.CompareArrows,
                     title = if (isZh) "多基金重合度对比（最多10只）" else "Fund Overlap Compare (Up to 10)",
                     subtitle = if (isZh) "重合矩阵、共同重仓股与多季度持仓变化" else "Pairwise overlap matrix & shared top holdings",
                     onClick = onOpenFundCompare,
@@ -234,7 +235,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.Analytics,
+                    icon = GildstepIcons.Analytics,
                     title = if (isZh) "估值误差复盘与组合校准" else "Valuation Deviation & Calibration",
                     subtitle = if (isZh) "历史估算-官方净值偏差与 10+ 样本门控校准诊断" else "Real estimate-vs-official residuals & diagnostic accordion",
                     onClick = onOpenValuationCalibration,
@@ -247,7 +248,7 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "提醒与报告" else "Alerts & Reports") {
                 MoreActionRow(
-                    icon = Icons.Rounded.Analytics,
+                    icon = GildstepIcons.Analytics,
                     title = if (isZh) "指数回撤" else "Index Drawdown",
                     subtitle = if (isZh) "查看主要指数距52周高点回撤，按需开启提醒" else "Track 52W peak drawdowns for major indices with optional alerts",
                     onClick = onOpenDrawdownAlerts,
@@ -255,7 +256,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.AccountBalanceWallet,
+                    icon = GildstepIcons.AccountBalanceWallet,
                     title = if (isZh) "公开披露收件箱${if (unreadInboxCount > 0) " ($unreadInboxCount 未读)" else ""}" else "Disclosure Inbox${if (unreadInboxCount > 0) " ($unreadInboxCount)" else ""}",
                     subtitle = if (isZh) "订阅的 13F 机构与高管披露更新动态" else "Subscribed 13F & Form 4 filing updates",
                     onClick = onOpenDisclosureInbox,
@@ -263,7 +264,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.EventRepeat,
+                    icon = GildstepIcons.EventRepeat,
                     title = if (isZh) "每日持仓晨报（隐私保护）" else "Morning Daily Brief",
                     subtitle = if (isZh) "每日收益归因、贡献/拖累基金与纳指波动提示" else "Daily contributors, detractors & benchmark digest",
                     onClick = onOpenDailyBrief,
@@ -271,7 +272,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.AccountBalance,
+                    icon = GildstepIcons.AccountBalance,
                     title = if (isZh) "公开披露目录（机构 / 高管 / 议员）" else "Public Disclosures Directory",
                     subtitle = if (isZh) "机构季度持仓 (13F)、高管持股变动 (Form 4) 与议员交易申报" else "22 institutional 13F filers, Form 4 insiders & PTR disclosures",
                     onClick = onOpenDisclosures,
@@ -284,7 +285,7 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "个人资产管理" else "Personal Wealth") {
                 MoreActionRow(
-                    icon = Icons.Rounded.Balance,
+                    icon = GildstepIcons.Balance,
                     title = if (isZh) "策略配比与再平衡（单标的 / 双模式）" else "Target Strategy & Dual-Mode Rebalance",
                     subtitle = if (isZh) "自定义单标的或资产大类目标比例，全量调仓或纯补仓只买不卖" else "Holding/class targets, index merge, full or buy-only rebalance",
                     onClick = onOpenStrategyRebalance,
@@ -292,7 +293,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.EventRepeat,
+                    icon = GildstepIcons.EventRepeat,
                     title = if (isZh) "目标、固定账单与定投计划" else "Goals, Fixed Bills & Auto-SIP",
                     subtitle = if (isZh) "策略配比、再平衡、固定账单与定投目标" else "Strategy targets, rebalance, fixed bills & SIP goals",
                     onClick = onOpenPlanAutoSip,
@@ -305,7 +306,7 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "数据与同步" else "Data & Sync") {
                 MoreActionRow(
-                    icon = Icons.Rounded.HealthAndSafety,
+                    icon = GildstepIcons.HealthAndSafety,
                     title = if (isZh) "数据健康中心（11 项核查）" else "Data Health Center (11 Checks)",
                     subtitle = if (isZh) "缺失行情/汇率一键修复、对账异常与本地备份" else "1-tap quote/FX repair, checks & local backups",
                     onClick = onOpenDataHealth,
@@ -313,7 +314,7 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
-                    icon = Icons.Rounded.Sync,
+                    icon = GildstepIcons.Sync,
                     title = if (isZh) "多端加密同步与加密备份" else "Multi-Device Sync & Encrypted Backup",
                     subtitle = if (isZh) "端到端 XChaCha20 加密，绝不托管明文账本" else "End-to-end encrypted sync & zero-cloud lock-in",
                     onClick = onOpenSync,
@@ -322,7 +323,7 @@ fun MoreScreen(
                 if (openConflictCount > 0) {
                     HorizontalDivider(color = colors.border)
                     MoreActionRow(
-                        icon = Icons.Rounded.Warning,
+                        icon = GildstepIcons.Warning,
                         title = if (isZh) "同步冲突处理 ($openConflictCount)" else "Sync Conflicts ($openConflictCount)",
                         subtitle = if (isZh) "隔离冲突需要人工确认后合入" else "Quarantined conflicts awaiting review",
                         onClick = onOpenConflicts,
@@ -336,7 +337,7 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "关于与使用指南" else "About & User Manual") {
                 MoreActionRow(
-                    icon = Icons.Rounded.MenuBook,
+                    icon = GildstepIcons.MenuBook,
                     title = if (isZh) "星阶使用指南（6 章操作手册）" else "Gildstep User Manual",
                     subtitle = if (isZh) "账本口径、记账导入、再平衡与安全恢复速查" else "Scopes, recording, rebalance & recovery guide",
                     onClick = onOpenUserManual,
@@ -350,7 +351,7 @@ fun MoreScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.accent)
+                    Icon(GildstepIcons.Info, contentDescription = null, tint = colors.accent)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isZh) "星阶 · Gildstep v${io.github.suirinx.gildstep.BuildConfig.VERSION_NAME}（MIT 开源协议）" else "Gildstep v${io.github.suirinx.gildstep.BuildConfig.VERSION_NAME} (MIT Open Source)",
@@ -422,7 +423,7 @@ private fun MoreActionRow(
             )
         }
         Icon(
-            imageVector = Icons.Rounded.ChevronRight,
+            imageVector = GildstepIcons.ChevronRight,
             contentDescription = null,
             tint = colors.inkMuted,
             modifier = Modifier.size(20.dp),

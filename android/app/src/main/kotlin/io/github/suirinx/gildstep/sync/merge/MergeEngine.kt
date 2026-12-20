@@ -1,5 +1,8 @@
 package io.github.suirinx.gildstep.sync.merge
 
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefEnvelope
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefValidationResult
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefValidator
 import io.github.suirinx.gildstep.domain.ledger.IntradayOrdering
 import io.github.suirinx.gildstep.domain.ledger.OrderableOperation
 import io.github.suirinx.gildstep.domain.money.MoneyMath
@@ -87,6 +90,7 @@ data class MergeEvaluationState(
     val tagsByEntity: Map<String, Set<String>>,
     val watchlistKeys: Set<String>,
     val nonEconomicFieldsByEntity: Map<String, Map<String, String>>,
+    val aiWeeklyBriefsById: Map<String, AiWeeklyBriefEnvelope> = emptyMap(),
     val duplicateAckOperationIds: Set<String> = emptySet(),
     val brokerPostingGroups: List<BrokerPostingGroup> = emptyList(),
 ) {
@@ -481,6 +485,8 @@ class MergeEngine(
         val opsPerPositionBucket = linkedMapOf<String, MutableList<String>>()
         val cashBuckets = linkedMapOf<String, ProjectedCashBucketState>()
         val nonEconWinners = linkedMapOf<String, MutableMap<String, Pair<String, String>>>() // entity -> field -> (hlc|hash, value)
+        data class BriefWinner(val brief: AiWeeklyBriefEnvelope, val hlc: String, val opHash: String)
+        val aiBriefWinners = linkedMapOf<String, BriefWinner>()
 
         // CRDT OR-Set tags & watchlist (Case #13: add-wins convergence)
         val tagAdds = linkedMapOf<String, MutableMap<String, MutableSet<String>>>() // entityId -> tag -> set(addOpIds)
@@ -493,6 +499,27 @@ class MergeEngine(
         for (op in orderedOps) {
             if (op.operationId in suppressedOpIdsByResolution || op.operationId in quarantinedOps) continue
             val accId = op.payload.stringField("accountId")
+
+            if (op.opType == "AI_WEEKLY_BRIEF_UPSERT") {
+                val validated = AiWeeklyBriefValidator.validatePayloadJson(op.payload)
+                if (validated is AiWeeklyBriefValidationResult.Valid) {
+                    val brief = validated.brief
+                    val prev = aiBriefWinners[brief.briefId]
+                    if (prev == null || AiWeeklyBriefValidator.isNewer(
+                            candidateGeneratedAt = brief.generatedAt,
+                            candidateHlc = op.hlc,
+                            candidateHash = op.operationHash,
+                            existingGeneratedAt = prev.brief.generatedAt,
+                            existingHlc = prev.hlc,
+                            existingHash = prev.opHash,
+                        )
+                    ) {
+                        aiBriefWinners[brief.briefId] = BriefWinner(brief, op.hlc, op.operationHash)
+                    }
+                }
+                appliedOps += op.operationId
+                continue
+            }
 
             // Case #1: Non-economic metadata edit -> LWW by (hlc, operationHash)
             if (op.opType == "EDIT_NON_ECONOMIC") {
@@ -800,6 +827,7 @@ class MergeEngine(
             tagsByEntity = materializedTags,
             watchlistKeys = materializedWatchlist,
             nonEconomicFieldsByEntity = materializedNonEcon,
+            aiWeeklyBriefsById = aiBriefWinners.mapValues { it.value.brief },
             duplicateAckOperationIds = duplicateAckOps,
             brokerPostingGroups = postings.filter { it.operationIds.first() in appliedOps },
         )

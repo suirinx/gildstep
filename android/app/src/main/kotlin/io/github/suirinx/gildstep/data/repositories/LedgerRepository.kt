@@ -6,6 +6,10 @@ import androidx.core.database.sqlite.transaction
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefEnvelope
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefValidator
+import io.github.suirinx.gildstep.domain.ledger.BenchmarkSeriesPoint
+import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.IntradayOrdering
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
@@ -156,11 +160,14 @@ class LedgerRepository(
     @Synchronized
     private fun resolveKeyManager(ledgerId: String): VaultKeyManager {
         keyManagerProvider?.let { return it(ledgerId) }
-        return fallbackKeyManagers.getOrPut(ledgerId) {
-            VaultKeyManager(ledgerId).apply {
-                setMasterKey(1, SyncCrypto.randomBytes(32), makeActive = true)
-            }
+        fallbackKeyManagers[ledgerId]?.let { return it }
+        while (fallbackKeyManagers.size >= MAX_FALLBACK_KEY_MANAGERS) {
+            val eldest = fallbackKeyManagers.keys.firstOrNull() ?: break
+            fallbackKeyManagers.remove(eldest)?.wipeAll()
         }
+        return VaultKeyManager(ledgerId).apply {
+            setMasterKey(1, SyncCrypto.randomBytes(32), makeActive = true)
+        }.also { fallbackKeyManagers[ledgerId] = it }
     }
 
     private val _revisionFlow = MutableStateFlow(0L)
@@ -2900,6 +2907,12 @@ class LedgerRepository(
                     mutated = true
                 }
             }
+
+            // Materialize synced AI Weekly Briefs (non-economic LWW, <= 64 KiB, sanitized)
+            for ((_, brief) in evaluation.aiWeeklyBriefsById) {
+                upsertAiWeeklyBriefInTx(db, brief, now)
+                mutated = true
+            }
         }
 
         if (mutated && !db.inTransaction()) {
@@ -4804,7 +4817,315 @@ class LedgerRepository(
         }
     }
 
+    // =========================================================================
+    // v1.4.0: AI Weekly Briefs, Strategy Tags / Goal Buckets, Deep Analytics History
+    // =========================================================================
+
+    private fun upsertAiWeeklyBriefInTx(db: SQLiteDatabase, brief: AiWeeklyBriefEnvelope, now: String) {
+        val cv = ContentValues().apply {
+            put("brief_id", brief.briefId)
+            put("schema_version", brief.schemaVersion)
+            put("generated_at", brief.generatedAt)
+            put("locale", brief.locale)
+            put("source_device", AiWeeklyBriefValidator.sanitizePlainText(brief.sourceDevice, AiWeeklyBriefEnvelope.MAX_SOURCE_DEVICE_CHARS))
+            put("period_label", brief.periodLabel)
+            put("audit_issue_count", brief.auditIssueCount.coerceAtLeast(0))
+            put("rebalance_drift_max_bps", brief.rebalanceDriftMaxBps.coerceAtLeast(0))
+            put("upcoming_earnings_count", brief.upcomingEarningsCount.coerceAtLeast(0))
+            put("headline", AiWeeklyBriefValidator.sanitizePlainText(brief.headline, AiWeeklyBriefEnvelope.MAX_HEADLINE_CHARS))
+            put("envelope_json", AiWeeklyBriefValidator.encodeEnvelopeJson(brief))
+            put("updated_at", now)
+        }
+        db.insertWithOnConflict("ai_weekly_briefs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    suspend fun upsertAiWeeklyBrief(brief: AiWeeklyBriefEnvelope) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val now = Instant.now().toString()
+        dbHelper.writableDatabase.transaction {
+            upsertAiWeeklyBriefInTx(this, brief, now)
+        }
+        notifyChanged()
+    }
+
+    suspend fun listAiWeeklyBriefs(limit: Int = 20): List<AiWeeklyBriefEnvelope> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<AiWeeklyBriefEnvelope>()
+        runCatching {
+            dbHelper.readableDatabase.rawQuery(
+                "SELECT envelope_json FROM ai_weekly_briefs ORDER BY generated_at DESC LIMIT ?",
+                arrayOf(limit.coerceIn(1, 100).toString()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    AiWeeklyBriefValidator.decodeEnvelopeJson(c.getString(0))?.let { out += it }
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun getLatestAiWeeklyBrief(preferredLocale: String? = null): AiWeeklyBriefEnvelope? = withContext(Dispatchers.IO) {
+        val all = listAiWeeklyBriefs(limit = 20)
+        if (all.isEmpty()) return@withContext null
+        if (!preferredLocale.isNullOrBlank()) {
+            all.firstOrNull { it.locale.equals(preferredLocale, ignoreCase = true) }?.let { return@withContext it }
+        }
+        all.first()
+    }
+
+    data class StrategyTagRecord(
+        val id: String,
+        val name: String,
+        val color: String,
+    )
+
+    suspend fun listStrategyTags(): List<StrategyTagRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<StrategyTagRecord>()
+        runCatching {
+            dbHelper.readableDatabase.rawQuery(
+                "SELECT id, name, color FROM tags WHERE is_deleted = 0 ORDER BY name ASC",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += StrategyTagRecord(c.getString(0), c.getString(1), c.getString(2))
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun createStrategyTag(name: String, color: String = "#1D7A5F"): StrategyTagRecord = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cleanName = name.trim().take(40)
+        require(cleanName.isNotEmpty()) { "TAG_NAME_REQUIRED" }
+        val cleanColor = color.trim().takeIf { Regex("^#[0-9A-Fa-f]{6}$").matches(it) } ?: "#1D7A5F"
+        val now = Instant.now().toString()
+        val db = dbHelper.writableDatabase
+        var result: StrategyTagRecord? = null
+        db.transaction {
+            db.rawQuery("SELECT id, color FROM tags WHERE name = ?", arrayOf(cleanName)).use { c ->
+                if (c.moveToFirst()) {
+                    val existingId = c.getString(0)
+                    val cv = ContentValues().apply {
+                        put("color", cleanColor)
+                        put("is_deleted", 0)
+                        put("updated_at", now)
+                    }
+                    db.update("tags", cv, "id = ?", arrayOf(existingId))
+                    result = StrategyTagRecord(existingId, cleanName, cleanColor)
+                }
+            }
+            if (result == null) {
+                val id = "tag-${UUID.randomUUID().toString().take(12)}"
+                val cv = ContentValues().apply {
+                    put("id", id)
+                    put("name", cleanName)
+                    put("color", cleanColor)
+                    put("is_deleted", 0)
+                    put("created_at", now)
+                    put("updated_at", now)
+                }
+                db.insertOrThrow("tags", null, cv)
+                result = StrategyTagRecord(id, cleanName, cleanColor)
+            }
+        }
+        notifyChanged()
+        result!!
+    }
+
+    suspend fun deleteStrategyTag(tagId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val now = Instant.now().toString()
+        dbHelper.writableDatabase.transaction {
+            val cv = ContentValues().apply {
+                put("is_deleted", 1)
+                put("updated_at", now)
+            }
+            update("tags", cv, "id = ?", arrayOf(tagId))
+            delete("entity_tags", "tag_id = ?", arrayOf(tagId))
+        }
+        notifyChanged()
+    }
+
+    suspend fun assignStrategyTagToAsset(assetId: String, tagId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val addOpId = "local-tag-${UUID.randomUUID().toString().take(12)}"
+        dbHelper.writableDatabase.transaction {
+            val exists = rawQuery(
+                "SELECT 1 FROM entity_tags WHERE entity_type = 'asset' AND entity_id = ? AND tag_id = ? AND remove_op_id IS NULL LIMIT 1",
+                arrayOf(assetId, tagId),
+            ).use { it.moveToFirst() }
+            if (!exists) {
+                val cv = ContentValues().apply {
+                    put("entity_type", "asset")
+                    put("entity_id", assetId)
+                    put("tag_id", tagId)
+                    put("add_op_id", addOpId)
+                }
+                insertWithOnConflict("entity_tags", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+        }
+        notifyChanged()
+    }
+
+    suspend fun removeStrategyTagFromAsset(assetId: String, tagId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        dbHelper.writableDatabase.transaction {
+            delete(
+                "entity_tags",
+                "entity_type = 'asset' AND entity_id = ? AND tag_id = ?",
+                arrayOf(assetId, tagId),
+            )
+        }
+        notifyChanged()
+    }
+
+    suspend fun listAssetStrategyTagAssignments(): Map<String, List<StrategyTagRecord>> = withContext(Dispatchers.IO) {
+        val map = linkedMapOf<String, MutableList<StrategyTagRecord>>()
+        runCatching {
+            dbHelper.readableDatabase.rawQuery(
+                """
+                SELECT DISTINCT et.entity_id, t.id, t.name, t.color
+                FROM entity_tags et
+                JOIN tags t ON t.id = et.tag_id
+                WHERE et.entity_type = 'asset' AND et.remove_op_id IS NULL AND t.is_deleted = 0
+                ORDER BY t.name ASC
+                """.trimIndent(),
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val assetId = c.getString(0)
+                    val tag = StrategyTagRecord(c.getString(1), c.getString(2), c.getString(3))
+                    map.getOrPut(assetId) { mutableListOf() }.add(tag)
+                }
+            }
+        }
+        map
+    }
+
+    suspend fun listValuationSnapshots(
+        scope: String = "investment",
+        baseCurrency: String = "CNY",
+    ): List<DailyValuationPoint> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<DailyValuationPoint>()
+        runCatching {
+            marketCacheDbHelper.readableDatabase.rawQuery(
+                """
+                SELECT snapshot_date, net_worth_minor, bod_external_cashflow_minor, valuation_audit_json
+                FROM valuation_snapshots
+                WHERE scope = ? AND base_currency = ? AND group_scope_key = 'ALL'
+                ORDER BY snapshot_date ASC
+                """.trimIndent(),
+                arrayOf(scope, baseCurrency.uppercase()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += DailyValuationPoint(
+                        date = c.getString(0),
+                        closingNetWorthMinor = c.getLong(1),
+                        bodExternalCashflowMinor = c.getLong(2),
+                        valuationAuditIssue = if (c.isNull(3)) null else c.getString(3)?.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun listBenchmarkSeries(benchmarkSymbol: String): List<BenchmarkSeriesPoint> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<BenchmarkSeriesPoint>()
+        runCatching {
+            marketCacheDbHelper.readableDatabase.rawQuery(
+                """
+                SELECT bp.point_date, bp.value_scaled
+                FROM benchmark_points bp
+                JOIN benchmark_definitions bd ON bd.id = bp.benchmark_id
+                WHERE bd.symbol = ? OR bd.code = ?
+                ORDER BY bp.point_date ASC
+                """.trimIndent(),
+                arrayOf(benchmarkSymbol, benchmarkSymbol),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += BenchmarkSeriesPoint(
+                        date = c.getString(0),
+                        closeScaled = c.getLong(1),
+                    )
+                }
+            }
+        }
+        out
+    }
+
+    data class IncomeAnnouncementRow(
+        val id: String,
+        val assetId: String,
+        val payDate: String,
+        val perUnitGrossScaled: Long?,
+        val estimatedTotalGrossMinor: Long,
+        val currency: String,
+        val isSpecial: Boolean,
+        val source: String,
+    )
+
+    suspend fun listIncomeAnnouncements(): List<IncomeAnnouncementRow> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<IncomeAnnouncementRow>()
+        runCatching {
+            dbHelper.readableDatabase.rawQuery(
+                """
+                SELECT id, asset_id, pay_date, per_unit_gross_scaled, estimated_total_gross_minor, currency, is_special, source
+                FROM income_announcements
+                WHERE kind = 'dividend'
+                ORDER BY pay_date ASC
+                """.trimIndent(),
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += IncomeAnnouncementRow(
+                        id = c.getString(0),
+                        assetId = c.getString(1),
+                        payDate = c.getString(2),
+                        perUnitGrossScaled = if (c.isNull(3)) null else c.getLong(3),
+                        estimatedTotalGrossMinor = c.getLong(4),
+                        currency = c.getString(5),
+                        isSpecial = c.getInt(6) == 1,
+                        source = c.getString(7),
+                    )
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun listDividendTaxRules(): Map<String, Int> = withContext(Dispatchers.IO) {
+        val out = linkedMapOf<String, Int>()
+        runCatching {
+            dbHelper.readableDatabase.rawQuery(
+                "SELECT scope_kind, scope_key, withholding_bps FROM dividend_tax_rules",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out["${c.getString(0)}:${c.getString(1).uppercase()}"] = c.getInt(2)
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun upsertDividendTaxRule(scopeKind: String, scopeKey: String, withholdingBps: Int) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val now = Instant.now().toString()
+        val id = "dtax-${scopeKind.lowercase()}-${scopeKey.uppercase()}"
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("scope_kind", scopeKind)
+            put("scope_key", scopeKey.uppercase())
+            put("withholding_bps", withholdingBps.coerceIn(0, 10_000))
+            put("updated_at", now)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("dividend_tax_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
     companion object {
+        private const val MAX_FALLBACK_KEY_MANAGERS = 8
         private val KNOWN_ALIAS_NAMESPACES = listOf("exec:", "trade:", "tx:", "act:", "id:")
         private val SYNTHETIC_BROKER_ID_PREFIXES = listOf(
             "synthetic:",

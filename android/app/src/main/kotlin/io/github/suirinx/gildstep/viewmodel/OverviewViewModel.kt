@@ -3,6 +3,7 @@ package io.github.suirinx.gildstep.viewmodel
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.domain.ai.AiWeeklyBriefEnvelope
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
@@ -69,6 +70,8 @@ data class OverviewUiState(
     val moduleOrder: List<String> = UserPreferences.DEFAULT_OVERVIEW_SECTIONS,
     val hideTrendCharts: Boolean = false,
     val qdiiEstimateEnabled: Boolean = true,
+    val latestAiBrief: AiWeeklyBriefEnvelope? = null,
+    val isDemoMode: Boolean = false,
 ) {
     val isEmptyPortfolio: Boolean
         get() = accountCount == 0 && eventCount == 0
@@ -172,6 +175,18 @@ class OverviewViewModel(
 
     fun refresh() {
         manualTrigger.value += 1L
+    }
+
+    fun enterDemoMode() {
+        viewModelScope.launch {
+            container.enterDemoMode()
+        }
+    }
+
+    fun exitDemoMode() {
+        viewModelScope.launch {
+            container.exitDemoMode()
+        }
     }
 
     private suspend fun computeAndEmit() {
@@ -289,6 +304,9 @@ class OverviewViewModel(
             val sortedHoldings = summary.holdings
                 .sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: 0L }
             val topHoldings = sortedHoldings.take(5)
+            val latestBrief = runCatching {
+                container.ledgerRepo.getLatestAiWeeklyBrief(prefs.locale.languageTag)
+            }.getOrNull()
 
             OverviewUiState(
                 isLoading = false,
@@ -314,6 +332,8 @@ class OverviewViewModel(
                 moduleOrder = (prefs.overviewModuleOrder + UserPreferences.DEFAULT_OVERVIEW_SECTIONS).distinct(),
                 hideTrendCharts = prefs.hideTrendCharts,
                 qdiiEstimateEnabled = prefs.qdiiEstimateEnabled,
+                latestAiBrief = latestBrief,
+                isDemoMode = container.isDemoMode.value,
             )
         }
         _uiState.update { current ->

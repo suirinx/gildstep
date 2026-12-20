@@ -39,8 +39,8 @@ android {
         applicationId = "io.github.suirinx.gildstep"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10300
-        versionName = "1.3.0"
+        versionCode = 10400
+        versionName = "1.4.0"
         if (labBuild) applicationIdSuffix = ".lab"
         buildConfigField("boolean", "LAB_BUILD", labBuild.toString())
         manifestPlaceholders["deepLinkScheme"] = if (labBuild) "gildstep-lab" else "gildstep"
@@ -129,6 +129,19 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            excludes += "/META-INF/*.version"
+            excludes += "/META-INF/androidx/**/LICENSE.txt"
+            excludes += "DebugProbesKt.bin"
+            excludes += "kotlin/*.kotlin_builtins"
+            excludes += "kotlin/**/*.kotlin_builtins"
+            excludes += "play-services-*.properties"
+            excludes += "firebase-*.properties"
+            excludes += "transport-*.properties"
+            excludes += "vision-*.properties"
+            excludes += "text-recognition-*.properties"
+            excludes += "image.properties"
+            excludes += "common.properties"
+            excludes += "/org/bouncycastle/x509/CertPathReviewerMessages*.properties"
             excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties"
             excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties"
             excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties"
@@ -183,7 +196,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

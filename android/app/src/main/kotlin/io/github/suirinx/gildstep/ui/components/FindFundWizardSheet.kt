@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.components
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,11 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -135,7 +132,7 @@ fun FindFundWizardSheet(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = onSearchQueryChanged,
-                                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.inkMuted) },
+                                leadingIcon = { Icon(GildstepIcons.Search, null, tint = colors.inkMuted) },
                                 trailingIcon = {
                                     if (isSearching) {
                                         CircularProgressIndicator(
@@ -255,7 +252,7 @@ fun FindFundWizardSheet(
                                                     shape = RoundedCornerShape(10.dp),
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                                 ) {
-                                                    Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp))
+                                                    Icon(GildstepIcons.BookmarkAdd, null, modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text(if (isZh) "加入自选" else "Watchlist", maxLines = 1)
                                                 }
@@ -271,7 +268,7 @@ fun FindFundWizardSheet(
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                                                 ) {
-                                                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                                                    Icon(GildstepIcons.Add, null, modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text(if (isZh) "添加持仓" else "Add Holding", maxLines = 1)
                                                 }
@@ -311,7 +308,7 @@ fun FindFundWizardSheet(
                                             shape = RoundedCornerShape(12.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                                         ) {
-                                            Icon(Icons.Rounded.Add, null)
+                                            Icon(GildstepIcons.Add, null)
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(if (isZh) "直接添加 $safeQueryLabel 到持仓" else "Add $safeQueryLabel Directly")
                                         }
@@ -338,7 +335,7 @@ fun FindFundWizardSheet(
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                                 ) {
-                                    Icon(Icons.Rounded.DocumentScanner, null)
+                                    Icon(GildstepIcons.DocumentScanner, null)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(if (isZh) "选择持仓截图立即识别" else "Pick Screenshot to Scan")
                                 }

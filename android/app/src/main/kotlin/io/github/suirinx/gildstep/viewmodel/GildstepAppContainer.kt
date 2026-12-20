@@ -1,9 +1,13 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.sqlite.SQLiteDatabase
 import androidx.core.content.edit
 import android.os.Build
+import io.github.suirinx.gildstep.ai.AiApiKeyStore
+import io.github.suirinx.gildstep.ai.MobileAiClient
 import io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient
 import io.github.suirinx.gildstep.broker.AndroidIbkrLiveClient
 import io.github.suirinx.gildstep.broker.AndroidSchwabClient
@@ -15,6 +19,7 @@ import io.github.suirinx.gildstep.data.database.FailClosedDatabaseErrorHandler
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
 import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.data.demo.DemoSandboxManager
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
@@ -49,6 +54,7 @@ import io.github.suirinx.gildstep.security.KeystoreVaultKeyWrapper
 import io.github.suirinx.gildstep.security.PinEnvelopeStorage
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
+import io.github.suirinx.gildstep.sync.OverwriteSnapshotSyncEngine
 import io.github.suirinx.gildstep.sync.SyncCoordinator
 import io.github.suirinx.gildstep.sync.conflicts.ConflictResolver
 import io.github.suirinx.gildstep.sync.merge.MergeEngine
@@ -58,6 +64,7 @@ import io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
 import io.github.suirinx.gildstep.sync.transports.GoogleDriveOAuthManager
+import io.github.suirinx.gildstep.sync.transports.S3SecretStore
 import io.github.suirinx.gildstep.sync.transports.SharedPrefsGoogleDriveSecretStore
 import io.github.suirinx.gildstep.widget.WidgetSafeStatus
 import io.github.suirinx.gildstep.widget.WidgetSnapshotStore
@@ -209,6 +216,76 @@ class GildstepAppContainer(
         )
     }
 
+    val s3SecretStore: S3SecretStore by lazy {
+        S3SecretStore.create(appContext, cipher = secretCipher)
+    }
+
+    val aiApiKeyStore: AiApiKeyStore by lazy {
+        AiApiKeyStore.create(appContext, cipher = secretCipher)
+    }
+
+    val mobileAiClient: MobileAiClient by lazy {
+        MobileAiClient(store = aiApiKeyStore)
+    }
+
+    val demoSandboxManager: DemoSandboxManager by lazy {
+        DemoSandboxManager(
+            context = appContext,
+            realLedgerDbHelper = ledgerDbHelper,
+            realMarketCacheDbHelper = marketCacheDbHelper,
+        )
+    }
+
+    val overwriteSyncEngine: OverwriteSnapshotSyncEngine by lazy {
+        OverwriteSnapshotSyncEngine(
+            dbHelper = ledgerDbHelper,
+            recoveryGuard = recoveryGuard,
+            isDemoModeProvider = { _isDemoMode.value },
+            onLedgerMutated = { ledgerRepo.notifyChanged() },
+        )
+    }
+
+    private val _isDemoMode = MutableStateFlow(false)
+    val isDemoMode: StateFlow<Boolean> = _isDemoMode.asStateFlow()
+
+    suspend fun enterDemoMode(): Boolean = SyncExecutionLock.mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val localeTag = preferencesRepo.preferences.value.locale.languageTag
+            val ok = demoSandboxManager.enterDemoMode(localeTag = localeTag)
+            if (ok) {
+                synchronized(this@GildstepAppContainer) {
+                    cachedVaultKeyManager?.wipeAll()
+                    cachedVaultKeyManager = null
+                }
+                _isDemoMode.value = true
+                runCatching { preferencesRepo.load() }
+                ledgerRepo.notifyChanged()
+                notifyMarketUpdated()
+                notifyPreferencesChanged()
+            }
+            ok
+        }
+    }
+
+    suspend fun exitDemoMode(): Boolean = SyncExecutionLock.mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val ok = demoSandboxManager.exitDemoMode()
+            _isDemoMode.value = false
+            synchronized(this@GildstepAppContainer) {
+                cachedVaultKeyManager?.wipeAll()
+                cachedVaultKeyManager = null
+            }
+            val inspected = recoveryGuard.inspectAtStartup()
+            if (inspected is VaultBootState.HealthyExisting) {
+                runCatching { preferencesRepo.load() }
+            }
+            ledgerRepo.notifyChanged()
+            notifyMarketUpdated()
+            notifyPreferencesChanged()
+            ok
+        }
+    }
+
     private val _marketRevision = MutableStateFlow(0L)
     val marketRevision: StateFlow<Long> = _marketRevision.asStateFlow()
 
@@ -274,10 +351,10 @@ class GildstepAppContainer(
         schwabClientOverride ?: AndroidSchwabClient(
             context = appContext,
             secretCipher = secretCipher,
-            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked || _isDemoMode.value },
             isReadOnlyLocked = {
                 val p = preferencesRepo.preferences.value
-                !p.brokerLiveTradingBetaEnabled || p.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked
+                _isDemoMode.value || !p.brokerLiveTradingBetaEnabled || p.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked
             },
             readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().schwab },
         )
@@ -287,7 +364,7 @@ class GildstepAppContainer(
         AndroidIbkrFlexClient(
             context = appContext,
             secretCipher = secretCipher,
-            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked || _isDemoMode.value },
         )
     }
 
@@ -295,10 +372,10 @@ class GildstepAppContainer(
         androidIbkrLiveClientOverride ?: AndroidIbkrLiveClient(
             context = appContext,
             secretCipher = secretCipher,
-            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked || _isDemoMode.value },
             isReadOnlyLocked = {
                 val p = preferencesRepo.preferences.value
-                !p.brokerLiveTradingBetaEnabled || p.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked
+                _isDemoMode.value || !p.brokerLiveTradingBetaEnabled || p.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked
             },
             readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().ibkrGateway },
         )
@@ -454,7 +531,22 @@ class GildstepAppContainer(
     }
 
     /** Lazy zero-GMS OCR engine (ML Kit model is NEVER loaded during app cold start). */
-    val ocrEngine: OcrEngine by lazy { OcrEngine() }
+    private val ocrEngineLazy = lazy { OcrEngine() }
+    val ocrEngine: OcrEngine by ocrEngineLazy
+
+    /**
+     * Releases non-essential native OCR handles, SQLite page caches, and idle OkHttp connections
+     * under OS memory pressure (`onTrimMemory` per #372).
+     */
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            if (ocrEngineLazy.isInitialized()) {
+                runCatching { ocrEngineLazy.value.release() }
+            }
+            runCatching { NetworkPolicies.evictIdleConnections() }
+            runCatching { SQLiteDatabase.releaseMemory() }
+        }
+    }
 
     // A01: Default SHOW ALL DATA (privacyDefaultMasked = false on fresh install!)
     // P1 #10: Guard initial default privacy mask with a process-scoped AtomicBoolean so repeated
@@ -566,6 +658,7 @@ class GildstepAppContainer(
                     wrapped.value to "android_keystore"
                 }
             },
+            isDemoModeProvider = { _isDemoMode.value },
         )
 
     /**
@@ -754,7 +847,7 @@ class GildstepAppContainer(
      * 3. Update Glance widget snapshot BEFORE returning bootReady.
      * 4. Kick off non-blocking background quote refresh if vault is healthy & unlocked.
      */
-    suspend fun boot(): VaultBootState {
+    suspend fun boot(deferWidgetCompute: Boolean = false): VaultBootState {
         val bootState = withContext(Dispatchers.IO) {
             // Round 6 §16.3: One-time targeted cleanup removing ONLY deprecated social token SharedPreferences
             // (strictly NEVER touches any other settings, sync keys, or broker credentials!).
@@ -780,7 +873,7 @@ class GildstepAppContainer(
                     } else {
                         lockManager.refreshKeystoreHealthWithoutLockingForeground()
                     }
-                    refreshSafeWidgetStatus(inspected)
+                    if (!deferWidgetCompute) refreshSafeWidgetStatus(inspected)
                 }
 
                 is VaultBootState.CleanNeedsOnboarding -> {
@@ -790,7 +883,7 @@ class GildstepAppContainer(
                     if (initialLockStateInitialized.compareAndSet(false, true)) {
                         lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
                     }
-                    refreshSafeWidgetStatus(inspected)
+                    if (!deferWidgetCompute) refreshSafeWidgetStatus(inspected)
                 }
 
                 is VaultBootState.CorruptedReadOnly -> {
@@ -798,13 +891,16 @@ class GildstepAppContainer(
                     if (initialLockStateInitialized.compareAndSet(false, true)) {
                         lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
                     }
-                    refreshSafeWidgetStatus(inspected)
+                    if (!deferWidgetCompute) refreshSafeWidgetStatus(inspected)
                 }
             }
             inspected
         }
         _bootReady.value = true
-        if (bootState is VaultBootState.HealthyExisting && !lockManager.isLocked) {
+        if (deferWidgetCompute) {
+            refreshSafeWidgetStatusAsync()
+        }
+        if (bootState is VaultBootState.HealthyExisting && !lockManager.isLocked && !_isDemoMode.value) {
             marketQuoteCoordinator.onBootCompleted()
         }
         return bootState

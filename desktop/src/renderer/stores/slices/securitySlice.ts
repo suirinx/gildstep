@@ -100,6 +100,10 @@ export const SECURITY_SLICE_ACTION_KEYS = [
   'resetCorruptedLock',
   'switchProfile',
   'resetDemoProfile',
+  'loadDemoSandboxStatus',
+  'enterDemoSandbox',
+  'exitDemoSandbox',
+  'resetDemoSandbox',
   'retryOpenDatabase',
   'restoreFromBackup',
   'openModal',
@@ -254,6 +258,7 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
         }
         if (res.data.dbHealth.state === 'healthy') {
           await get().loadWorkbenchData()
+          void get().loadDemoSandboxStatus()
         } else {
           await get().loadBackups()
         }
@@ -1109,6 +1114,203 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
         title: t('v1:errors.demoRemoved')
       })
       return
+    },
+
+    loadDemoSandboxStatus: async () => {
+      const api = apiProvider()
+      if (!api || typeof api.getDemoSandboxStatus !== 'function' || isSecurityBlocked(get().security)) {
+        return null
+      }
+      return runEpochGuarded(
+        (a) => a.getDemoSandboxStatus(),
+        (status) => set({ demoSandboxStatus: status })
+      )
+    },
+
+    enterDemoSandbox: async () => {
+      const api = apiProvider()
+      if (!api || typeof api.enterDemoSandbox !== 'function' || isSecurityBlocked(get().security)) {
+        return null
+      }
+      if (get().switchingDemoSandbox) return null
+      const startEpoch = get().security.sessionEpoch
+      const myTransitionSeq = ctx.nextLifecycleTransitionSeq()
+      set({ switchingDemoSandbox: true })
+      try {
+        cancelActiveAgentBatch(true)
+        const locale = get().localeState.resolvedLocale
+        const res = await api.enterDemoSandbox({ locale })
+        if (!res.ok) {
+          if (res.error === 'LOCKED') {
+            handleLockedIpcError(startEpoch)
+            return res
+          }
+          get().pushToast({
+            tone: 'danger',
+            title: t('v14:demo.actionFailed'),
+            description: ipcErrorText(res.error, locale)
+          })
+          return res
+        }
+        ctx.bumpLocalPurgeSeq()
+        resetAllBusyFlagTrackers()
+        const nextGen = res.data.ledgerGeneration
+        set({
+          ...EMPTY_SENSITIVE_SLICE,
+          ...RESET_ASYNC_BUSY_FLAGS,
+          agentStreamState: { ...EMPTY_AGENT_STREAM_STATE },
+          groupScopeKey: ALL_GROUP_SCOPE_KEY,
+          activeModal: null,
+          modalPayload: null,
+          aiDrawerOpen: false,
+          activeProfile: res.data.status.profile,
+          ledgerGeneration: nextGen,
+          demoSandboxStatus: res.data.status
+        })
+        syncClientContext(res.data.status.profile, nextGen)
+        if (typeof api.getBootstrapState === 'function') {
+          const bootRes = await api.getBootstrapState()
+          if (bootRes.ok && ctx.getLifecycleTransitionSeq() === myTransitionSeq) {
+            const unlocked = applyBootstrapGuarded(
+              { ...bootRes.data, ledgerGeneration: nextGen },
+              startEpoch
+            )
+            if (unlocked && bootRes.data.dbHealth.state === 'healthy') {
+              await get().loadWorkbenchData()
+            }
+          }
+        }
+        if (!isSecurityBlocked(get().security) && ctx.getLifecycleTransitionSeq() === myTransitionSeq) {
+          get().pushToast({ tone: 'ok', title: t('v14:demo.enterSuccessToast') })
+        }
+        return res
+      } finally {
+        set({ switchingDemoSandbox: false })
+      }
+    },
+
+    exitDemoSandbox: async () => {
+      const api = apiProvider()
+      if (!api || typeof api.exitDemoSandbox !== 'function' || isSecurityBlocked(get().security)) {
+        return null
+      }
+      if (get().switchingDemoSandbox) return null
+      const startEpoch = get().security.sessionEpoch
+      const myTransitionSeq = ctx.nextLifecycleTransitionSeq()
+      set({ switchingDemoSandbox: true })
+      try {
+        cancelActiveAgentBatch(true)
+        const locale = get().localeState.resolvedLocale
+        const res = await api.exitDemoSandbox()
+        if (!res.ok) {
+          if (res.error === 'LOCKED') {
+            handleLockedIpcError(startEpoch)
+            return res
+          }
+          get().pushToast({
+            tone: 'danger',
+            title: t('v14:demo.actionFailed'),
+            description: ipcErrorText(res.error, locale)
+          })
+          return res
+        }
+        ctx.bumpLocalPurgeSeq()
+        resetAllBusyFlagTrackers()
+        const nextGen = res.data.ledgerGeneration
+        set({
+          ...EMPTY_SENSITIVE_SLICE,
+          ...RESET_ASYNC_BUSY_FLAGS,
+          agentStreamState: { ...EMPTY_AGENT_STREAM_STATE },
+          groupScopeKey: ALL_GROUP_SCOPE_KEY,
+          activeModal: null,
+          modalPayload: null,
+          aiDrawerOpen: false,
+          activeProfile: res.data.status.profile,
+          ledgerGeneration: nextGen,
+          demoSandboxStatus: res.data.status
+        })
+        syncClientContext(res.data.status.profile, nextGen)
+        if (typeof api.getBootstrapState === 'function') {
+          const bootRes = await api.getBootstrapState()
+          if (bootRes.ok && ctx.getLifecycleTransitionSeq() === myTransitionSeq) {
+            const unlocked = applyBootstrapGuarded(
+              { ...bootRes.data, ledgerGeneration: nextGen },
+              startEpoch
+            )
+            if (unlocked && bootRes.data.dbHealth.state === 'healthy') {
+              await get().loadWorkbenchData()
+            }
+          }
+        }
+        if (!isSecurityBlocked(get().security) && ctx.getLifecycleTransitionSeq() === myTransitionSeq) {
+          get().pushToast({ tone: 'ok', title: t('v14:demo.exitSuccessToast') })
+        }
+        return res
+      } finally {
+        set({ switchingDemoSandbox: false })
+      }
+    },
+
+    resetDemoSandbox: async () => {
+      const api = apiProvider()
+      if (!api || typeof api.resetDemoSandbox !== 'function' || isSecurityBlocked(get().security)) {
+        return null
+      }
+      if (get().switchingDemoSandbox) return null
+      const startEpoch = get().security.sessionEpoch
+      const myTransitionSeq = ctx.nextLifecycleTransitionSeq()
+      set({ switchingDemoSandbox: true })
+      try {
+        cancelActiveAgentBatch(true)
+        const locale = get().localeState.resolvedLocale
+        const res = await api.resetDemoSandbox({ locale })
+        if (!res.ok) {
+          if (res.error === 'LOCKED') {
+            handleLockedIpcError(startEpoch)
+            return res
+          }
+          get().pushToast({
+            tone: 'danger',
+            title: t('v14:demo.actionFailed'),
+            description: ipcErrorText(res.error, locale)
+          })
+          return res
+        }
+        ctx.bumpLocalPurgeSeq()
+        resetAllBusyFlagTrackers()
+        const nextGen = res.data.ledgerGeneration
+        set({
+          ...EMPTY_SENSITIVE_SLICE,
+          ...RESET_ASYNC_BUSY_FLAGS,
+          agentStreamState: { ...EMPTY_AGENT_STREAM_STATE },
+          groupScopeKey: ALL_GROUP_SCOPE_KEY,
+          activeModal: null,
+          modalPayload: null,
+          aiDrawerOpen: false,
+          activeProfile: res.data.status.profile,
+          ledgerGeneration: nextGen,
+          demoSandboxStatus: res.data.status
+        })
+        syncClientContext(res.data.status.profile, nextGen)
+        if (typeof api.getBootstrapState === 'function') {
+          const bootRes = await api.getBootstrapState()
+          if (bootRes.ok && ctx.getLifecycleTransitionSeq() === myTransitionSeq) {
+            const unlocked = applyBootstrapGuarded(
+              { ...bootRes.data, ledgerGeneration: nextGen },
+              startEpoch
+            )
+            if (unlocked && bootRes.data.dbHealth.state === 'healthy') {
+              await get().loadWorkbenchData()
+            }
+          }
+        }
+        if (!isSecurityBlocked(get().security) && ctx.getLifecycleTransitionSeq() === myTransitionSeq) {
+          get().pushToast({ tone: 'ok', title: t('v14:demo.resetSuccessToast') })
+        }
+        return res
+      } finally {
+        set({ switchingDemoSandbox: false })
+      }
     },
 
     retryOpenDatabase: async () => {

@@ -100,20 +100,18 @@ import { canonicalizeSymbol, getQuoteDataSources } from '../services/quotes/adap
 import {
   QuoteFetchError,
   toElectronProxyConfig,
+  type ElectronSessionLike,
   type QuoteSessionClient
 } from '../services/quotes/sessionClient'
 import type { QuoteService } from '../services/quotes/quoteService'
 import type { IntelService } from '../services/intel/intelService'
-import {
-  createSymbolCatalystService,
-  type SymbolCatalystService
-} from '../services/intel/symbolCatalystService'
+import type { SymbolCatalystService } from '../services/intel/symbolCatalystService'
 import type { OcrService } from '../services/ocr/ocrService'
 import type { McpService } from '../services/mcp/mcpService'
 import type { EmergencyKitService } from '../services/emergency/emergencyKitService'
-import { DesktopSyncRuntime } from './syncRuntimeBridge'
-import { BrokerSyncService } from '../services/broker/brokerSyncService'
-import { BrokerLiveHubService } from '../services/broker/brokerLiveHubService'
+import type { DesktopSyncRuntime } from './syncRuntimeBridge'
+import type { BrokerSyncService } from '../services/broker/brokerSyncService'
+import type { BrokerLiveHubService } from '../services/broker/brokerLiveHubService'
 import { DiagnosticsService } from '../services/diagnostics/diagnosticsService'
 import { HealthCenterService } from '../services/diagnostics/healthCenterService'
 import { buildHealthCenterDeps } from '../services/diagnostics/healthCheckDeps'
@@ -139,18 +137,14 @@ import { registerMobileSyncIpcHandlers } from './registerMobileSyncIpc'
 import { registerDiagnosticsIpcHandlers } from './registerDiagnosticsIpc'
 import { registerAgentRuntimeIpcHandlers } from './registerAgentRuntimeIpc'
 import { registerRound5IpcHandlers, type Round5IpcRuntimeHandle } from './registerRound5Ipc'
+import { registerV14IpcHandlers } from './registerV14Ipc'
 import { restoreFromBackupAtomically } from '../db/backup'
 import { AgentUndoJournal } from '../services/agent/agentUndoJournal'
 import { RuntimeTelemetryHub } from '../services/agent/runtimeTelemetryHub'
 import { UiControlBridge } from '../services/agent/uiControlBridge'
-import {
-  AgentFeatureEnhancementService
-} from '../services/agent/agentFeatureEnhancementService'
-import {
-  createRedactedWebhookService,
-  type RedactedWebhookService
-} from '../services/agent/redactedWebhookService'
+import type { RedactedWebhookService } from '../services/agent/redactedWebhookService'
 import type { SafeStorageLike } from '../services/ocr/ocrService'
+import type { ProxyConfigStore } from '../services/proxyConfigStore'
 import { readLastBackupDrillFromDisk } from '../services/backup/backupDrillReader'
 import type { BackupDrillService } from '../services/backup/backupDrillService'
 import type { UpdateCheckService } from '../services/updateCheckService'
@@ -319,16 +313,23 @@ export interface RegisterIpcDependencies {
   ohlcvService?: OhlcvService
   fundamentalsMacroService?: FundamentalsMacroService
   intelService?: IntelService
+  getIntelService?: () => Promise<IntelService>
   symbolCatalystService?: SymbolCatalystService
+  getSymbolCatalystService?: () => Promise<SymbolCatalystService>
   realtimeTranslationService?: RealtimeTranslationService
   customStrategyStore?: CustomStrategyStore
   ocrService?: OcrService
+  getOcrService?: () => Promise<OcrService>
   mcpService?: McpService
+  getMcpService?: () => Promise<McpService>
   emergencyKitService?: EmergencyKitService
   getEmergencyKitService?: () => Promise<EmergencyKitService>
   syncRuntime?: DesktopSyncRuntime
+  getSyncRuntime?: () => Promise<DesktopSyncRuntime>
   brokerSyncService?: BrokerSyncService
+  getBrokerSyncService?: () => Promise<BrokerSyncService>
   brokerLiveHubService?: BrokerLiveHubService
+  getBrokerLiveHubService?: () => Promise<BrokerLiveHubService>
   backupDrillService?: BackupDrillService
   getBackupDrillService?: () => Promise<BackupDrillService>
   updateCheckService?: UpdateCheckService
@@ -340,6 +341,8 @@ export interface RegisterIpcDependencies {
   agentUndoJournal?: AgentUndoJournal
   uiControlBridge?: UiControlBridge
   safeStorage?: SafeStorageLike | null
+  aiProviderSession?: ElectronSessionLike | null
+  proxyConfigStore?: ProxyConfigStore
   notifier: PrivacyNotifier
   scheduler?: Pick<BackgroundScheduler, 'pause' | 'resume' | 'updateQuoteInterval'> & {
     updateQuoteIntervalSeconds?: (seconds: number) => void
@@ -362,7 +365,8 @@ export interface RegisteredIpcRuntime {
   getOhlcvService: () => OhlcvService
   getDiagnosticsService: () => DiagnosticsService
   getHealthCenterService: () => HealthCenterService
-  getSyncRuntime: () => DesktopSyncRuntime
+  getSyncRuntime: () => DesktopSyncRuntime | null
+  getSyncRuntimeAsync: () => Promise<DesktopSyncRuntime>
   getDecisionWorkbenchService: () => DecisionWorkbenchService
   getQuantService: () => QuantService
   getShortTermDataService: () => ShortTermDataService
@@ -370,15 +374,17 @@ export interface RegisteredIpcRuntime {
   getAppUpdaterService: () => AppUpdaterService | null
   getFundamentalsMacroService: () => FundamentalsMacroService
   getMarketBreadthService: () => MarketBreadthService
-  getSymbolCatalystService: () => SymbolCatalystService
+  getSymbolCatalystService: () => SymbolCatalystService | null
   getCustomStrategyStore: () => CustomStrategyStore | null
-  getBrokerSyncService: () => BrokerSyncService
-  getBrokerLiveHubService: () => BrokerLiveHubService
-  getRedactedWebhookService: () => RedactedWebhookService
+  getBrokerSyncService: () => BrokerSyncService | null
+  getBrokerLiveHubService: () => BrokerLiveHubService | null
+  getRedactedWebhookService: () => RedactedWebhookService | null
   getRuntimeTelemetryHub: () => RuntimeTelemetryHub
   getAgentUndoJournal: () => AgentUndoJournal
   getUiControlBridge: () => UiControlBridge
   getRound5Runtime: () => Round5IpcRuntimeHandle
+  runDueWeeklyPatrol: (nowIso: string) => Promise<void>
+  trimIdleMemory: () => void
   markLedgerMutated: () => void
   createMaintenanceRepo: () => PortfolioMaintenanceRepository
   restoreVerifiedBackupForMcp: (input: {
@@ -448,7 +454,9 @@ function normalizeErrorForGuard(err: unknown): never {
       code === 'IO_ERROR' ||
       code === 'CANCELLED' ||
       code === 'LOCKED' ||
-      code === 'AGENT_TAKEOVER_PAUSED'
+      code === 'AGENT_TAKEOVER_PAUSED' ||
+      code === 'DEMO_MODE_SYNC_BLOCKED' ||
+      code === 'DEMO_MODE_BROKER_BLOCKED'
     ) {
       throw new GuardIpcError(code, err.message)
     }
@@ -586,16 +594,23 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     marketCacheDb: providedMarketCacheDb,
     ohlcvService: providedOhlcvService,
     fundamentalsMacroService: providedFundamentalsMacroService,
-    intelService,
+    intelService: providedIntelService,
+    getIntelService: providedGetIntelService,
     symbolCatalystService: providedSymbolCatalystService,
+    getSymbolCatalystService: providedGetSymbolCatalystService,
     customStrategyStore: providedCustomStrategyStore,
-    ocrService,
-    mcpService,
+    ocrService: providedOcrService,
+    getOcrService: providedGetOcrService,
+    mcpService: providedMcpService,
+    getMcpService: providedGetMcpService,
     emergencyKitService: providedEmergencyKitService,
     getEmergencyKitService: providedGetEmergencyKitService,
     syncRuntime: providedSyncRuntime,
+    getSyncRuntime: providedGetSyncRuntime,
     brokerSyncService: providedBrokerSyncService,
+    getBrokerSyncService: providedGetBrokerSyncService,
     brokerLiveHubService: providedBrokerLiveHubService,
+    getBrokerLiveHubService: providedGetBrokerLiveHubService,
     backupDrillService: providedBackupDrillService,
     getBackupDrillService: providedGetBackupDrillService,
     updateCheckService: providedUpdateCheckService,
@@ -607,6 +622,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     agentUndoJournal: providedAgentUndoJournal,
     uiControlBridge: providedUiControlBridge,
     safeStorage: providedSafeStorage,
+    aiProviderSession,
+    proxyConfigStore,
     notifier,
     scheduler,
     dialogs,
@@ -631,71 +648,269 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       symbol: ev.symbol
     })
   })
-  const brokerSyncService =
-    providedBrokerSyncService ??
-    new BrokerSyncService({
-      securityDir: storagePaths.securityDir,
-      nowProvider
-    })
-  let repositories: DomainRepositories | null = null
-  const brokerLiveHubService =
-    providedBrokerLiveHubService ??
-    new BrokerLiveHubService({
-      securityDir: storagePaths.securityDir,
-      brokerSyncService,
-      getActiveProfile: () => profileManager.getActiveProfile(),
-      getBaseCurrency: () => {
-        try {
-          return repositories?.portfolio.getSettings().baseCurrency ?? 'USD'
-        } catch {
-          return 'USD'
-        }
-      },
-      getFxRatesToBase: () => {
-        const base = (() => {
+  const resolvedSafeStorage: SafeStorageLike | null =
+    providedSafeStorage !== undefined
+      ? providedSafeStorage
+      : (() => {
+          if (!process.versions?.electron) return null
           try {
-            return repositories?.portfolio.getSettings().baseCurrency ?? 'USD'
+            const electronMod =
+              typeof require === 'function'
+                ? (require('electron') as { safeStorage?: SafeStorageLike })
+                : null
+            if (
+              electronMod?.safeStorage &&
+              typeof electronMod.safeStorage.isEncryptionAvailable === 'function'
+            ) {
+              return electronMod.safeStorage
+            }
           } catch {
-            return 'USD' as CurrencyCode
+            // Outside Electron runtime (e.g., Node unit tests)
           }
+          return null
         })()
-        const out: Record<string, number> = { [base]: 1 }
-        try {
-          const liveRates = repositories?.portfolio.getFxRates() ?? []
-          const fxMap = new Map(liveRates.map((r) => [r.pair, r]))
-          for (const cur of ['USD', 'CNY', 'HKD', 'EUR', 'GBP', 'JPY', 'SGD', 'KRW'] as const) {
-            if (cur === base) {
-              out[cur] = 1
-              continue
-            }
-            const micros = resolveFxRateMicros(cur, base, fxMap)
-            if (micros !== null && micros > 0) {
-              out[cur] = micros / FX_SCALE
-            }
-          }
-        } catch {
-          // Use default base rate only
-        }
-        return out
-      },
-      getLocalPositions: () => {
-        try {
-          return (
-            repositories?.portfolio.listPositions({ scope: 'investment' }).map((p) => ({
-              symbol: p.asset.symbol,
-              name: p.asset.name,
-              market: p.asset.market,
-              currency: p.asset.currency,
-              quantityScaled: p.quantityScaled,
-              marketValueBaseMinor: p.marketValueBaseMinor
-            })) ?? []
-          )
-        } catch {
-          return []
-        }
-      },
-      nowProvider
+
+  let repositories: DomainRepositories | null = null
+  let unsubSchwabCallback: (() => void) | null = null
+  let unsubBrokerTradeApproval: (() => void) | null = null
+  let unsubBrokerIbkrReplies: (() => void) | null = null
+
+  let materializedIntelService: IntelService | null = providedIntelService ?? null
+  let pendingIntelLoad: Promise<IntelService> | null = null
+  const getIntelServiceAsync = async (): Promise<IntelService> => {
+    if (materializedIntelService) return materializedIntelService
+    if (!providedGetIntelService) {
+      throw new GuardIpcError('INTERNAL_ERROR', 'Market Intel service is not configured')
+    }
+    if (!pendingIntelLoad) {
+      pendingIntelLoad = providedGetIntelService()
+        .then((svc) => {
+          materializedIntelService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingIntelLoad = null
+        })
+    }
+    return pendingIntelLoad
+  }
+
+  let materializedOcrService: OcrService | null = providedOcrService ?? null
+  let pendingOcrLoad: Promise<OcrService> | null = null
+  const getOcrServiceAsync = async (): Promise<OcrService> => {
+    if (materializedOcrService) return materializedOcrService
+    if (!providedGetOcrService) {
+      throw new GuardIpcError('INTERNAL_ERROR', 'OCR service is not configured')
+    }
+    if (!pendingOcrLoad) {
+      pendingOcrLoad = providedGetOcrService()
+        .then((svc) => {
+          materializedOcrService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingOcrLoad = null
+        })
+    }
+    return pendingOcrLoad
+  }
+
+  let materializedMcpService: McpService | null = providedMcpService ?? null
+  let pendingMcpLoad: Promise<McpService> | null = null
+  const getMcpServiceAsync = async (): Promise<McpService> => {
+    if (materializedMcpService) return materializedMcpService
+    if (!providedGetMcpService) {
+      throw new GuardIpcError('INTERNAL_ERROR', 'Local MCP service is not configured')
+    }
+    if (!pendingMcpLoad) {
+      pendingMcpLoad = providedGetMcpService()
+        .then((svc) => {
+          materializedMcpService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingMcpLoad = null
+        })
+    }
+    return pendingMcpLoad
+  }
+
+  let materializedSymbolCatalystService: SymbolCatalystService | null =
+    providedSymbolCatalystService ?? null
+  let pendingSymbolCatalystLoad: Promise<SymbolCatalystService> | null = null
+  const getSymbolCatalystServiceAsync = async (): Promise<SymbolCatalystService> => {
+    if (materializedSymbolCatalystService) return materializedSymbolCatalystService
+    if (!pendingSymbolCatalystLoad) {
+      pendingSymbolCatalystLoad = (
+        providedGetSymbolCatalystService
+          ? providedGetSymbolCatalystService()
+          : import('../services/intel/symbolCatalystService').then(({ createSymbolCatalystService }) =>
+              createSymbolCatalystService({
+                sessionClient: quoteSessionClient,
+                nowProvider
+              })
+            )
+      )
+        .then((svc) => {
+          materializedSymbolCatalystService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingSymbolCatalystLoad = null
+        })
+    }
+    return pendingSymbolCatalystLoad
+  }
+
+  let materializedBrokerSyncService: BrokerSyncService | null = providedBrokerSyncService ?? null
+  let pendingBrokerSyncLoad: Promise<BrokerSyncService> | null = null
+  const attachBrokerSyncListeners = (svc: BrokerSyncService): void => {
+    unsubSchwabCallback?.()
+    unsubSchwabCallback = svc.onSchwabCallbackCaptured((ev) => {
+      if (!guard.isLocked()) {
+        broadcaster.sendSchwabCallbackEvent?.(ev)
+      }
     })
+  }
+  if (materializedBrokerSyncService) {
+    attachBrokerSyncListeners(materializedBrokerSyncService)
+  }
+  const getBrokerSyncServiceAsync = async (): Promise<BrokerSyncService> => {
+    if (materializedBrokerSyncService) return materializedBrokerSyncService
+    if (!pendingBrokerSyncLoad) {
+      pendingBrokerSyncLoad = (
+        providedGetBrokerSyncService
+          ? providedGetBrokerSyncService()
+          : import('../services/broker/brokerSyncService').then(
+              ({ BrokerSyncService }) =>
+                new BrokerSyncService({
+                  securityDir: storagePaths.securityDir,
+                  safeStorage: resolvedSafeStorage,
+                  nowProvider
+                })
+            )
+      )
+        .then((svc) => {
+          materializedBrokerSyncService = svc
+          attachBrokerSyncListeners(svc)
+          return svc
+        })
+        .finally(() => {
+          pendingBrokerSyncLoad = null
+        })
+    }
+    return pendingBrokerSyncLoad
+  }
+
+  let materializedBrokerLiveHubService: BrokerLiveHubService | null =
+    providedBrokerLiveHubService ?? null
+  let pendingBrokerLiveHubLoad: Promise<BrokerLiveHubService> | null = null
+  const attachBrokerLiveListeners = (svc: BrokerLiveHubService): void => {
+    svc.setTelemetryEmitter?.((ev) => {
+      runtimeTelemetryHub.emit({
+        kind: ev.kind,
+        code: ev.code,
+        source: ev.source,
+        symbol: ev.symbol
+      })
+    })
+    unsubBrokerTradeApproval?.()
+    unsubBrokerTradeApproval = svc.onTradeApprovalRequested((approval) => {
+      if (!guard.isLocked()) {
+        broadcaster.sendBrokerTradeApprovalRequested?.(approval)
+      }
+    })
+    unsubBrokerIbkrReplies?.()
+    unsubBrokerIbkrReplies =
+      svc.onPendingIbkrRepliesUpdated?.((replies) => {
+        if (!guard.isLocked()) {
+          broadcaster.sendBrokerIbkrRepliesUpdated?.(replies)
+        }
+      }) ?? null
+  }
+  if (materializedBrokerLiveHubService) {
+    attachBrokerLiveListeners(materializedBrokerLiveHubService)
+  }
+  const getBrokerLiveHubServiceAsync = async (): Promise<BrokerLiveHubService> => {
+    if (materializedBrokerLiveHubService) return materializedBrokerLiveHubService
+    if (!pendingBrokerLiveHubLoad) {
+      pendingBrokerLiveHubLoad = (
+        providedGetBrokerLiveHubService
+          ? providedGetBrokerLiveHubService()
+          : Promise.all([
+              getBrokerSyncServiceAsync(),
+              import('../services/broker/brokerLiveHubService')
+            ]).then(
+              ([brokerSyncSvc, { BrokerLiveHubService }]) =>
+                new BrokerLiveHubService({
+                  securityDir: storagePaths.securityDir,
+                  brokerSyncService: brokerSyncSvc,
+                  getActiveProfile: () => profileManager.getActiveProfile(),
+                  getBaseCurrency: () => {
+                    try {
+                      return repositories?.portfolio.getSettings().baseCurrency ?? 'USD'
+                    } catch {
+                      return 'USD'
+                    }
+                  },
+                  getFxRatesToBase: () => {
+                    const base = (() => {
+                      try {
+                        return repositories?.portfolio.getSettings().baseCurrency ?? 'USD'
+                      } catch {
+                        return 'USD' as CurrencyCode
+                      }
+                    })()
+                    const out: Record<string, number> = { [base]: 1 }
+                    try {
+                      const liveRates = repositories?.portfolio.getFxRates() ?? []
+                      const fxMap = new Map(liveRates.map((r) => [r.pair, r]))
+                      for (const cur of ['USD', 'CNY', 'HKD', 'EUR', 'GBP', 'JPY', 'SGD', 'KRW'] as const) {
+                        if (cur === base) {
+                          out[cur] = 1
+                          continue
+                        }
+                        const micros = resolveFxRateMicros(cur, base, fxMap)
+                        if (micros !== null && micros > 0) {
+                          out[cur] = micros / FX_SCALE
+                        }
+                      }
+                    } catch {
+                      // Use default base rate only
+                    }
+                    return out
+                  },
+                  getLocalPositions: () => {
+                    try {
+                      return (
+                        repositories?.portfolio.listPositions({ scope: 'investment' }).map((p) => ({
+                          symbol: p.asset.symbol,
+                          name: p.asset.name,
+                          market: p.asset.market,
+                          currency: p.asset.currency,
+                          quantityScaled: p.quantityScaled,
+                          marketValueBaseMinor: p.marketValueBaseMinor
+                        })) ?? []
+                      )
+                    } catch {
+                      return []
+                    }
+                  },
+                  nowProvider
+                })
+            )
+      )
+        .then((svc) => {
+          materializedBrokerLiveHubService = svc
+          attachBrokerLiveListeners(svc)
+          return svc
+        })
+        .finally(() => {
+          pendingBrokerLiveHubLoad = null
+        })
+    }
+    return pendingBrokerLiveHubLoad
+  }
   const locales = deps.localeService ?? new LocaleService({
     userDataDir: storagePaths.userDataDir,
     systemLocale: 'zh-CN'
@@ -747,14 +962,14 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         // Ignore already-aborted controllers
       }
     }
-    intelService?.abortAllInFlight()
-    symbolCatalystService.abortAllInFlight()
+    materializedIntelService?.abortAllInFlight()
+    materializedSymbolCatalystService?.abortAllInFlight()
     if (!options?.skipSyncMirrorAbort) {
-      syncRuntime.onDeviceLockedOrSleep()
+      materializedSyncRuntime?.onDeviceLockedOrSleep()
     }
-    brokerSyncService.abortAllInFlight()
-    brokerSyncService.invalidatePreviews()
-    brokerLiveHubService.abortAllInFlight()
+    materializedBrokerSyncService?.abortAllInFlight()
+    materializedBrokerSyncService?.invalidatePreviews()
+    materializedBrokerLiveHubService?.abortAllInFlight()
     localAgentService.cancelRun()
     materializedBackupDrillService?.clearSelectionTokens()
   }
@@ -778,9 +993,11 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   const markLedgerMutated = (): void => {
     ledgerMutationRevision += 1
     clearPortfolioCsvPreviewTokens()
-    brokerSyncService.invalidatePreviews()
+    materializedBrokerSyncService?.invalidatePreviews()
     invalidateExtraPreviews()
-    syncRuntime.notifyLocalLedgerMutated()
+    if (!profileManager.isDemoSandboxActive()) {
+      materializedSyncRuntime?.notifyLocalLedgerMutated()
+    }
   }
 
   const assertNotFutureActualDate = (isoDate: string, fieldLabel: string): void => {
@@ -809,48 +1026,74 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     const targets: Array<{ name: string; apply: () => Promise<void> }> = [
       { name: 'quote', apply: () => quoteSessionClient.applyProxyConfig(proxy) }
     ]
-    if (intelService) {
-      const svc = intelService
+    if (aiProviderSession) {
+      const ses = aiProviderSession
+      targets.push({
+        name: 'aiProvider',
+        apply: async () => {
+          await ses.closeAllConnections()
+          await ses.setProxy(toElectronProxyConfig(proxy))
+        }
+      })
+    }
+    if (materializedIntelService) {
+      const svc = materializedIntelService
       targets.push({ name: 'intel', apply: () => svc.updateProxyConfig(proxy) })
     }
-    targets.push({
-      name: 'symbolCatalyst',
-      apply: () => symbolCatalystService.updateProxyConfig(proxy)
-    })
-    if (ocrService) {
-      const svc = ocrService
+    if (materializedSymbolCatalystService) {
+      const svc = materializedSymbolCatalystService
+      targets.push({ name: 'symbolCatalyst', apply: () => svc.updateProxyConfig(proxy) })
+    }
+    if (materializedOcrService) {
+      const svc = materializedOcrService
       targets.push({ name: 'ocr', apply: () => svc.updateProxyConfig(proxy) })
     }
-    targets.push({ name: 'sync', apply: () => syncRuntime.updateProxyConfig(proxy) })
-    targets.push({ name: 'brokerSync', apply: () => brokerSyncService.updateProxyConfig(proxy) })
+    if (materializedSyncRuntime) {
+      const svc = materializedSyncRuntime
+      targets.push({ name: 'sync', apply: () => svc.updateProxyConfig(proxy) })
+    }
+    if (materializedBrokerSyncService) {
+      const svc = materializedBrokerSyncService
+      targets.push({ name: 'brokerSync', apply: () => svc.updateProxyConfig(proxy) })
+    }
 
+    const storeResult = proxyConfigStore ? await proxyConfigStore.applyAll(proxy) : { ok: true, failedTargets: [] }
     const results = await Promise.allSettled(targets.map((t) => t.apply()))
-    const failedNames: string[] = []
+    const failedNames: string[] = [...storeResult.failedTargets]
     for (let i = 0; i < results.length; i += 1) {
-      if (results[i].status === 'rejected') {
+      if (results[i].status === 'rejected' && !failedNames.includes(targets[i].name)) {
         failedNames.push(targets[i].name)
       }
     }
 
     if (failedNames.length === 0) {
       proxyOutageBlocked = false
-      ocrService?.setProxyOutageBlocked(false)
-      syncRuntime.setProxyOutageBlocked(false)
+      proxyConfigStore?.markOutageBlocked(false)
+      materializedOcrService?.setProxyOutageBlocked(false)
+      materializedSyncRuntime?.setProxyOutageBlocked(false)
       return
     }
 
     // Fail-closed: partial proxy update across Electron sessions must NEVER leave mixed proxy state!
     // Block all outbound network traffic and invalidate session proxy readiness until a clean update succeeds.
     proxyOutageBlocked = true
-    ocrService?.setProxyOutageBlocked(true)
-    syncRuntime.setProxyOutageBlocked(true)
+    proxyConfigStore?.markOutageBlocked(true)
+    materializedOcrService?.setProxyOutageBlocked(true)
+    materializedSyncRuntime?.setProxyOutageBlocked(true)
     abortActiveQuoteBatches({ skipSyncMirrorAbort: opts?.skipSyncMirrorAbort })
     const invalidProxy: ProxyConfig = { mode: 'custom', protocol: 'http', host: '', port: 0 }
     await Promise.allSettled([
       quoteSessionClient.applyProxyConfig(invalidProxy),
-      ...(intelService ? [intelService.updateProxyConfig(invalidProxy)] : []),
-      symbolCatalystService.updateProxyConfig(invalidProxy),
-      brokerSyncService.updateProxyConfig(invalidProxy)
+      ...(aiProviderSession
+        ? [aiProviderSession.setProxy(toElectronProxyConfig(invalidProxy))]
+        : []),
+      ...(materializedIntelService ? [materializedIntelService.updateProxyConfig(invalidProxy)] : []),
+      ...(materializedSymbolCatalystService
+        ? [materializedSymbolCatalystService.updateProxyConfig(invalidProxy)]
+        : []),
+      ...(materializedBrokerSyncService
+        ? [materializedBrokerSyncService.updateProxyConfig(invalidProxy)]
+        : [])
     ])
     onSafeLog?.('proxy_apply_partial_failure_blocked', failedNames.join(','))
 
@@ -862,26 +1105,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     }
   }
 
-  const requireIntelService = (): IntelService => {
-    if (!intelService) {
-      throw new GuardIpcError('INTERNAL_ERROR', 'Market Intel service is not configured')
-    }
-    return intelService
-  }
-
-  const requireOcrService = (): OcrService => {
-    if (!ocrService) {
-      throw new GuardIpcError('INTERNAL_ERROR', 'OCR service is not configured')
-    }
-    return ocrService
-  }
-
-  const requireMcpService = (): McpService => {
-    if (!mcpService) {
-      throw new GuardIpcError('INTERNAL_ERROR', 'Local MCP service is not configured')
-    }
-    return mcpService
-  }
+  const requireIntelService = (): Promise<IntelService> => getIntelServiceAsync()
+  const requireOcrService = (): Promise<OcrService> => getOcrServiceAsync()
+  const requireMcpService = (): Promise<McpService> => getMcpServiceAsync()
 
   let materializedEmergencyKitService: EmergencyKitService | null =
     providedEmergencyKitService ?? null
@@ -907,49 +1133,97 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     return pendingEmergencyKitLoad
   }
 
-  const syncRuntime: DesktopSyncRuntime =
-    providedSyncRuntime ??
-    new DesktopSyncRuntime({
-      securityDir: storagePaths.securityDir,
-      storagePaths,
-      safeStorage: providedSafeStorage ?? null,
-      getEngine: () => profileManager.getCurrentEngine(),
-      isLocked: () => guard.isLocked(),
-      isDbReadOnly: () => guard.getDbHealth() !== 'healthy' || guard.getWriteGate() !== 'open',
-      nowProvider,
-      onSafeLog,
-      openExternalUrl
+  let materializedSyncRuntime: DesktopSyncRuntime | null = providedSyncRuntime ?? null
+  let pendingSyncRuntimeLoad: Promise<DesktopSyncRuntime> | null = null
+  const attachSyncRuntimeHooks = (rt: DesktopSyncRuntime): void => {
+    rt.setTelemetryEmitter?.((ev) => {
+      runtimeTelemetryHub.emit({
+        kind: ev.kind,
+        code: ev.code,
+        source: ev.source,
+        count: ev.count
+      })
     })
-  syncRuntime.setTelemetryEmitter?.((ev) => {
-    runtimeTelemetryHub.emit({
-      kind: ev.kind,
-      code: ev.code,
-      source: ev.source,
-      count: ev.count
+    rt.setOnStateMaterialized(() => {
+      repositories?.portfolio.invalidateReadCache()
+      ledgerMutationRevision += 1
+      clearPortfolioCsvPreviewTokens()
+      materializedBrokerSyncService?.invalidatePreviews()
+      invalidateExtraPreviews()
+      broadcaster.sendQuotesUpdated({
+        refreshedAt: nowProvider().toISOString(),
+        updatedCount: 0,
+        failedCount: 0,
+        fxUpdatedCount: 0,
+        offlineMode: false,
+        proxyMode: 'system',
+        errors: [],
+        ledgerGeneration: guard.getLedgerGeneration()
+      })
     })
-  })
-  brokerLiveHubService.setTelemetryEmitter?.((ev) => {
-    runtimeTelemetryHub.emit({
-      kind: ev.kind,
-      code: ev.code,
-      source: ev.source,
-      symbol: ev.symbol
-    })
-  })
+    if (repositories && !profileManager.isDemoSandboxActive()) {
+      try {
+        const bundle = rt.getBundle()
+        if (bundle?.outboxWriter) {
+          repositories.portfolio.setSyncOutboxWriter(bundle.outboxWriter)
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+  if (materializedSyncRuntime) {
+    attachSyncRuntimeHooks(materializedSyncRuntime)
+  }
+  const getSyncRuntimeAsync = async (): Promise<DesktopSyncRuntime> => {
+    if (materializedSyncRuntime) return materializedSyncRuntime
+    if (!pendingSyncRuntimeLoad) {
+      pendingSyncRuntimeLoad = (
+        providedGetSyncRuntime
+          ? providedGetSyncRuntime()
+          : import('./syncRuntimeBridge').then(
+              ({ DesktopSyncRuntime }) =>
+                new DesktopSyncRuntime({
+                  securityDir: storagePaths.securityDir,
+                  storagePaths,
+                  safeStorage: resolvedSafeStorage,
+                  getEngine: () => profileManager.getCurrentEngine(),
+                  isLocked: () => guard.isLocked(),
+                  isDbReadOnly: () =>
+                    guard.getDbHealth() !== 'healthy' || guard.getWriteGate() !== 'open',
+                  isDemoMode: () => profileManager.isDemoSandboxActive(),
+                  nowProvider,
+                  onSafeLog,
+                  openExternalUrl
+                })
+            )
+      )
+        .then((rt) => {
+          materializedSyncRuntime = rt
+          attachSyncRuntimeHooks(rt)
+          return rt
+        })
+        .finally(() => {
+          pendingSyncRuntimeLoad = null
+        })
+    }
+    return pendingSyncRuntimeLoad
+  }
 
   const revokeAllCsvSessions = (): void => {
     clearPortfolioCsvSessions()
-    brokerSyncService.invalidatePreviews()
+    materializedBrokerSyncService?.invalidatePreviews()
     invalidateExtraPreviews()
     ledgerMutationRevision += 1
   }
 
   // v0.11 Independent rebuildable OHLCV & trading-calendar cache (<userData>/cache/market-cache.db)
+  // Lazily opened on first market/OHLCV access so startup stays non-blocking.
   const ownedMarketCacheDb = providedMarketCacheDb
     ? null
     : new MarketCacheDb(
         storagePaths.marketCacheDbPath ?? path.join(storagePaths.userDataDir, 'cache', 'market-cache.db'),
-        { nowProvider }
+        { nowProvider, lazyOpen: true }
       )
   const marketCacheDb = providedMarketCacheDb ?? ownedMarketCacheDb!
   const ohlcvService =
@@ -967,12 +1241,6 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   const fundamentalsMacroService =
     providedFundamentalsMacroService ??
     new FundamentalsMacroService({
-      sessionClient: quoteSessionClient,
-      nowProvider
-    })
-  const symbolCatalystService =
-    providedSymbolCatalystService ??
-    createSymbolCatalystService({
       sessionClient: quoteSessionClient,
       nowProvider
     })
@@ -1064,51 +1332,58 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     })
     repositories.portfolio.agentResearch.setMarketCache(marketCacheDb)
     realtimeTranslationService.setCacheStore(createSqliteTranslationCache(engine))
+    // Lazily wire AI translation bridge only if user has enabled agent enhancements (avoid eager module load on cold boot)
     try {
-      new AgentFeatureEnhancementService({
-        engine,
-        translationService: realtimeTranslationService,
-        nowProvider,
-        ollamaConfigProvider: {
-          getOllamaSettings: () => {
-            const cfg = localAgentService.getConfig()
-            return {
-              baseUrl: cfg.ollamaBaseUrl,
-              model: cfg.ollamaModel ?? cfg.defaultModelOverride ?? null,
-              timeoutSeconds: cfg.timeoutSeconds
-            }
-          }
-        }
-      }).syncTranslationBridge()
+      const enhRow = engine.get<{ value_json: string }>(
+        'SELECT value_json FROM local_preferences WHERE key = ?',
+        'agent.feature_enhancements.v1'
+      )
+      if (enhRow?.value_json) {
+        void import('../services/agent/agentFeatureEnhancementService')
+          .then(({ AgentFeatureEnhancementService }) => {
+            if (profileManager.getCurrentEngine() !== engine) return
+            new AgentFeatureEnhancementService({
+              engine,
+              translationService: realtimeTranslationService,
+              nowProvider,
+              ollamaConfigProvider: {
+                getOllamaSettings: () => {
+                  const cfg = localAgentService.getConfig()
+                  return {
+                    baseUrl: cfg.ollamaBaseUrl,
+                    model: cfg.ollamaModel ?? cfg.defaultModelOverride ?? null,
+                    timeoutSeconds: cfg.timeoutSeconds
+                  }
+                }
+              }
+            }).syncTranslationBridge()
+          })
+          .catch(() => {
+            realtimeTranslationService.setAiTranslate(null)
+          })
+      }
     } catch {
       realtimeTranslationService.setAiTranslate(null)
     }
-    // P0-17 / A20: Wire normal-UI PortfolioRepository writes directly into signed sync outbox,
-    // and invalidate read cache + notify renderer immediately when remote peer operations materialize.
-    try {
-      const syncBundle = syncRuntime.getBundle()
-      if (syncBundle?.outboxWriter) {
-        repositories.portfolio.setSyncOutboxWriter(syncBundle.outboxWriter)
+    // P0-17 / A20: Wire normal-UI PortfolioRepository writes directly into signed sync outbox ONLY when not in demo mode!
+    if (!profileManager.isDemoSandboxActive()) {
+      const attachOutbox = (rt: DesktopSyncRuntime): void => {
+        try {
+          if (profileManager.getCurrentEngine() !== engine) return
+          const syncBundle = rt.getBundle()
+          if (syncBundle?.outboxWriter && repositories) {
+            repositories.portfolio.setSyncOutboxWriter(syncBundle.outboxWriter)
+          }
+          attachSyncRuntimeHooks(rt)
+        } catch {
+          onSafeLog?.('sync_outbox_attach_deferred', 'WARN')
+        }
       }
-      syncRuntime.setOnStateMaterialized(() => {
-        repositories?.portfolio.invalidateReadCache()
-        ledgerMutationRevision += 1
-        clearPortfolioCsvPreviewTokens()
-        brokerSyncService.invalidatePreviews()
-        invalidateExtraPreviews()
-        broadcaster.sendQuotesUpdated({
-          refreshedAt: nowProvider().toISOString(),
-          updatedCount: 0,
-          failedCount: 0,
-          fxUpdatedCount: 0,
-          offlineMode: false,
-          proxyMode: 'system',
-          errors: [],
-          ledgerGeneration: guard.getLedgerGeneration()
-        })
-      })
-    } catch {
-      onSafeLog?.('sync_outbox_attach_deferred', 'WARN')
+      if (materializedSyncRuntime) {
+        attachOutbox(materializedSyncRuntime)
+      } else if (fs.existsSync(path.join(storagePaths.securityDir, 'sync-v1-config.json'))) {
+        void getSyncRuntimeAsync().then(attachOutbox).catch(() => undefined)
+      }
     }
     return repositories
   }
@@ -1391,6 +1666,16 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     createLocalAgentService({
       securityDir: storagePaths.securityDir,
       tempRootDir: (profile) => getProfileStagingDir(storagePaths, profile),
+      safeStorage: resolvedSafeStorage,
+      apiKeyFetchImpl: async (url, init) => {
+        if (proxyOutageBlocked || proxyConfigStore?.isOutageBlocked()) {
+          throw new Error('PROXY_UNREACHABLE: Direct API Key blocked while proxy outage is latched')
+        }
+        if (aiProviderSession && typeof aiProviderSession.fetch === 'function') {
+          return aiProviderSession.fetch(url, init)
+        }
+        return fetch(url, init)
+      },
       now: nowProvider,
       captureRunContext: (runId) => ({
         runId,
@@ -1405,8 +1690,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         const agentContextRepos = {
           ...repos,
           ohlcvService,
-          brokerLiveHubService,
-          brokerSyncService
+          brokerLiveHubService: materializedBrokerLiveHubService ?? undefined,
+          brokerSyncService: materializedBrokerSyncService ?? undefined
         }
         const { result: built, scopeBinding } = buildAgentContextPackWithScopeMeta(
           agentContextRepos,
@@ -1875,6 +2160,24 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         for (const [refKey, targetKey] of promptRefToHash.entries()) {
           if (targetKey === oldest) promptRefToHash.delete(refKey)
         }
+        // Prune orphaned visible/opaque token sets when capacity evicts old prompt bindings
+        const activeOpaqueKeys = new Set<string>()
+        for (const [bKey, b] of promptScopeBindings.entries()) {
+          const prefix = bKey.split(':', 1)[0] + ':'
+          for (const tok of Object.keys(b.reverseSymbolMap)) {
+            activeOpaqueKeys.add(`${prefix}${tok.trim().toUpperCase()}`)
+          }
+        }
+        for (const key of Array.from(sessionOpaqueTokens)) {
+          if (!activeOpaqueKeys.has(key)) sessionOpaqueTokens.delete(key)
+        }
+        if (sessionVisibleTokenTargets.size > MAX_PROMPT_SCOPE_BINDINGS * 8) {
+          for (const key of Array.from(sessionVisibleTokenTargets.keys())) {
+            if (!activeOpaqueKeys.has(key)) {
+              sessionVisibleTokenTargets.delete(key)
+            }
+          }
+        }
       } else break
     }
   }
@@ -1897,10 +2200,10 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       promptRefToHash.clear()
       sessionVisibleTokenTargets.clear()
       sessionOpaqueTokens.clear()
-      mcpService?.revokeAllInFlight('app_locked')
-      mcpService?.invalidateTokensOnContextChange?.('lock')
-      brokerLiveHubService.revokeAllPendingApprovals('app_locked')
-      syncRuntime.onDeviceLockedOrSleep()
+      materializedMcpService?.revokeAllInFlight('app_locked')
+      materializedMcpService?.invalidateTokensOnContextChange?.('lock')
+      materializedBrokerLiveHubService?.revokeAllPendingApprovals('app_locked')
+      materializedSyncRuntime?.onDeviceLockedOrSleep()
       uiControlBridge.resetOnLock()
     }
     broadcaster.sendLockStateChanged(status)
@@ -1932,21 +2235,6 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   const unsubAgentStream = localAgentService.subscribeStreamEvents((ev) => {
     if (!guard.isLocked()) {
       broadcaster.sendAgentStreamEvent?.(ev)
-    }
-  })
-  const unsubSchwabCallback = brokerSyncService.onSchwabCallbackCaptured((ev) => {
-    if (!guard.isLocked()) {
-      broadcaster.sendSchwabCallbackEvent?.(ev)
-    }
-  })
-  const unsubBrokerTradeApproval = brokerLiveHubService.onTradeApprovalRequested((approval) => {
-    if (!guard.isLocked()) {
-      broadcaster.sendBrokerTradeApprovalRequested?.(approval)
-    }
-  })
-  const unsubBrokerIbkrReplies = brokerLiveHubService.onPendingIbkrRepliesUpdated?.((replies) => {
-    if (!guard.isLocked()) {
-      broadcaster.sendBrokerIbkrRepliesUpdated?.(replies)
     }
   })
 
@@ -2147,7 +2435,11 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
           'Broker live order lock can only be unlocked through the dedicated broker lock flow.'
         )
       }
-      brokerLiveHubService.setReadOnlyLock({ readOnlyLock: true })
+      if (materializedBrokerLiveHubService) {
+        materializedBrokerLiveHubService.setReadOnlyLock({ readOnlyLock: true })
+      } else {
+        ;(await getBrokerLiveHubServiceAsync()).setReadOnlyLock({ readOnlyLock: true })
+      }
       effectivePatch.brokerReadOnlyLock = true
     }
     const repos = requireRepos()
@@ -2193,9 +2485,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
           abortActiveQuoteBatches()
           revokeAllCsvSessions()
-          syncRuntime.onDatabaseContextChanged()
-          brokerLiveHubService.revokeAllPendingApprovals('profile_switch')
-          mcpService?.invalidateTokensOnContextChange?.('profile_switch')
+          materializedSyncRuntime?.onDatabaseContextChanged()
+          materializedBrokerLiveHubService?.revokeAllPendingApprovals('profile_switch')
+          materializedMcpService?.invalidateTokensOnContextChange?.('profile_switch')
           const openRes = profileManager.switchProfile(targetProfile, { locale: locale() })
           guard.setDbHealth(openRes.health.state)
 
@@ -2255,9 +2547,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
           abortActiveQuoteBatches()
           revokeAllCsvSessions()
-          syncRuntime.onDatabaseContextChanged()
-          brokerLiveHubService.revokeAllPendingApprovals('demo_reset')
-          mcpService?.invalidateTokensOnContextChange?.('profile_switch')
+          materializedSyncRuntime?.onDatabaseContextChanged()
+          materializedBrokerLiveHubService?.revokeAllPendingApprovals('demo_reset')
+          materializedMcpService?.invalidateTokensOnContextChange?.('profile_switch')
           const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
           const openRes = profileManager.resetDemoProfile({ demoAnchorDate: todayIso, locale: locale() })
           guard.setDbHealth(openRes.health.state)
@@ -2347,10 +2639,11 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     dialogs,
     broadcaster,
     scheduler,
-    mcpService,
+    mcpService: materializedMcpService ?? undefined,
     requireMcpService,
+    getMcpServiceIfLoaded: () => materializedMcpService,
     getEmergencyKitService,
-    syncRuntime,
+    getSyncRuntime: getSyncRuntimeAsync,
     getBackupDrillService,
     readLastBackupDrill,
     getAppUpdaterService: getAppUpdaterServiceAsync,
@@ -2406,8 +2699,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         return 'public'
       }
     },
-    fetcher: (provider, symbols) =>
-      brokerLiveHubService.getBrokerLiveQuotes({ provider, symbols })
+    fetcher: async (provider, symbols) =>
+      (await getBrokerLiveHubServiceAsync()).getBrokerLiveQuotes({ provider, symbols })
   })
 
   let getActiveMarketDataSourcePreference: () => MarketDataSourcePreference = () => 'auto'
@@ -2433,7 +2726,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     locale,
     isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed,
     isProxyOutageBlocked: () => proxyOutageBlocked,
-    brokerPriceHistoryFetcher: (input) => brokerLiveHubService.getPriceHistory(input),
+    brokerPriceHistoryFetcher: async (input) =>
+      (await getBrokerLiveHubServiceAsync()).getPriceHistory(input),
     cacheDir: storagePaths.cacheDir,
     getMarketDataSourcePreference: () => getActiveMarketDataSourcePreference()
   })
@@ -2463,7 +2757,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getStoragePaths: () => storagePaths,
     getQuoteService: () => quoteService,
     getAgentService: () => localAgentService,
-    getMcpService: () => mcpService ?? null,
+    getMcpService: () => materializedMcpService ?? null,
     testProxy: (cfg) => quoteSessionClient.testProxy(cfg),
     nowProvider
   })
@@ -2475,7 +2769,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       storagePaths,
       getActiveProfile: () => profileManager.getActiveProfile(),
       getDbHealth: () => profileManager.getCurrentHealth(),
-      getPendingSyncConflictCount: () => syncRuntime.getPendingConflictCount(),
+      getPendingSyncConflictCount: () => materializedSyncRuntime?.getPendingConflictCount() ?? 0,
       nowProvider
     })
   )
@@ -2504,55 +2798,51 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getAutoExecutionService: () => getProfileExecutionService(profileManager.getActiveProfile()),
     fundamentalsMacroService,
     marketBreadthService,
-    symbolCatalystService,
+    getSymbolCatalystService: getSymbolCatalystServiceAsync,
     realtimeTranslationService,
     isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed,
     getCustomStrategyStore,
-    brokerSyncService,
+    getBrokerSyncService: getBrokerSyncServiceAsync,
+    isDemoSandboxActive: () => profileManager.isDemoSandboxActive(),
     broadcaster,
     dialogs,
     localAgentService,
     onBrokerSyncConfigUpdated: (provider) => {
-      brokerLiveHubService.revokeAllPendingApprovals(`broker_sync_config_updated_${provider}`)
+      materializedBrokerLiveHubService?.revokeAllPendingApprovals(`broker_sync_config_updated_${provider}`)
     },
     onSafeLog
   })
 
-  const resolvedSafeStorage: SafeStorageLike | null =
-    providedSafeStorage !== undefined
-      ? providedSafeStorage
-      : (() => {
-          if (!process.versions?.electron) return null
-          try {
-            const electronMod =
-              typeof require === 'function'
-                ? (require('electron') as { safeStorage?: SafeStorageLike })
-                : null
-            if (
-              electronMod?.safeStorage &&
-              typeof electronMod.safeStorage.isEncryptionAvailable === 'function'
-            ) {
-              return electronMod.safeStorage
-            }
-          } catch {
-            // Outside Electron runtime (e.g., Node unit tests)
-          }
-          return null
-        })()
-
-  const redactedWebhookService: RedactedWebhookService =
-    providedRedactedWebhookService ??
-    createRedactedWebhookService({
-      securityDir: storagePaths.securityDir,
-      safeStorage: resolvedSafeStorage,
-      nowProvider,
-      getForbiddenAccountNames: () =>
-        repositories
-          ? repositories.portfolio
-              .listAccounts({ includeArchived: true })
-              .flatMap((a) => [a.name, a.institution].filter((s): s is string => Boolean(s && s.trim())))
-          : []
-    })
+  let materializedRedactedWebhookService: RedactedWebhookService | null =
+    providedRedactedWebhookService ?? null
+  let pendingRedactedWebhookLoad: Promise<RedactedWebhookService> | null = null
+  const getRedactedWebhookServiceAsync = async (): Promise<RedactedWebhookService> => {
+    if (materializedRedactedWebhookService) return materializedRedactedWebhookService
+    if (!pendingRedactedWebhookLoad) {
+      pendingRedactedWebhookLoad = import('../services/agent/redactedWebhookService')
+        .then(({ createRedactedWebhookService }) => {
+          const svc = createRedactedWebhookService({
+            securityDir: storagePaths.securityDir,
+            safeStorage: resolvedSafeStorage,
+            nowProvider,
+            getForbiddenAccountNames: () =>
+              repositories
+                ? repositories.portfolio
+                    .listAccounts({ includeArchived: true })
+                    .flatMap((a) =>
+                      [a.name, a.institution].filter((s): s is string => Boolean(s && s.trim()))
+                    )
+                : []
+          })
+          materializedRedactedWebhookService = svc
+          return svc
+        })
+        .finally(() => {
+          pendingRedactedWebhookLoad = null
+        })
+    }
+    return pendingRedactedWebhookLoad
+  }
 
   registerWealthPlannerIpcHandlers({
     register,
@@ -2579,7 +2869,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     markLedgerMutated,
     assertNotFutureActualDate,
     localAgentService,
-    redactedWebhookService,
+    getRedactedWebhookService: getRedactedWebhookServiceAsync,
     realtimeTranslationService,
     nowProvider,
     onSafeLog
@@ -2625,7 +2915,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
   registerBrokerLiveIpcHandlers({
     register,
-    brokerLiveHubService,
+    getBrokerLiveHubService: getBrokerLiveHubServiceAsync,
+    isDemoSandboxActive: () => profileManager.isDemoSandboxActive(),
     onSafeLog
   })
 
@@ -2635,7 +2926,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     profileManager,
     writeGateBridge,
     requireHealthyEngine,
-    syncRuntime,
+    getSyncRuntime: getSyncRuntimeAsync,
     markLedgerMutated,
     assertProxyHealthyForOutbound,
     dialogText,
@@ -2845,7 +3136,13 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   register(
     GILDSTEP_MARKET_CHANNELS.BROKER_LIVE_SET_READ_ONLY_LOCK,
     { allowWhenDbUnhealthy: true },
-    (payload) => {
+    async (payload) => {
+      if (profileManager.isDemoSandboxActive()) {
+        throw new GuardIpcError(
+          'DEMO_MODE_BROKER_BLOCKED',
+          'Broker live connections and lock controls are disabled while in Demo Sandbox Mode.'
+        )
+      }
       const parsed = updateBrokerReadOnlyLockSchema.parse(payload)
       if (typeof parsed.acknowledgePendingCheckId === 'string' && parsed.acknowledgePendingCheckId.trim()) {
         if (guard.isPrivacyBlurred()) {
@@ -2855,7 +3152,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
           )
         }
       }
-      const updated = brokerLiveHubService.setReadOnlyLock(parsed)
+      const updated = (await getBrokerLiveHubServiceAsync()).setReadOnlyLock(parsed)
       if (repositories) {
         try {
           repositories.portfolio.updateSettings({ brokerReadOnlyLock: updated.readOnlyLock })
@@ -2872,8 +3169,14 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     GILDSTEP_MARKET_CHANNELS.BROKER_LIVE_GET_PRICE_HISTORY,
     {},
     async (payload) => {
+      if (profileManager.isDemoSandboxActive()) {
+        throw new GuardIpcError(
+          'DEMO_MODE_BROKER_BLOCKED',
+          'Broker live price history is disabled while in Demo Sandbox Mode.'
+        )
+      }
       const parsed = getBrokerPriceHistorySchema.parse(payload)
-      return brokerLiveHubService.getPriceHistory(parsed)
+      return (await getBrokerLiveHubServiceAsync()).getPriceHistory(parsed)
     }
   )
 
@@ -2887,6 +3190,41 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     openExternalUrl: deps.openExternalUrl,
     isNetworkAllowed: () => !proxyOutageBlocked,
     nowProvider
+  })
+
+  // Register v1.4.0 Deep Analytics, Direct API Key, Weekly Patrol Brief, NL Quick Entry, Demo Sandbox, CSV Templates, Strategy Tags & S3/Cloud Sync
+  const v14Handle = registerV14IpcHandlers({
+    register,
+    storagePaths,
+    guard,
+    profileManager,
+    requireRepos,
+    getRepositories: () => repositories,
+    rebuildRepositories,
+    getLocalAgentService: () => localAgentService,
+    getSyncRuntime: getSyncRuntimeAsync,
+    getSyncRuntimeIfLoaded: () => materializedSyncRuntime,
+    quoteSessionClient,
+    getUpcomingEarnings: () =>
+      round5Runtime
+        .getCachedUsTop50Earnings()
+        .map((e) => ({
+          symbol: e.symbol,
+          reportDate: e.earningsDate,
+          companyName: e.companyName ?? undefined
+        }))
+        .filter((e) => Boolean(e.reportDate)),
+    getLocale: locale,
+    markLedgerMutated,
+    revokeAllCsvSessions,
+    abortActiveTasks: () => abortActiveQuoteBatches(),
+    runExclusiveDbLifecycle,
+    getDbHealthStatus,
+    broadcaster,
+    assertProxyHealthyForOutbound,
+    isNetworkAllowed: () => !proxyOutageBlocked,
+    nowProvider,
+    onSafeLog
   })
 
   getActiveMarketDataSourcePreference = () => round5Runtime.getMarketDataSourcePreference()
@@ -3034,7 +3372,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getOhlcvService: () => ohlcvService,
     getDiagnosticsService: () => diagnosticsService,
     getHealthCenterService: () => healthCenterService,
-    getSyncRuntime: () => syncRuntime,
+    getSyncRuntime: () => materializedSyncRuntime,
+    getSyncRuntimeAsync,
     getDecisionWorkbenchService: () => decisionWorkbenchService,
     getQuantService: () => quantService,
     getShortTermDataService: () => shortTermDataService,
@@ -3042,15 +3381,41 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getAppUpdaterService: () => materializedAppUpdaterService,
     getFundamentalsMacroService: () => fundamentalsMacroService,
     getMarketBreadthService: () => marketBreadthService,
-    getSymbolCatalystService: () => symbolCatalystService,
+    getSymbolCatalystService: () => materializedSymbolCatalystService,
     getCustomStrategyStore: () => materializedCustomStrategyStore,
-    getBrokerSyncService: () => brokerSyncService,
-    getBrokerLiveHubService: () => brokerLiveHubService,
-    getRedactedWebhookService: () => redactedWebhookService,
+    getBrokerSyncService: () => materializedBrokerSyncService,
+    getBrokerLiveHubService: () => materializedBrokerLiveHubService,
+    getRedactedWebhookService: () => materializedRedactedWebhookService,
     getRuntimeTelemetryHub: () => runtimeTelemetryHub,
     getAgentUndoJournal: () => agentUndoJournal,
     getUiControlBridge: () => uiControlBridge,
     getRound5Runtime: () => round5Runtime,
+    runDueWeeklyPatrol: async (nowIso: string) => {
+      if (profileManager.isDemoSandboxActive() || guard.isLocked()) return
+      const svc = await v14Handle.getWeeklyBriefService()
+      const atDate = new Date(nowIso)
+      if (!Number.isNaN(atDate.getTime()) && svc.isPatrolDue(atDate)) {
+        svc.runPatrolNow({ locale: locale(), emitToSync: true })
+        onSafeLog?.('weekly_patrol_auto_ran', nowIso.slice(0, 10))
+      }
+    },
+    trimIdleMemory: () => {
+      try {
+        repositories?.portfolio.invalidateReadCache()
+      } catch {
+        // ignore
+      }
+      try {
+        ;(marketCacheDb as { shrinkMemoryIfOpen?: () => void }).shrinkMemoryIfOpen?.()
+      } catch {
+        // ignore
+      }
+      try {
+        ;(materializedSymbolCatalystService as { trimIdleCaches?: () => void } | null)?.trimIdleCaches?.()
+      } catch {
+        // ignore
+      }
+    },
     markLedgerMutated,
     createMaintenanceRepo,
     restoreVerifiedBackupForMcp,
@@ -3060,8 +3425,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     evaluateAlertsAndNotify,
     markProxyOutageBlocked: (reason?: string) => {
       proxyOutageBlocked = true
-      ocrService?.setProxyOutageBlocked(true)
-      syncRuntime.setProxyOutageBlocked(true)
+      proxyConfigStore?.markOutageBlocked(true)
+      materializedOcrService?.setProxyOutageBlocked(true)
+      materializedSyncRuntime?.setProxyOutageBlocked(true)
       if (reason) {
         onSafeLog?.('proxy_outage_latched', reason)
       }
@@ -3069,14 +3435,14 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     dispose: () => {
       abortActiveQuoteBatches()
       revokeAllCsvSessions()
-      symbolCatalystService.abortAllInFlight()
-      brokerSyncService.abortAllInFlight()
-      brokerSyncService.invalidatePreviews()
-      brokerLiveHubService.dispose()
-      void syncRuntime.dispose()
+      materializedSymbolCatalystService?.abortAllInFlight()
+      materializedBrokerSyncService?.abortAllInFlight()
+      materializedBrokerSyncService?.invalidatePreviews()
+      materializedBrokerLiveHubService?.dispose()
+      void materializedSyncRuntime?.dispose()
       previewInvalidationCallbacks.clear()
       materializedAppUpdaterService?.cancelDownload()
-      mcpService?.revokeAllInFlight('ipc_disposed')
+      materializedMcpService?.revokeAllInFlight('ipc_disposed')
       try {
         ownedMarketCacheDb?.close()
       } catch {
@@ -3093,8 +3459,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       unsubLock()
       unsubPrivacy()
       unsubAgentStream()
-      unsubSchwabCallback()
-      unsubBrokerTradeApproval()
+      unsubSchwabCallback?.()
+      unsubBrokerTradeApproval?.()
       unsubBrokerIbkrReplies?.()
       unsubRuntimeTelemetry()
       unsubUiCommands()

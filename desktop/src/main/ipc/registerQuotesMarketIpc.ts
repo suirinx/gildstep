@@ -100,8 +100,8 @@ export interface RegisterQuotesMarketIpcDeps {
   quoteSessionClient: QuoteSessionClient
   quoteService: QuoteService
   refreshQuotesAndEvaluateAlerts: () => Promise<QuoteRefreshResult>
-  requireIntelService: () => IntelService
-  requireOcrService: () => OcrService
+  requireIntelService: () => IntelService | Promise<IntelService>
+  requireOcrService: () => OcrService | Promise<OcrService>
   activeQuoteBatchControllers: Set<AbortController>
   assertProxyHealthyForOutbound: (contextLabel: string) => void
   invalidateExtraPreviews: () => void
@@ -664,7 +664,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const startLedgerGen = ctx.startLedgerGeneration
 
     // SSRF / HTTPS / DNS validation MUST run BEFORE persisting custom feed
-    await requireIntelService().validateSafeCustomFeedUrl(parsed.url)
+    await (await requireIntelService()).validateSafeCustomFeedUrl(parsed.url)
 
     ctx.assertStillAuthorized()
     if (
@@ -744,7 +744,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         guard.getLedgerGeneration() !== startLedgerGen
 
       try {
-        const out = await requireIntelService().refreshFeeds(targetFeeds, {
+        const out = await (await requireIntelService()).refreshFeeds(targetFeeds, {
           force: parsed?.force,
           signal: batchController.signal
         })
@@ -891,7 +891,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         guard.getLedgerGeneration() !== startLedgerGen
 
       try {
-        const out = await requireIntelService().refreshSec13f({
+        const out = await (await requireIntelService()).refreshSec13f({
           ciks: parsed?.ciks,
           signal: batchController.signal
         })
@@ -957,13 +957,13 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     }
   )
 
-  register(IPC_CHANNELS.OCR_GET_SETTINGS, {}, (): OcrSettingsRecord =>
-    requireOcrService().getSettings()
+  register(IPC_CHANNELS.OCR_GET_SETTINGS, {}, async (): Promise<OcrSettingsRecord> =>
+    (await requireOcrService()).getSettings()
   )
 
-  register(IPC_CHANNELS.OCR_UPDATE_SETTINGS, {}, (payload): OcrSettingsRecord => {
+  register(IPC_CHANNELS.OCR_UPDATE_SETTINGS, {}, async (payload): Promise<OcrSettingsRecord> => {
     const parsed = updateOcrSettingsSchema.parse(payload)
-    return requireOcrService().updateSettings(parsed)
+    return (await requireOcrService()).updateSettings(parsed)
   })
 
   register(
@@ -1037,7 +1037,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         const batchController = new AbortController()
         activeQuoteBatchControllers.add(batchController)
         try {
-          const ocrSvc = requireOcrService()
+          const ocrSvc = await requireOcrService()
           const effectiveOcrMode = parsed?.engineMode ?? ocrSvc.getSettings().engineMode
           if (effectiveOcrMode === 'byok_multimodal') {
             assertProxyHealthyForOutbound(dialogText('byok'))

@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
@@ -21,9 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -138,7 +137,7 @@ fun ProAlertsAndBriefScreen(
                 ),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
+                        Icon(GildstepIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
                 title = {
@@ -153,7 +152,7 @@ fun ProAlertsAndBriefScreen(
                 actions = {
                     if (activeTab == ProAlertsHubTab.DRAWDOWN_ALERTS) {
                         IconButton(onClick = { viewModel.evaluateDrawdownAlertsNow() }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新指数回撤" else "Refresh drawdown", tint = colors.accent)
+                            Icon(GildstepIcons.Refresh, contentDescription = if (isZh) "刷新指数回撤" else "Refresh drawdown", tint = colors.accent)
                         }
                     }
                 },
@@ -213,7 +212,7 @@ fun ProAlertsAndBriefScreen(
                     itemsIndexed(core7Indices, key = { idx, item -> "${item.code}_$idx" }) { _, idx ->
                         val rule = ruleBySymbol[idx.code.uppercase()]
                         val alertOn = rule?.enabled == true
-                        val isTriggered = alertOn && rule?.state == ProAlertsAndBriefEngine.HysteresisState.TRIGGERED
+                        val isTriggered = alertOn && rule.state == ProAlertsAndBriefEngine.HysteresisState.TRIGGERED
                         val priceStr = idx.lastPrice?.let { String.format(Locale.US, "%,.2f", it) } ?: "—"
                         val high52Str = if (idx.peak52wVerified && idx.high52w != null) {
                             String.format(Locale.US, "%,.2f", idx.high52w)
@@ -299,7 +298,7 @@ fun ProAlertsAndBriefScreen(
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                             color = colors.inkPrimary,
                                         )
-                                        if (alertOn && rule != null) {
+                                        if (alertOn) {
                                             Text(
                                                 text = if (isZh) {
                                                     "回撤达 ${rule.triggerDrawdownBps / 100}% 提醒 · 回升至 ${rule.rearmDrawdownBps / 100}% 后再次提醒"

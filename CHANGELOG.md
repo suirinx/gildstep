@@ -1,5 +1,21 @@
 # 更新记录 · What’s new
 
+## [1.4.0] · 2026-12-20
+
+- **深度投资分析工作台**：新增时间加权（TWRR）与年化资金加权（XIRR）及择时差对比，支持叠加标普 500（`^GSPC`）、纳斯达克 100（`^NDX`）、沪深 300（`000300.SH`）基准 100 走势并诚实提示离线降级状态；提供零误差守恒的三因子收益归因（价格 + 汇率 + 税后分红 - 费用 = 总盈亏）、24 个月股息日历与成本股息率（YoC）预测，以及交互式多因子情景压力测试与一次性投入 vs 分期定投收敛沙盒。
+- **智能管家与直连模型升级**：新增直连 HTTPS 模型 API Key 配置（支持 OpenAI 兼容、Anthropic 与 Gemini 协议，密钥仅加密存于本机操作系统凭据库），并支持在「完整数据共享模式」与「脱敏摘要模式」间随时切换；新增定期巡检与跨端加密同步周报（自动汇总 11 项账本核查、配置偏离与未来 7 天财报窗口）以及「一句话极速记账」结构化确认预览流程。
+- **物理隔离演示沙盒**：空账本欢迎页与设置中新增「一键体验演示账本」，使用独立隔离的示例数据库（`gildstep-demo.sqlite`）展示跨市场持仓与深度分析，顶部常驻提示栏并强制禁用多端同步与券商直连，一键退出即彻底清理示例库并返回真实账本。
+- **扩展券商与基金 CSV 模板与策略标签**：CSV 导入新增嘉信理财、雪盈证券、华泰证券（涨乐财富通）、招商证券（智远一户通）、中信证券（信e投）、微信理财通与蛋卷/雪球基金预设模板（共 18 套），支持预览/下载示例 CSV；持仓页新增「策略与目标桶」标签管理（内置核心长期、卫星主题、养老金、教育金、流动备用并支持自定义分组）。
+- **低门槛云盘与 S3 加密覆盖同步**：支持自动探测本机 Google Drive、OneDrive、iCloud Drive 与 Dropbox 目录一键加密快照同步（`gildstep-sync-snapshot.gsenc`），同时新增零外部 SDK 依赖的 S3 兼容对象存储加密同步（Cloudflare R2 / 阿里云 OSS / 腾讯云 COS / AWS S3 / MinIO）。跨端同步锁定为「快照覆盖模式」，每次推送或拉取覆盖前均强制弹出对比确认框并自动生成本地回退备份，券商 API 账户严格单列保护不受覆盖影响。
+- **macOS 原生桌面支持与性能减重**：新增 macOS（Apple Silicon 与 Intel）`.dmg` 安装包、原生应用菜单与 `Cmd+,` 快捷键适配；同步优化桌面端冷启动主进程与渲染进程懒加载拆分，降低初始解析体积与内存占用。
+
+- **Deep Investment Analytics**: Added TWRR vs annualized MWRR (XIRR) and investor timing-gap analysis with Base-100 benchmark overlays (`^GSPC`, `^NDX`, `000300.SH`) and honest offline degradation notices; exact zero-residual 3-factor return attribution (Price + FX + Net Dividends - Fees = Total P&L); 24-month dividend calendar, 12-month passive income projection, and Yield on Cost (YoC); plus an interactive What-If stress test and Lump-Sum vs N-month DCA sandbox.
+- **Smart Steward & Direct API Key**: Added HTTPS Direct API Key configuration (OpenAI-compatible, Anthropic, and Gemini protocols with keys encrypted solely in your OS secure vault), a clear switch between **Full Data Sharing** and **Redacted Summary** modes, scheduled **Weekly Patrol & Briefs** synced end-to-end across devices, and **Natural Language Quick Entry** with mandatory structured confirmation before committing to SQLite.
+- **Physically Isolated Demo Sandbox**: Launch a multi-market sample portfolio with one click from the empty-ledger welcome screen or Settings inside a physically separated demo database (`gildstep-demo.sqlite`). A persistent top banner indicates Demo Mode, sync and broker connections are hard-blocked, and exiting cleanly deletes the demo database without touching your real books.
+- **18 Broker & Fund CSV Presets + Strategy Tags**: Added Charles Schwab CSV, Snowball X, Huatai Securities, China Merchants Securities, CITIC Securities, WeChat Wealth, and Danjuan/Xueqiu Fund presets (18 total) with built-in Sample CSV preview/download, plus **Custom Strategy Tags & Goal Buckets** (Core Long-Term, Satellite Theme, Retirement, Education Fund, Liquid Reserve, and custom tags).
+- **Cloud Drive & S3 Encrypted Overwrite Sync**: Automatically detects local Google Drive, OneDrive, iCloud Drive, and Dropbox folders for one-click encrypted snapshot sync (`gildstep-sync-snapshot.gsenc`), alongside zero-dependency AWS SigV4 S3-compatible object sync (Cloudflare R2, Aliyun OSS, Tencent COS, AWS S3, MinIO). Sync operates strictly in **Locked Snapshot Overwrite Mode** with a mandatory before/after confirmation modal, automatic pre-overwrite local recovery backups, and separate isolation so Broker API accounts are never overwritten.
+- **macOS Support & Performance Optimizations**: Added macOS Apple Silicon (`arm64`) and Intel (`x64`) `.dmg` builds with native menus and `Cmd+,` shortcuts, along with lazy-loaded main/renderer bundles and bounded in-memory caches for faster startup and leaner memory usage.
+
 ## [1.3.0] · 2026-12-20
 
 - **聚焦投资组合与个人净资产**：原信用卡管理、账单追踪与还款提醒功能已正式独立拆分为姊妹应用「卡阶 · CardStep」，星阶不再内置信用卡管理、信用卡记账、信用卡提醒及相关设置项，界面与工作流更加清爽专注。

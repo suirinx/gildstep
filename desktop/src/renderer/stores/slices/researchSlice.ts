@@ -2,7 +2,7 @@ import {
   chunkWatchlistSymbols,
   resolveAgentPrivacyFlags,
   WATCHLIST_AUTO_BATCH_SIZE
-} from '@shared/engine/agentContext'
+} from '@shared/engine/agentContextHelpers'
 import type { InstrumentDossierRequest } from '@shared/types/domain'
 import {
   EMPTY_AGENT_STREAM_STATE,
@@ -683,12 +683,18 @@ export function createResearchSlice(ctx: StoreSliceContext): ResearchSliceAction
           (a) => a.getSymbolCatalysts({ symbol, market, forceRefresh }),
           (data) => {
             if (seqs.currentCatalystSeq(key) === seq) {
-              set((s) => ({
-                symbolCatalystsByKey: {
-                  ...s.symbolCatalystsByKey,
-                  [key]: data
+              set((s) => {
+                const next = { ...s.symbolCatalystsByKey }
+                delete next[key]
+                next[key] = data
+                const keys = Object.keys(next)
+                if (keys.length > 40) {
+                  for (const oldKey of keys.slice(0, keys.length - 40)) {
+                    delete next[oldKey]
+                  }
                 }
-              }))
+                return { symbolCatalystsByKey: next }
+              })
             }
           }
         )

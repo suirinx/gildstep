@@ -99,6 +99,7 @@ export type SyncDestinationTransportId =
   | 'google_drive'
   | 'webdav'
   | 'folder_saf'
+  | 's3_compatible'
 
 export interface SyncDestinationProgress {
   id: string
@@ -145,7 +146,7 @@ export interface GildstepSyncIpcResult<T> {
 export interface GildstepSyncBridge {
   getStatus: () => Promise<GildstepSyncIpcResult<GildstepSyncStatusSnapshot>>
   syncNow: (input?: {
-    transportId?: 'google_drive' | 'tailscale' | 'lan' | 'webdav' | 'folder_saf'
+    transportId?: 'google_drive' | 'tailscale' | 'lan' | 'webdav' | 'folder_saf' | 's3_compatible'
     expectedDeliveryScope?: string
   }) => Promise<GildstepSyncIpcResult<Array<{ transportId: string; uploadedOps: number; appliedOps: number; quarantinedConflicts: number }>>>
   listConflicts: () => Promise<GildstepSyncIpcResult<SyncConflictRecord[]>>

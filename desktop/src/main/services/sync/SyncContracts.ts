@@ -3,13 +3,21 @@
 
 import type { ImmutableLedgerOperation } from '../../../shared/engine/ledger'
 
-export type SyncTransportId = 'google_drive' | 'tailscale' | 'lan' | 'webdav' | 'folder_saf'
+export type SyncTransportId =
+  | 'google_drive'
+  | 'tailscale'
+  | 'lan'
+  | 'webdav'
+  | 'folder_saf'
+  | 's3_compatible'
 
 export type NetworkPolicyId =
   | 'MarketQuotePolicy'
   | 'MarketIntelPolicy'
   | 'GoogleDrivePolicy'
   | 'WebDavPolicy'
+  | 'S3CompatiblePolicy'
+  | 'AiProviderPolicy'
   | 'LocalLanPolicy'
   | 'TailscalePolicy'
 

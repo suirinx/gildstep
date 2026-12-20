@@ -538,6 +538,18 @@ interface FetchedOhlcvPayload {
  * cross-market macro regime service backed by isolated `MarketCacheDb` and proxy-enforced
  * `QuoteSessionClient`.
  */
+const MAX_OHLCV_SYNC_META_CACHE_ENTRIES = 256
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value
+    if (oldestKey === undefined) break
+    map.delete(oldestKey)
+  }
+}
+
 export class OhlcvService {
   private readonly cacheDb: MarketCacheDb
   private readonly sessionClient: QuoteSessionClient
@@ -608,12 +620,22 @@ export class OhlcvService {
     // P1-16: Yahoo Finance does not provide backward-adjusted (hfq) daily series.
     // Never silently persist unadjusted prices labeled as `hfq`.
     if (YAHOO_OHLCV_MARKETS.has(market) && adjMode === 'hfq') {
-      this.syncWarningsByKey.set(warningKey, [YAHOO_HFQ_UNSUPPORTED_WARNING])
-      this.syncProvenanceByKey.set(warningKey, {
-        sourceUsed: null,
-        fallbackUsed: false,
-        fallbackChainTried: []
-      })
+      setBoundedMapEntry(
+        this.syncWarningsByKey,
+        warningKey,
+        [YAHOO_HFQ_UNSUPPORTED_WARNING],
+        MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+      )
+      setBoundedMapEntry(
+        this.syncProvenanceByKey,
+        warningKey,
+        {
+          sourceUsed: null,
+          fallbackUsed: false,
+          fallbackChainTried: []
+        },
+        MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+      )
       this.cacheDb.upsertBars([], {
         market,
         symbol: canonical,
@@ -865,9 +887,19 @@ export class OhlcvService {
       }
 
       if (fetched && fetched.warnings.length > 0) {
-        this.syncWarningsByKey.set(warningKey, [...fetched.warnings])
+        setBoundedMapEntry(
+          this.syncWarningsByKey,
+          warningKey,
+          [...fetched.warnings],
+          MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+        )
       } else if (!fetched && firstSemanticWarnings.length > 0) {
-        this.syncWarningsByKey.set(warningKey, [...firstSemanticWarnings])
+        setBoundedMapEntry(
+          this.syncWarningsByKey,
+          warningKey,
+          [...firstSemanticWarnings],
+          MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+        )
       } else {
         this.syncWarningsByKey.delete(warningKey)
       }
@@ -877,11 +909,16 @@ export class OhlcvService {
           firstSemanticError ??
           lastErrorMessage ??
           `No validated OHLCV bars returned for ${market}:${canonical}`
-        this.syncProvenanceByKey.set(warningKey, {
-          sourceUsed: null,
-          fallbackUsed: false,
-          fallbackChainTried: [...fallbackChainTried]
-        })
+        setBoundedMapEntry(
+          this.syncProvenanceByKey,
+          warningKey,
+          {
+            sourceUsed: null,
+            fallbackUsed: false,
+            fallbackChainTried: [...fallbackChainTried]
+          },
+          MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+        )
         this.cacheDb.upsertBars([], {
           market,
           symbol: canonical,
@@ -911,7 +948,12 @@ export class OhlcvService {
         fallbackUsed,
         fallbackChainTried: [...fallbackChainTried]
       }
-      this.syncProvenanceByKey.set(warningKey, provenance)
+      setBoundedMapEntry(
+        this.syncProvenanceByKey,
+        warningKey,
+        provenance,
+        MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+      )
 
       const upserted = this.cacheDb.upsertBars(fetched.bars, {
         market,
@@ -946,11 +988,16 @@ export class OhlcvService {
     } catch (err) {
       const offlineMode = isOfflineFetchError(err)
       const errorMessage = err instanceof Error ? err.message : 'Failed to sync OHLCV history'
-      this.syncProvenanceByKey.set(warningKey, {
-        sourceUsed: null,
-        fallbackUsed: false,
-        fallbackChainTried: [...fallbackChainTried]
-      })
+      setBoundedMapEntry(
+        this.syncProvenanceByKey,
+        warningKey,
+        {
+          sourceUsed: null,
+          fallbackUsed: false,
+          fallbackChainTried: [...fallbackChainTried]
+        },
+        MAX_OHLCV_SYNC_META_CACHE_ENTRIES
+      )
       this.cacheDb.upsertBars([], {
         market,
         symbol: canonical,

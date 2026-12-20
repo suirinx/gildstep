@@ -38,6 +38,7 @@ import { matchesPinyinQuery, toPinyinFull, toPinyinInitials } from '@shared/engi
 import { getMarketLabels } from '@shared/engine/riskExposure'
 import { useLedgerText, useSystemText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
+import { formatShortcutLabel } from '../../utils/platform'
 import { Badge } from './Badge'
 
 interface CommandEntry {
@@ -381,7 +382,7 @@ export function CommandPaletteModal() {
           ? t('commands.closeAiDrawer', { defaultValue: 'Close Local AI Copilot Drawer' })
           : t('commands.openAiDrawer', { defaultValue: 'Open Local AI Copilot Drawer' }),
         keywords: `${t('aiDrawer.title', { defaultValue: 'Local AI Copilot' })} ai copilot drawer assistant codex claude agy`,
-        shortcut: 'Ctrl+I',
+        shortcut: formatShortcutLabel('I'),
         icon: Sparkles,
         run: () => toggleAiDrawer()
       },
@@ -414,6 +415,15 @@ export function CommandPaletteModal() {
         run: () => void toggleColorConvention()
       },
       {
+        id: 'nl-quick-entry',
+        kind: 'command',
+        group: t('commands.display'),
+        label: t('v14:ai.nlOpenBtn'),
+        keywords: 'natural language quick entry ai trade buy sell',
+        icon: Sparkles,
+        run: () => openModal('nl_quick_entry')
+      },
+      {
         id: 'switch-profile',
         kind: 'command',
         group: t('commands.security'),
@@ -431,7 +441,7 @@ export function CommandPaletteModal() {
         group: t('commands.security'),
         label: t('commands.lock'),
         keywords: t('commands.lockKeywords'),
-        shortcut: 'Ctrl+L',
+        shortcut: formatShortcutLabel('L'),
         icon: Lock,
         run: () => void lockApp()
       })

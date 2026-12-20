@@ -34,6 +34,7 @@ import {
   updateIbkrGatewayConfigSchema
 } from '../../shared/schemas/ipc'
 import type { GuardedIpcContext } from '../security/guard'
+import { DbEngineError } from '../db/engine'
 import type { BrokerLiveHubService } from '../services/broker/brokerLiveHubService'
 
 export interface BrokerLiveIpcRegisterFn {
@@ -54,25 +55,41 @@ export interface BrokerLiveIpcRegisterFn {
 
 export interface RegisterBrokerLiveIpcDeps {
   register: BrokerLiveIpcRegisterFn
-  brokerLiveHubService: BrokerLiveHubService
+  brokerLiveHubService?: BrokerLiveHubService
+  getBrokerLiveHubService?: () => Promise<BrokerLiveHubService>
+  isDemoSandboxActive?: () => boolean
   onSafeLog?: (event: string, code?: string) => void
 }
 
 export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): void {
-  const { register, brokerLiveHubService, onSafeLog } = deps
+  const { register, onSafeLog, isDemoSandboxActive } = deps
+  const getHub = async (): Promise<BrokerLiveHubService> => {
+    if (deps.brokerLiveHubService) return deps.brokerLiveHubService
+    if (deps.getBrokerLiveHubService) return deps.getBrokerLiveHubService()
+    throw new DbEngineError('INTERNAL_ERROR', 'BrokerLiveHubService is not configured')
+  }
+  const assertNotDemoBroker = (): void => {
+    if (isDemoSandboxActive?.()) {
+      throw new DbEngineError(
+        'DEMO_MODE_BROKER_BLOCKED',
+        'Broker live connections and write actions are disabled while in Demo Sandbox Mode.'
+      )
+    }
+  }
 
   register(
     IPC_CHANNELS.BROKER_LIVE_GET_CONFIG,
     { allowWhenDbUnhealthy: true },
-    (): BrokerLiveConfigSnapshot => brokerLiveHubService.getBrokerLiveConfig()
+    async (): Promise<BrokerLiveConfigSnapshot> => (await getHub()).getBrokerLiveConfig()
   )
 
   register(
     IPC_CHANNELS.BROKER_LIVE_UPDATE_IBKR_GATEWAY,
     { allowWhenDbUnhealthy: true },
-    (payload): BrokerLiveConfigSnapshot => {
+    async (payload): Promise<BrokerLiveConfigSnapshot> => {
+      assertNotDemoBroker()
       const parsed = updateIbkrGatewayConfigSchema.parse(payload)
-      const updated = brokerLiveHubService.updateIbkrGatewayConfig(parsed)
+      const updated = (await getHub()).updateIbkrGatewayConfig(parsed)
       onSafeLog?.(
         'broker_live_ibkr_config_updated',
         updated.ibkrGateway.enabled ? 'enabled' : 'disabled'
@@ -85,8 +102,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_TEST_IBKR_GATEWAY,
     { allowWhenDbUnhealthy: true },
     async (payload): Promise<IbkrGatewayTestResult> => {
+      assertNotDemoBroker()
       const parsed = testIbkrGatewayConnectionSchema.parse(payload)
-      const res = await brokerLiveHubService.testIbkrGatewayConnection(parsed?.baseUrl)
+      const res = await (await getHub()).testIbkrGatewayConnection(parsed?.baseUrl)
       onSafeLog?.('broker_live_ibkr_test', res.authenticated ? 'authenticated' : res.reachable ? 'unauthenticated' : 'unreachable')
       return res
     }
@@ -96,7 +114,8 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_TICKLE_IBKR_GATEWAY,
     { allowWhenDbUnhealthy: true },
     async (): Promise<IbkrGatewayTickleResult> => {
-      const res = await brokerLiveHubService.tickleIbkrGateway()
+      assertNotDemoBroker()
+      const res = await (await getHub()).tickleIbkrGateway()
       onSafeLog?.('broker_live_ibkr_tickle', res.ok ? 'ok' : 'unauthenticated')
       return res
     }
@@ -106,8 +125,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_GET_SNAPSHOT,
     {},
     async (payload): Promise<BrokerLiveSnapshot> => {
+      assertNotDemoBroker()
       const parsed = getBrokerLiveSnapshotSchema.parse(payload)
-      return brokerLiveHubService.getBrokerLiveSnapshot(parsed)
+      return (await getHub()).getBrokerLiveSnapshot(parsed)
     }
   )
 
@@ -115,8 +135,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_GET_QUOTES,
     {},
     async (payload): Promise<BrokerLiveQuote[]> => {
+      assertNotDemoBroker()
       const parsed = getBrokerLiveQuotesSchema.parse(payload)
-      return brokerLiveHubService.getBrokerLiveQuotes(parsed)
+      return (await getHub()).getBrokerLiveQuotes(parsed)
     }
   )
 
@@ -124,8 +145,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_GET_OPTION_CHAIN,
     {},
     async (payload): Promise<BrokerOptionChainSnapshot> => {
+      assertNotDemoBroker()
       const parsed = getBrokerOptionChainSchema.parse(payload)
-      return brokerLiveHubService.getBrokerOptionChain(parsed)
+      return (await getHub()).getBrokerOptionChain(parsed)
     }
   )
 
@@ -133,8 +155,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_PREVIEW_WHATIF,
     {},
     async (payload): Promise<BrokerOrderWhatIfPreview> => {
+      assertNotDemoBroker()
       const parsed = brokerOrderIntentSchema.parse(payload)
-      return brokerLiveHubService.previewBrokerOrderWhatIf(
+      return (await getHub()).previewBrokerOrderWhatIf(
         parsed as unknown as BrokerOrderIntentInput,
         'ui'
       )
@@ -145,8 +168,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_REQUEST_TRADE_APPROVAL,
     {},
     async (payload): Promise<RequestLiveTradeApprovalResult> => {
+      assertNotDemoBroker()
       const parsed = requestLiveTradeApprovalSchema.parse(payload)
-      const res = await brokerLiveHubService.requestLiveTradeApproval(
+      const res = await (await getHub()).requestLiveTradeApproval(
         parsed.intent as unknown as BrokerOrderIntentInput,
         parsed.source ?? 'ui'
       )
@@ -159,8 +183,9 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_RESOLVE_TRADE_APPROVAL,
     {},
     async (payload): Promise<BrokerLiveExecutionReceipt> => {
+      assertNotDemoBroker()
       const parsed = resolveLiveTradeApprovalSchema.parse(payload)
-      const res = await brokerLiveHubService.resolveLiveTradeApproval(parsed)
+      const res = await (await getHub()).resolveLiveTradeApproval(parsed)
       onSafeLog?.('broker_live_trade_approval_resolved', `${res.provider}_${res.status}`)
       return res
     }
@@ -169,21 +194,22 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
   register(
     IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS,
     { allowWhenDbUnhealthy: true },
-    (): BrokerPendingTradeApproval[] => brokerLiveHubService.listPendingTradeApprovals()
+    async (): Promise<BrokerPendingTradeApproval[]> => (await getHub()).listPendingTradeApprovals()
   )
 
   register(
     IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES,
     { allowWhenDbUnhealthy: true },
-    (): PendingIbkrReplyChallenge[] => brokerLiveHubService.listPendingIbkrReplies()
+    async (): Promise<PendingIbkrReplyChallenge[]> => (await getHub()).listPendingIbkrReplies()
   )
 
   register(
     IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY,
     {},
     async (payload): Promise<BrokerLiveExecutionReceipt> => {
+      assertNotDemoBroker()
       const parsed = resolveIbkrOrderReplySchema.parse(payload)
-      const res = await brokerLiveHubService.resolveIbkrOrderReply(parsed)
+      const res = await (await getHub()).resolveIbkrOrderReply(parsed)
       onSafeLog?.('broker_live_ibkr_reply_resolved', `${res.provider}_${res.status}`)
       return res
     }
@@ -192,15 +218,16 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
   register(
     IPC_CHANNELS.BROKER_LIVE_GET_READABLE_SCOPES,
     { allowWhenDbUnhealthy: true },
-    (): BrokerReadableScopesConfig => brokerLiveHubService.getBrokerReadableScopes()
+    async (): Promise<BrokerReadableScopesConfig> => (await getHub()).getBrokerReadableScopes()
   )
 
   register(
     IPC_CHANNELS.BROKER_LIVE_UPDATE_READABLE_SCOPES,
     { allowWhenDbUnhealthy: true },
-    (payload): BrokerReadableScopesConfig => {
+    async (payload): Promise<BrokerReadableScopesConfig> => {
+      assertNotDemoBroker()
       const parsed = updateBrokerReadableScopesSchema.parse(payload)
-      const updated = brokerLiveHubService.updateBrokerReadableScopes(parsed)
+      const updated = (await getHub()).updateBrokerReadableScopes(parsed)
       onSafeLog?.('broker_live_readable_scopes_updated', parsed.preset ?? 'custom')
       return updated
     }
@@ -210,17 +237,18 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_FETCH_READABLE_FEED,
     {},
     async (payload): Promise<BrokerReadableFeedSnapshot> => {
+      assertNotDemoBroker()
       const parsed = fetchBrokerReadableFeedSchema.parse(payload)
-      return brokerLiveHubService.fetchBrokerReadableFeed(parsed)
+      return (await getHub()).fetchBrokerReadableFeed(parsed)
     }
   )
 
   register(
     IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT,
     { allowWhenDbUnhealthy: true },
-    (payload): BrokerLiveAuditRecord[] => {
+    async (payload): Promise<BrokerLiveAuditRecord[]> => {
       const parsed = listBrokerLiveAuditSchema.parse(payload)
-      return brokerLiveHubService.listBrokerLiveAudit(parsed)
+      return (await getHub()).listBrokerLiveAudit(parsed)
     }
   )
 }

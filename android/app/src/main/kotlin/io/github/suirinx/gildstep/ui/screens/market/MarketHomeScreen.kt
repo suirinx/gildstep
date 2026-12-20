@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.ui.screens.market
 
+import io.github.suirinx.gildstep.ui.icons.GildstepIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,21 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Poll
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -222,7 +209,7 @@ fun MarketHomeScreen(
                     },
                     modifier = Modifier.size(44.dp),
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
+                    Icon(GildstepIcons.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
                 }
             }
         }
@@ -252,7 +239,7 @@ fun MarketHomeScreen(
                                     .clickable(onClick = onOpenIndicesDirectory),
                             ) {
                                 Text(if (isZh) "全部指数" else "All", style = MaterialTheme.typography.labelMedium, color = colors.accent)
-                                Icon(Icons.Rounded.ChevronRight, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.ChevronRight, null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             }
                         },
                     ) {
@@ -362,7 +349,7 @@ fun MarketHomeScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MarketToolTile(
-                                    icon = Icons.Rounded.TableChart,
+                                    icon = GildstepIcons.TableChart,
                                     title = if (isZh) "月度涨跌" else "Monthly Grid",
                                     subtitle = if (isZh) "纳指·标普历史" else "NDX & SPX history",
                                     onClick = onOpenXndxMatrix,
@@ -370,7 +357,7 @@ fun MarketHomeScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 MarketToolTile(
-                                    icon = Icons.Rounded.GridView,
+                                    icon = GildstepIcons.GridView,
                                     title = if (isZh) "美股热力图" else "US Heatmap",
                                     subtitle = if (isZh) "市值·持仓视图" else "Cap & holdings",
                                     onClick = onOpenUsHeatmap,
@@ -380,7 +367,7 @@ fun MarketHomeScreen(
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MarketToolTile(
-                                    icon = Icons.Rounded.LocalFireDepartment,
+                                    icon = GildstepIcons.LocalFireDepartment,
                                     title = if (isZh) "热门板块" else "Hot Sectors",
                                     subtitle = if (isZh) "AI·芯片·云主题" else "Sector themes",
                                     onClick = onOpenHotConcepts,
@@ -388,7 +375,7 @@ fun MarketHomeScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 MarketToolTile(
-                                    icon = Icons.Rounded.CalendarMonth,
+                                    icon = GildstepIcons.CalendarMonth,
                                     title = if (isZh) "市场日历" else "Calendar",
                                     subtitle = if (isZh) "宏观·财报日程" else "Macro & earnings",
                                     onClick = onOpenCalendar,
@@ -398,7 +385,7 @@ fun MarketHomeScreen(
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MarketToolTile(
-                                    icon = Icons.Rounded.AccountBalance,
+                                    icon = GildstepIcons.AccountBalance,
                                     title = if (isZh) "持仓披露" else "Disclosures",
                                     subtitle = if (isZh) "13F·高管·议员" else "13F · Form 4 · PTR",
                                     onClick = onOpenDisclosures,
@@ -406,7 +393,7 @@ fun MarketHomeScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 MarketToolTile(
-                                    icon = Icons.Rounded.Poll,
+                                    icon = GildstepIcons.Poll,
                                     title = if (isZh) "事件概率" else "Predictions",
                                     subtitle = if (isZh) "宏观事件赔率" else "Read-only odds",
                                     onClick = onOpenPredictions,
@@ -459,7 +446,7 @@ fun MarketHomeScreen(
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp))
+                                    Icon(GildstepIcons.Edit, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(if (editingWatchlist) (if (isZh) "完成" else "Done") else (if (isZh) "编辑" else "Edit"))
                                 }
@@ -473,7 +460,7 @@ fun MarketHomeScreen(
                                     .size(44.dp)
                                     .testTag("btn_add_watchlist"),
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = if (isZh) "添加自选" else "Add", tint = colors.accent)
+                                Icon(GildstepIcons.Add, contentDescription = if (isZh) "添加自选" else "Add", tint = colors.accent)
                             }
                         }
                         if (proState.watchlistEntries.isNotEmpty()) {
@@ -510,7 +497,7 @@ fun MarketHomeScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                             ) {
-                                Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp))
+                                Icon(GildstepIcons.Search, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (isZh) "搜索添加自选股票 / 基金" else "Search & Add Stock / Fund")
                             }
@@ -616,16 +603,16 @@ fun MarketHomeScreen(
                                             onClick = { proVm.moveWatchlistCode(code, moveUp = true, market = entry.market) },
                                             enabled = idxInCustom > 0,
                                             modifier = Modifier.size(36.dp),
-                                        ) { Icon(Icons.Rounded.ArrowUpward, null, tint = colors.inkSecondary) }
+                                        ) { Icon(GildstepIcons.ArrowUpward, null, tint = colors.inkSecondary) }
                                         IconButton(
                                             onClick = { proVm.moveWatchlistCode(code, moveUp = false, market = entry.market) },
                                             enabled = idxInCustom in 0 until proState.watchlistEntries.lastIndex,
                                             modifier = Modifier.size(36.dp),
-                                        ) { Icon(Icons.Rounded.ArrowDownward, null, tint = colors.inkSecondary) }
+                                        ) { Icon(GildstepIcons.ArrowDownward, null, tint = colors.inkSecondary) }
                                         IconButton(
                                             onClick = { proVm.removeWatchlistCode(code, market = entry.market) },
                                             modifier = Modifier.size(36.dp),
-                                        ) { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) }
+                                        ) { Icon(GildstepIcons.Delete, null, tint = colors.statusDanger) }
                                     }
                                 } else {
                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -785,7 +772,7 @@ fun MarketHomeScreen(
                         value = proState.watchlistSearchQuery,
                         onValueChange = { proVm.onWatchlistSearchQueryChanged(it) },
                         label = { Text(if (isZh) "股票 / ETF / 基金代码或名称" else "Ticker, fund code or name") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.inkMuted) },
+                        leadingIcon = { Icon(GildstepIcons.Search, null, tint = colors.inkMuted) },
                         trailingIcon = {
                             if (proState.isSearchingWatchlist) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)

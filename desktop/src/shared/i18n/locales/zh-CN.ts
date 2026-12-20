@@ -26,6 +26,7 @@ import checkin from './zh-CN/checkin.json'
 import obligationDialogs from './zh-CN/obligationDialogs.json'
 import shareCard from './zh-CN/shareCard.json'
 import shortTerm from './zh-CN/shortTerm.json'
+import v14 from './zh-CN/v14.json'
 
 export const zhCNLocaleResources = {
   common,
@@ -55,7 +56,8 @@ export const zhCNLocaleResources = {
   checkin,
   obligationDialogs,
   shareCard,
-  shortTerm
+  shortTerm,
+  v14
 }
 
 export default zhCNLocaleResources

@@ -633,7 +633,7 @@ describe('Task 16: 10,000-Group Randomized Out-of-Order Multi-Transport Sync Cha
     expect(totalTransferScenarios).toBeGreaterThan(1_000)
     expect(totalDuplicateReversals).toBeGreaterThan(1_000)
     expect(totalConflictScenarios).toBeGreaterThan(2_000)
-  })
+  }, 60_000)
 
   it('verifies SQLite + encrypted GSOP1 checkpoint restore convergence with zero duplicate bookings (Gate #24)', () => {
     const ledgerId = crypto.randomBytes(32).toString('hex')

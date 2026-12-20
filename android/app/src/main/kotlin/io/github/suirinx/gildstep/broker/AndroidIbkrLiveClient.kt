@@ -813,7 +813,7 @@ class AndroidIbkrLiveClient(
             val primaryExchange: String? = null,
         ) {
             val complete: Boolean
-                get() = symbol != null && securityType != null && currency != null && primaryExchange != null
+                get() = listOf(symbol, securityType, currency, primaryExchange).all { it != null }
         }
 
         val securityKeys = listOf("assetClass", "secType", "asset_class", "sec_type", "instrument_type", "instrumentType")
@@ -1731,6 +1731,9 @@ class AndroidIbkrLiveClient(
             ""
         }
         val cacheKey = "$expectedHost|$allowSelfSignedLanCert|$normalizedPin"
+        if (gatewayClientCache.size >= 8 && !gatewayClientCache.containsKey(cacheKey)) {
+            gatewayClientCache.keys.firstOrNull()?.let { gatewayClientCache.remove(it) }
+        }
         return gatewayClientCache.computeIfAbsent(cacheKey) {
             val builder = baseOkHttpClient.newBuilder()
                 .connectTimeout(10_000L, TimeUnit.MILLISECONDS)

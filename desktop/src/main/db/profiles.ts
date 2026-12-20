@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AppLocale } from '../../shared/i18n/types'
 import {
+  CURRENT_SCHEMA_VERSION,
   type DbHealthStatus,
   type ProfileId
 } from '../../shared/types/domain'
@@ -29,6 +30,12 @@ import {
   type GuardOpenResult,
   type OpenWithGuardOptions
 } from './guard'
+import {
+  createAndSeedDemoSandboxEngine,
+  deleteDemoSandboxFiles,
+  getDemoSandboxDbPath,
+  type DemoSandboxStatus
+} from './demoSandbox'
 
 export {
   cleanupStaleStagingFiles,
@@ -179,6 +186,81 @@ export class ProfileManager {
    */
   public resetDemoProfile(_options: ResetDemoProfileOptions = {}): GuardOpenResult {
     throw new DbEngineError('DEMO_DISABLED', 'Demo ledger is disabled in Gildstep v1.0.0')
+  }
+
+  /**
+   * v1.4.0 Physically Isolated Demo Sandbox Mode (`gildstep-demo.sqlite`).
+   * Keeps real `gildstep.db` 100% untouched on disk, hard-blocks sync & broker writes while active,
+   * and cleanly deletes `gildstep-demo.sqlite` (+ `-wal`/`-shm`/`-journal`) on exit.
+   */
+  public isDemoSandboxActive(): boolean {
+    return this.activeProfile === 'demo'
+  }
+
+  public getDemoSandboxStatus(): DemoSandboxStatus {
+    const demoDbPath = getDemoSandboxDbPath(this.paths)
+    const active = this.activeProfile === 'demo'
+    return {
+      active,
+      profile: this.activeProfile,
+      demoDbPath,
+      demoDbExists: fs.existsSync(demoDbPath),
+      seedVersion: 'demo_seed_v1',
+      syncBlocked: active,
+      brokerBlocked: active,
+      autoBackupSuspended: active
+    }
+  }
+
+  public enterDemoSandbox(options: { locale?: AppLocale; demoAnchorDate?: string } = {}): {
+    status: DemoSandboxStatus
+    health: DbHealthStatus
+  } {
+    this.closeCurrentEngine()
+    const demoEngine = createAndSeedDemoSandboxEngine(this.paths, options)
+    this.activeProfile = 'demo'
+    this.currentEngine = demoEngine
+    const health: DbHealthStatus = {
+      state: 'healthy',
+      profile: 'demo',
+      dbPath: demoEngine.dbPath,
+      engineKind: 'node:sqlite',
+      quarantineDir: null,
+      writeGate: 'open',
+      errorCode: null,
+      message: null,
+      detectedSchemaVersion: CURRENT_SCHEMA_VERSION,
+      expectedSchemaVersion: CURRENT_SCHEMA_VERSION
+    }
+    this.currentHealth = health
+    return {
+      status: this.getDemoSandboxStatus(),
+      health
+    }
+  }
+
+  public resetDemoSandbox(options: { locale?: AppLocale; demoAnchorDate?: string } = {}): {
+    status: DemoSandboxStatus
+    health: DbHealthStatus
+  } {
+    return this.enterDemoSandbox(options)
+  }
+
+  public exitDemoSandbox(options: { locale?: AppLocale } = {}): {
+    status: DemoSandboxStatus
+    openResult: GuardOpenResult
+    deletedDemoFiles: boolean
+  } {
+    if (this.activeProfile === 'demo') {
+      this.closeCurrentEngine()
+    }
+    const delRes = deleteDemoSandboxFiles(this.paths)
+    const openResult = this.openProfile('real', { locale: options.locale })
+    return {
+      status: this.getDemoSandboxStatus(),
+      openResult,
+      deletedDemoFiles: delRes.deleted
+    }
   }
 
   /**

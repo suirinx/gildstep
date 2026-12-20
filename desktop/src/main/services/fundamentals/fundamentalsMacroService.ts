@@ -125,6 +125,7 @@ interface CapitalFlowCacheEntry {
 }
 
 const CAPITAL_FLOW_CACHE_MAX_ENTRIES = 128
+const FUNDAMENTALS_CACHE_MAX_ENTRIES = 128
 
 interface MacroIndicatorRawItem {
   code: MacroRiskIndicatorCode
@@ -878,6 +879,26 @@ export class FundamentalsMacroService {
     return { ...entry.snapshot }
   }
 
+  private setFundamentalsCache(
+    cacheKey: string,
+    record: FundamentalsSnapshotRecord,
+    nowMs: number
+  ): void {
+    this.fundamentalsCache.delete(cacheKey)
+    this.fundamentalsCache.set(cacheKey, { record, cachedAtMs: nowMs })
+    if (this.fundamentalsCache.size <= FUNDAMENTALS_CACHE_MAX_ENTRIES) return
+    for (const [key, entry] of this.fundamentalsCache.entries()) {
+      if (nowMs - entry.cachedAtMs >= FUNDAMENTALS_MACRO_TTL_MS) {
+        this.fundamentalsCache.delete(key)
+      }
+    }
+    while (this.fundamentalsCache.size > FUNDAMENTALS_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.fundamentalsCache.keys().next().value
+      if (oldestKey === undefined) break
+      this.fundamentalsCache.delete(oldestKey)
+    }
+  }
+
   private setCapitalFlowCache(
     cacheKey: string,
     snapshot: CapitalFlowSnapshot,
@@ -1156,10 +1177,7 @@ export class FundamentalsMacroService {
         fallbackUsed,
         degradedReason
       }
-      this.fundamentalsCache.set(cacheKey, {
-        record: liveWithProvenance,
-        cachedAtMs: nowMs
-      })
+      this.setFundamentalsCache(cacheKey, liveWithProvenance, nowMs)
       return cloneFundamentalsRecord(liveWithProvenance)
     }
 

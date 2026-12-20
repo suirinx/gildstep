@@ -110,9 +110,11 @@ export interface RegisterSecurityBackupIpcDeps {
   broadcaster: RendererEventBroadcaster
   scheduler?: Pick<BackgroundScheduler, 'pause' | 'resume' | 'updateQuoteInterval'>
   mcpService?: McpService
-  requireMcpService: () => McpService
+  requireMcpService: () => McpService | Promise<McpService>
+  getMcpServiceIfLoaded?: () => McpService | null
   getEmergencyKitService: () => Promise<EmergencyKitService>
-  syncRuntime: DesktopSyncRuntime
+  syncRuntime?: DesktopSyncRuntime
+  getSyncRuntime?: () => Promise<DesktopSyncRuntime>
   getBackupDrillService: () => Promise<BackupDrillService>
   readLastBackupDrill: () => ReturnType<BackupDrillService['getLastDrill']>
   getAppUpdaterService: () => Promise<AppUpdaterService>
@@ -149,8 +151,10 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     scheduler,
     mcpService,
     requireMcpService,
+    getMcpServiceIfLoaded,
     getEmergencyKitService,
-    syncRuntime,
+    syncRuntime: providedSyncRuntime,
+    getSyncRuntime: providedGetSyncRuntime,
     getBackupDrillService,
     readLastBackupDrill,
     getAppUpdaterService,
@@ -666,12 +670,20 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     }
   )
 
+  const getSyncRuntime = async (): Promise<DesktopSyncRuntime> => {
+    if (providedSyncRuntime) return providedSyncRuntime
+    if (providedGetSyncRuntime) return providedGetSyncRuntime()
+    throw new GuardIpcError('INTERNAL_ERROR', 'Sync runtime is not configured')
+  }
+  const getLoadedMcpService = (): McpService | null =>
+    mcpService ?? getMcpServiceIfLoaded?.() ?? null
+
   // -------------------------------------------------------------------------
   // Local MCP Bridge & Approval Controls
   // -------------------------------------------------------------------------
 
-  register(IPC_CHANNELS.MCP_GET_STATUS, {}, (): McpGetStatusResponse =>
-    requireMcpService().getStatusResponse()
+  register(IPC_CHANNELS.MCP_GET_STATUS, {}, async (): Promise<McpGetStatusResponse> =>
+    (await requireMcpService()).getStatusResponse()
   )
 
   register(
@@ -679,7 +691,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     {},
     async (payload, ctx): Promise<McpGetStatusResponse> => {
       const parsed = updateMcpSettingsSchema.parse(payload)
-      const service = requireMcpService()
+      const service = await requireMcpService()
       const prevSettings = service.getSettings()
       const res = await service.updateSettings(parsed)
       // Frozen Interface #2: Guarantee token invalidation when accessMode changes (even if mocked/wrapped)
@@ -697,22 +709,22 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     }
   )
 
-  register(IPC_CHANNELS.MCP_ROTATE_TOKEN, {}, (): McpRotateTokenResult =>
-    requireMcpService().rotateToken()
+  register(IPC_CHANNELS.MCP_ROTATE_TOKEN, {}, async (): Promise<McpRotateTokenResult> =>
+    (await requireMcpService()).rotateToken()
   )
 
   register(
     IPC_CHANNELS.MCP_LIST_PENDING_APPROVALS,
     {},
-    (): McpPendingApprovalRecord[] => mcpService?.listPendingApprovals() ?? []
+    (): McpPendingApprovalRecord[] => getLoadedMcpService()?.listPendingApprovals() ?? []
   )
 
   register(
     IPC_CHANNELS.MCP_RESOLVE_APPROVAL,
     {},
-    (payload): McpPendingApprovalRecord => {
+    async (payload): Promise<McpPendingApprovalRecord> => {
       const parsed = resolveMcpApprovalSchema.parse(payload)
-      const resolved = requireMcpService().resolveApproval(parsed)
+      const resolved = (await requireMcpService()).resolveApproval(parsed)
       if (!resolved) {
         throw new GuardIpcError(
           'NOT_FOUND',
@@ -728,7 +740,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     {},
     (payload): McpActionAuditRecord[] => {
       const parsed = listMcpActionAuditSchema.parse(payload)
-      return mcpService?.listActionAudit(parsed) ?? []
+      return getLoadedMcpService()?.listActionAudit(parsed) ?? []
     }
   )
 
@@ -843,10 +855,11 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     IPC_CHANNELS.SYNC_GET_STATUS,
     { allowWhenDbUnhealthy: true },
     async (): Promise<SyncMirrorStatusResult> => {
-      if (syncRuntime.getLegacySettings().mode === 'webdav') {
+      const rt = await getSyncRuntime()
+      if (rt.getLegacySettings().mode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('webdavStatus'))
       }
-      return syncRuntime.getLegacyStatus()
+      return rt.getLegacyStatus()
     }
   )
 
@@ -855,7 +868,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     { allowWhenDbUnhealthy: true },
     async (payload): Promise<SyncMirrorSettingsRecord> => {
       const parsed = updateSyncMirrorSettingsSchema.parse(payload)
-      const updated = await syncRuntime.updateLegacySettings(parsed)
+      const rt = await getSyncRuntime()
+      const updated = await rt.updateLegacySettings(parsed)
       onSafeLog?.('sync_settings_updated', updated.mode)
       return updated
     }
@@ -883,11 +897,12 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     { allowWhenDbUnhealthy: true },
     async (payload): Promise<TestSyncConnectionResult> => {
       const parsed = testSyncConnectionSchema.parse(payload ?? {}) ?? {}
-      const effectiveMode = parsed.mode ?? syncRuntime.getLegacySettings().mode
+      const rt = await getSyncRuntime()
+      const effectiveMode = parsed.mode ?? rt.getLegacySettings().mode
       if (effectiveMode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('webdavTest'))
       }
-      return syncRuntime.testLegacyConnection(parsed)
+      return rt.testLegacyConnection(parsed)
     }
   )
 
@@ -896,7 +911,8 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     {},
     async (payload, ctx): Promise<SyncPushResult> => {
       syncPushNowSchema.parse(payload ?? {})
-      if (syncRuntime.getLegacySettings().mode === 'webdav') {
+      const rt = await getSyncRuntime()
+      if (rt.getLegacySettings().mode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('push'))
       }
       ctx.assertStillAuthorized()
@@ -904,7 +920,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       if (!engine || !engine.isOpen()) {
         throw new GuardIpcError('DB_ENGINE_UNAVAILABLE', 'Database engine is not open')
       }
-      const result = await syncRuntime.pushLegacyNow()
+      const result = await rt.pushLegacyNow()
       ctx.assertStillAuthorized()
       onSafeLog?.('sync_mirror_push', result.status)
       return result
@@ -921,11 +937,12 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     },
     async (payload, ctx): Promise<SyncPullResult> => {
       syncPullAndRestoreSchema.parse(payload ?? {})
-      if (syncRuntime.getLegacySettings().mode === 'webdav') {
+      const rt = await getSyncRuntime()
+      if (rt.getLegacySettings().mode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('pull'))
       }
       ctx.assertStillAuthorized()
-      const result = await syncRuntime.pullLegacyVerifyOrSync()
+      const result = await rt.pullLegacyVerifyOrSync()
       ctx.assertStillAuthorized()
       return result
     }

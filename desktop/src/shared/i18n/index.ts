@@ -56,6 +56,8 @@ import enShareCard from './locales/en/shareCard.json'
 import zhShareCard from './locales/zh-CN/shareCard.json'
 import enShortTerm from './locales/en/shortTerm.json'
 import zhShortTerm from './locales/zh-CN/shortTerm.json'
+import enV14 from './locales/en/v14.json'
+import zhV14 from './locales/zh-CN/v14.json'
 
 export * from './types'
 export * from './locale'
@@ -90,7 +92,8 @@ export const resources = {
     checkin: enCheckin,
     obligationDialogs: enObligationDialogs,
     shareCard: enShareCard,
-    shortTerm: enShortTerm
+    shortTerm: enShortTerm,
+    v14: enV14
   },
   'zh-CN': {
     common: zhCommon,
@@ -120,7 +123,8 @@ export const resources = {
     checkin: zhCheckin,
     obligationDialogs: zhObligationDialogs,
     shareCard: zhShareCard,
-    shortTerm: zhShortTerm
+    shortTerm: zhShortTerm,
+    v14: zhV14
   }
 }
 

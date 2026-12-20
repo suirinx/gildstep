@@ -70,7 +70,7 @@ Windows and Android each work on their own. No sign-up is required, and you can 
 | **Windows Portable** | Windows 10 / 11 (x64) | Single executable without installation; updates open the verified download folder |
 | **Android APK** | Android 8.0+ | Standalone offline app with optional encrypted sync |
 
-In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and choose when to download, verify and install updates. Lab (1.1 test) and stable editions stay completely separate with their own ledgers and update packages.
+In Settings, open **About & Updates** (or **Software Updates** on Android) to review release notes and choose when to download, verify and install updates.
 
 ## Connecting a broker
 
@@ -81,13 +81,13 @@ Schwab and Interactive Brokers connections are optional and start in read-only m
 Gildstep uses the [MIT license](./LICENSE). Read the [privacy guide](./PRIVACY.md), [security policy](./SECURITY.md) and [third-party notices](./desktop/THIRD-PARTY-LICENSES.txt), or [contribute](./CONTRIBUTING.md).
 
 <details>
-<summary>Build the separate Lab edition from source</summary>
+<summary>Build from source (Windows PowerShell)</summary>
 
 ```powershell
 npm --prefix desktop ci
-npm --prefix desktop run dist:lab
+npm --prefix desktop run dist:win
 Push-Location android
-.\gradlew.bat assembleRelease -PgildstepLab=true
+.\gradlew.bat assembleRelease
 Pop-Location
 ```
 

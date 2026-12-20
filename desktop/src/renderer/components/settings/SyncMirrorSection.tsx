@@ -304,6 +304,10 @@ export function SyncMirrorSection() {
         pushToast({ tone: 'danger', title: t('sync.testFailed'), description: res.message })
         return
       }
+      if (!res.data.ok) {
+        pushToast({ tone: 'danger', title: t('sync.testFailed'), description: res.data.message })
+        return
+      }
       pushToast({ tone: 'ok', title: t('sync.tested'), description: res.data.message })
     } finally {
       setTesting(false)

@@ -70,7 +70,7 @@ Windows 和 Android 都能单独使用。无需注册，离线也能记账。账
 | **Windows 便携版** | Windows 10 / 11 (x64) | 免安装单文件，更新校验完成后直接打开文件所在位置 |
 | **Android 安装包** | Android 8.0 及以上 | 独立离线可用，按需开启端到端加密同步 |
 
-在设置中打开「软件更新与关于」（Android 为「软件更新」），即可查看更新说明并决定何时下载、校验和安装。1.1 测试版与正式版完全隔离，各自保存账本，安装包不混用。
+在设置中打开「软件更新与关于」（Android 为「软件更新」），即可查看更新说明并决定何时下载、校验和安装。
 
 ## 连接券商之前
 
@@ -81,13 +81,13 @@ Windows 和 Android 都能单独使用。无需注册，离线也能记账。账
 项目采用 [MIT 许可](./LICENSE)。查看[隐私说明](./PRIVACY.md)、[安全反馈](./SECURITY.md)、[第三方许可](./desktop/THIRD-PARTY-LICENSES.txt)或[参与开发](./CONTRIBUTING.md)。
 
 <details>
-<summary>从源码构建独立测试版</summary>
+<summary>从源码构建（Windows PowerShell）</summary>
 
 ```powershell
 npm --prefix desktop ci
-npm --prefix desktop run dist:lab
+npm --prefix desktop run dist:win
 Push-Location android
-.\gradlew.bat assembleRelease -PgildstepLab=true
+.\gradlew.bat assembleRelease
 Pop-Location
 ```
 

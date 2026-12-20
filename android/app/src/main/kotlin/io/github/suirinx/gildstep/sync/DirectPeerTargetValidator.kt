@@ -70,7 +70,7 @@ object DirectPeerTargetValidator {
         if (exactPeer == null) {
             return DirectPeerEligibility.Ineligible("inactive", endpoint, serverDeviceId, null)
         }
-        if (exactPeer.status != "active") {
+        if (exactPeer.status != "active" || cfg.lastErrorCode == "DEVICE_REVOKED") {
             return DirectPeerEligibility.Ineligible("revoked", endpoint, serverDeviceId, exactPeer)
         }
         val activePub = exactPeer.ed25519PublicKeyB64.trim()

@@ -1137,7 +1137,9 @@ function toPublicConfig(
     privacyMode: persisted.privacyMode,
     dataSharingMode,
     defaultStrategyLens: persisted.defaultStrategyLens,
-    customCliLabel: persisted.approvedCustomCliPath ? path.basename(persisted.approvedCustomCliPath) : null,
+    customCliLabel: persisted.approvedCustomCliPath
+      ? path.win32.basename(persisted.approvedCustomCliPath)
+      : null,
     customCliConfigured: Boolean(persisted.approvedCustomCliPath),
     customCliArgsPreset: persisted.customCliArgsPreset,
     marketCloseReminderEnabled: persisted.marketCloseReminderEnabled,
@@ -1234,7 +1236,7 @@ function sanitizeLoadedConfig(
     defaultStrategyLens: isOneOf(STRATEGY_LENS_IDS, r.defaultStrategyLens)
       ? r.defaultStrategyLens
       : base.defaultStrategyLens,
-    customCliLabel: approvedPath ? path.basename(approvedPath) : null,
+    customCliLabel: approvedPath ? path.win32.basename(approvedPath) : null,
     customCliConfigured: Boolean(approvedPath),
     customCliArgsPreset,
     marketCloseReminderEnabled:
@@ -3468,7 +3470,9 @@ class LocalAgentServiceImpl implements LocalAgentService {
             (config.customCliArgsPreset === 'claude_code_json' ||
               Boolean(
                 config.approvedCustomCliPath &&
-                  CLAUDE_BIN_BASENAME_PATTERN.test(path.basename(config.approvedCustomCliPath))
+                  CLAUDE_BIN_BASENAME_PATTERN.test(
+                    basenameForPlatform(config.approvedCustomCliPath, this.platform)
+                  )
               )))
 
         if (provider === 'agy') {
@@ -4042,7 +4046,9 @@ class LocalAgentServiceImpl implements LocalAgentService {
         } else {
           const isClaudeBinary = Boolean(
             config.approvedCustomCliPath &&
-              CLAUDE_BIN_BASENAME_PATTERN.test(path.basename(config.approvedCustomCliPath))
+              CLAUDE_BIN_BASENAME_PATTERN.test(
+                basenameForPlatform(config.approvedCustomCliPath, this.platform)
+              )
           )
           argv = isClaudeBinary ? ['--print'] : []
           if (followUpModelOverride) argv.push('--model', followUpModelOverride)

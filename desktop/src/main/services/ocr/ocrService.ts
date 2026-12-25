@@ -3,6 +3,7 @@ import { execFile as nodeExecFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import {
   DEFAULT_APP_SETTINGS,
@@ -37,6 +38,42 @@ function getStandardWindowsTesseractCandidates(): string[] {
 }
 
 const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp'])
+export const SAFE_TESSERACT_LANG_RE = /^[a-zA-Z0-9_][a-zA-Z0-9_+-]{0,39}$/
+
+export function isValidTesseractLang(lang: string): boolean {
+  return SAFE_TESSERACT_LANG_RE.test(lang)
+}
+
+/**
+ * On Windows, Tesseract/Leptonica fails to open paths containing non-ASCII / CJK characters
+ * under non-UTF-8 locales. Stages a temporary pure-ASCII copy and returns a cleanup callback.
+ */
+export function prepareTesseractImagePath(
+  resolvedPath: string,
+  imageBuffer: Buffer,
+  ext: string,
+  platform: NodeJS.Platform = process.platform,
+  tempDir: string = os.tmpdir()
+): { targetPath: string; cleanup: () => void } {
+  const safeExt = ALLOWED_IMAGE_EXTENSIONS.has(ext.toLowerCase()) ? ext.toLowerCase() : '.png'
+  const needsAsciiStage = platform === 'win32' && /[^\x20-\x7E]/.test(resolvedPath)
+  if (!needsAsciiStage) {
+    return { targetPath: resolvedPath, cleanup: () => {} }
+  }
+  const stageDir = /[^\x20-\x7E]/.test(tempDir) ? path.parse(resolvedPath).root : tempDir
+  const tempPath = path.join(stageDir, `gs-ocr-${crypto.randomUUID()}${safeExt}`)
+  fs.writeFileSync(tempPath, imageBuffer, { mode: 0o600 })
+  return {
+    targetPath: tempPath,
+    cleanup: () => {
+      try {
+        fs.unlinkSync(tempPath)
+      } catch {
+        // best-effort temp cleanup
+      }
+    }
+  }
+}
 
 export type SafeStorageAsyncDecryptResult = string | { result: string; shouldReEncrypt?: boolean }
 
@@ -550,7 +587,7 @@ export class OcrService {
             : DEFAULT_PERSISTED_OCR_CONFIG.engineMode,
         tesseractPath: typeof raw.tesseractPath === 'string' && raw.tesseractPath.trim() ? raw.tesseractPath.trim() : null,
         tesseractLang:
-          typeof raw.tesseractLang === 'string' && raw.tesseractLang.trim()
+          typeof raw.tesseractLang === 'string' && isValidTesseractLang(raw.tesseractLang.trim())
             ? raw.tesseractLang.trim()
             : DEFAULT_PERSISTED_OCR_CONFIG.tesseractLang,
         ollamaBaseUrl:
@@ -789,7 +826,7 @@ export class OcrService {
     }
     if (input.tesseractLang !== undefined) {
       const lang = input.tesseractLang.trim()
-      if (!/^[a-zA-Z0-9_+]{1,40}$/.test(lang)) {
+      if (!isValidTesseractLang(lang)) {
         throw new OcrServiceError('VALIDATION_ERROR', `Invalid Tesseract language code: ${lang}`)
       }
       next.tesseractLang = lang
@@ -1017,10 +1054,15 @@ export class OcrService {
         }
       }
 
+      const lang = this.config.tesseractLang.trim()
+      if (!isValidTesseractLang(lang)) {
+        throw new OcrServiceError('VALIDATION_ERROR', `Invalid Tesseract language code: ${lang}`)
+      }
+      const staged = prepareTesseractImagePath(path.resolve(input.filePath), img.buffer, img.ext)
       try {
         const { stdout } = await this.execFileImpl(
           bin,
-          [path.resolve(input.filePath), 'stdout', '-l', this.config.tesseractLang],
+          [staged.targetPath, 'stdout', '-l', lang],
           {
             shell: false,
             windowsHide: true,
@@ -1077,6 +1119,8 @@ export class OcrService {
           csvTextForPreview: '',
           externalHostUsed: null
         }
+      } finally {
+        staged.cleanup()
       }
     }
 

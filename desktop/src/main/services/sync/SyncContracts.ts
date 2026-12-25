@@ -154,6 +154,8 @@ export interface DiscoveredChanges {
   refs: RemoteObjectRef[]
   nextChangeToken: string | null
   fullRescanPerformed: boolean
+  /** True when remote listing hit page cap or returned an incomplete continuation state (must fail-closed & block pruning). */
+  listingTruncated?: boolean
 }
 
 export interface EncryptedSyncObject {

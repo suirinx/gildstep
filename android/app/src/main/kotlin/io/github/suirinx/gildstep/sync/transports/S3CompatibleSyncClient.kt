@@ -371,6 +371,7 @@ class S3CompatibleSyncClient(
     validationOptions: PolicyValidationOptions? = null,
     private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.S3_COMPATIBLE_POLICY),
     private val amzDateProvider: () -> String = { AwsSigV4Signer.currentAmzDate() },
+    private val maxListPages: Int = MAX_LIST_PAGES,
 ) : SyncTransport {
 
     override val id: String = "s3_compatible"
@@ -444,10 +445,13 @@ class S3CompatibleSyncClient(
     override suspend fun discoverChanges(cursor: TransportCursor): DiscoveredChanges = withContext(Dispatchers.IO) {
         val refs = mutableListOf<RemoteObjectRef>()
         val prefix = vaultPrefix()
+        val seenTokens = HashSet<String>()
         var continuationToken: String? = null
         var pageCount = 0
+        var listingTruncated = false
+        val pageLimit = maxListPages.coerceAtLeast(1)
 
-        while (pageCount < MAX_LIST_PAGES) {
+        while (true) {
             pageCount += 1
             val query = mutableListOf(
                 "list-type" to "2",
@@ -472,7 +476,7 @@ class S3CompatibleSyncClient(
                 ),
             )
             val xml = executeSigned(signed, method = "GET", body = null).use { resp ->
-                if (resp.code == 404) return@withContext DiscoveredChanges(emptyList(), null, true)
+                if (resp.code == 404) return@withContext DiscoveredChanges(emptyList(), null, fullRescanPerformed = true, listingTruncated = false)
                 if (!resp.isSuccessful) throw mapS3Status(resp.code, "S3 ListObjectsV2 failed")
                 resp.body?.string().orEmpty()
             }
@@ -492,11 +496,22 @@ class S3CompatibleSyncClient(
                     sizeBytes = item.sizeBytes,
                 )
             }
-            if (!parsed.isTruncated || parsed.nextContinuationToken.isNullOrBlank()) break
-            continuationToken = parsed.nextContinuationToken
+            if (!parsed.isTruncated) break
+            val nextTok = parsed.nextContinuationToken?.trim().orEmpty()
+            if (nextTok.isEmpty() || !seenTokens.add(nextTok) || pageCount >= pageLimit) {
+                // Fail-closed: remote S3 listing is incomplete; forbid pruning & full-sync claims.
+                listingTruncated = true
+                break
+            }
+            continuationToken = nextTok
         }
 
-        DiscoveredChanges(refs = refs, nextChangeToken = null, fullRescanPerformed = true)
+        DiscoveredChanges(
+            refs = refs,
+            nextChangeToken = null,
+            fullRescanPerformed = !listingTruncated,
+            listingTruncated = listingTruncated,
+        )
     }
 
     override suspend fun upload(objects: List<EncryptedSyncObject>): List<UploadReceipt> = withContext(Dispatchers.IO) {
@@ -678,12 +693,22 @@ class S3CompatibleSyncClient(
         return S3ListPage(items, truncated, nextToken)
     }
 
-    private fun decodeXmlEntities(raw: String): String = raw
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    private fun decodeXmlEntities(raw: String): String {
+        val decodedHex = Regex("&#x([0-9a-fA-F]+);").replace(raw) { m ->
+            val cp = m.groupValues[1].toIntOrNull(16)
+            if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+        }
+        val decodedDec = Regex("&#(\\d+);").replace(decodedHex) { m ->
+            val cp = m.groupValues[1].toIntOrNull(10)
+            if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+        }
+        return decodedDec
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+    }
 
     companion object {
         private const val MAX_LIST_PAGES = 100

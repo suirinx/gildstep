@@ -203,6 +203,43 @@ export function detectRetroEditWarnings(input: {
 }
 
 /**
+ * Formats a `Date` as a local calendar `YYYY-MM-DD` string (or in an explicit IANA `timeZone`).
+ * Avoids the UTC `.toISOString().slice(0, 10)` shift on early-morning month boundaries in UTC+ zones.
+ */
+export function formatLocalCalendarDate(date: Date = new Date(), timeZone?: string): string {
+  if (timeZone) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(date)
+    const year = parts.find((p) => p.type === 'year')?.value
+    const month = parts.find((p) => p.type === 'month')?.value
+    const day = parts.find((p) => p.type === 'day')?.value
+    if (year && month && day) {
+      return `${year}-${month}-${day}`
+    }
+  }
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+/**
+ * Resolves the default reconciliation lock-through date (last day of previous calendar month)
+ * using the user's local calendar date rather than UTC.
+ */
+export function resolveDefaultReconciliationLockDate(
+  now: Date = new Date(),
+  timeZone?: string
+): string {
+  const localToday = formatLocalCalendarDate(now, timeZone)
+  return getPreviousMonthEndDate(localToday) ?? localToday
+}
+
+/**
  * Computes the last calendar day of the previous month relative to `asOfDate` (YYYY-MM-DD).
  */
 export function getPreviousMonthEndDate(asOfDate: string): string | null {

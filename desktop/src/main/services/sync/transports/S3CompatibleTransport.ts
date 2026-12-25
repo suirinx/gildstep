@@ -47,7 +47,12 @@ export interface S3CompatibleTransportOptions {
   sleepFn?: (ms: number) => Promise<void>
   maxRetries?: number
   baseRetryDelayMs?: number
+  requestTimeoutMs?: number
+  maxListPages?: number
 }
+
+const DEFAULT_S3_REQUEST_TIMEOUT_MS = 30_000
+const DEFAULT_S3_MAX_LIST_PAGES = 100
 
 const FOLDER_TO_KIND: Readonly<Record<string, RemoteObjectRef['kind']>> = {
   [OPAQUE_OBJECT_FOLDERS.bootstrap]: 'bootstrap',
@@ -71,6 +76,14 @@ export function normalizeS3Prefix(rawPrefix?: string): string {
 
 function decodeXmlEntities(raw: string): string {
   return raw
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+      const cp = Number.parseInt(hex, 16)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const cp = Number.parseInt(dec, 10)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m
+    })
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -177,10 +190,13 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
   private readonly sleepFn: (ms: number) => Promise<void>
   private readonly maxRetries: number
   private readonly baseRetryDelayMs: number
+  private readonly requestTimeoutMs: number
+  private readonly maxListPages: number
 
   constructor(options: S3CompatibleTransportOptions) {
     const validated = assertPolicyOutboundUrl('S3CompatiblePolicy', options.endpointUrl)
-    this.endpointUrl = validated.origin
+    const cleanBasePath = validated.pathname.replace(/\/+$/, '')
+    this.endpointUrl = cleanBasePath ? `${validated.origin}${cleanBasePath}` : validated.origin
     this.region = options.region.trim() || 'auto'
     this.bucket = options.bucket.trim()
     this.addressingStyle = options.addressingStyle
@@ -199,7 +215,14 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
     this.opaqueVaultId = computeOpaqueVaultId(options.ledgerId, 'gildstep-s3-vault')
     const normalizedPrefix = normalizeS3Prefix(options.prefix)
     this.vaultPrefix = `${normalizedPrefix}${this.opaqueVaultId}/`
-    this.fetchFn = createPolicyScopedFetch('S3CompatiblePolicy', options.fetchFn)
+    this.requestTimeoutMs = Math.max(
+      250,
+      Math.min(120_000, options.requestTimeoutMs ?? DEFAULT_S3_REQUEST_TIMEOUT_MS)
+    )
+    this.maxListPages = Math.max(1, Math.min(1000, options.maxListPages ?? DEFAULT_S3_MAX_LIST_PAGES))
+    this.fetchFn = createPolicyScopedFetch('S3CompatiblePolicy', options.fetchFn, {
+      defaultTimeoutMs: this.requestTimeoutMs
+    })
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.sleepFn =
       options.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
@@ -238,11 +261,27 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
         extraHeaders: params.contentType ? { 'Content-Type': params.contentType } : undefined
       })
 
-      const resp = await this.fetchFn(signed.requestUrl, {
-        method: params.method,
-        headers: signed.headers,
-        body: params.body ? Buffer.from(params.body) : undefined
-      })
+      let resp: Response
+      try {
+        resp = await this.fetchFn(signed.requestUrl, {
+          method: params.method,
+          headers: signed.headers,
+          body: params.body ? Buffer.from(params.body) : undefined,
+          signal: AbortSignal.timeout(this.requestTimeoutMs)
+        })
+      } catch (err) {
+        if (err instanceof SyncTransportError) throw err
+        if (attempt < this.maxRetries) {
+          const delayMs = Math.min(2000, this.baseRetryDelayMs * 2 ** attempt)
+          await this.sleepFn(delayMs)
+          continue
+        }
+        throw new SyncTransportError(
+          'NETWORK_ERROR',
+          `S3 ${params.method} request failed or timed out`,
+          { retryable: true, cause: err }
+        )
+      }
       lastResp = resp
       if ((resp.status === 429 || resp.status >= 500) && attempt < this.maxRetries) {
         const delayMs = Math.min(2000, this.baseRetryDelayMs * 2 ** attempt)
@@ -275,12 +314,13 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
 
   public async discoverChanges(_cursor: TransportCursor): Promise<DiscoveredChanges> {
     const refs: RemoteObjectRef[] = []
+    const seenTokens = new Set<string>()
     let continuationToken: string | null = null
     let pages = 0
+    let listingTruncated = false
 
-    do {
+    while (true) {
       pages += 1
-      if (pages > 100) break
       const query: Array<[string, string]> = [
         ['list-type', '2'],
         ['max-keys', '500'],
@@ -314,10 +354,31 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
           sizeBytes: item.sizeBytes ?? undefined
         })
       }
-      continuationToken = parsed.isTruncated ? parsed.nextContinuationToken : null
-    } while (continuationToken)
+
+      if (!parsed.isTruncated) {
+        break
+      }
+
+      const nextToken = parsed.nextContinuationToken?.trim() ?? ''
+      if (!nextToken || seenTokens.has(nextToken) || pages >= this.maxListPages) {
+        // Fail-closed: remote listing is incomplete (page cap hit or missing/repeated continuation token).
+        listingTruncated = true
+        break
+      }
+      seenTokens.add(nextToken)
+      continuationToken = nextToken
+    }
 
     refs.sort((a, b) => a.objectId.localeCompare(b.objectId))
+    if (listingTruncated) {
+      return {
+        refs,
+        nextChangeToken: null,
+        fullRescanPerformed: false,
+        listingTruncated: true
+      }
+    }
+
     const nextChangeToken = crypto
       .createHash('sha256')
       .update(refs.map((r) => `${r.objectId}:${r.etag ?? ''}`).join('|'), 'utf8')
@@ -327,7 +388,8 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
     return {
       refs,
       nextChangeToken,
-      fullRescanPerformed: true
+      fullRescanPerformed: true,
+      listingTruncated: false
     }
   }
 

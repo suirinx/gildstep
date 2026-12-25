@@ -811,4 +811,48 @@ class SyncTransportsMockWebServerTest {
         }
         Unit
     }
+
+    @Test
+    fun n06_s3CompatibleSyncClient_marksListingTruncatedFailClosed() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val s3 = io.github.suirinx.gildstep.sync.transports.S3CompatibleSyncClient(
+                rawEndpointUrl = server.url("/s3").toString(),
+                region = "auto",
+                bucket = "my-vault",
+                rawPrefix = "backups",
+                addressingStyle = io.github.suirinx.gildstep.sync.transports.S3AddressingStyle.PATH,
+                accessKeyId = "AKIAEXAMPLE",
+                secretAccessKey = "secret-key",
+                ledgerId = "ledger-android-trunc",
+                allowLoopbackForTest = true,
+                maxListPages = 2,
+            )
+            val prefix = s3.vaultPrefix()
+            fun xmlPage(name: String, truncated: Boolean, token: String? = null) = """
+                <ListBucketResult>
+                  <IsTruncated>$truncated</IsTruncated>
+                  ${if (token != null) "<NextContinuationToken>$token</NextContinuationToken>" else ""}
+                  <Contents><Key>${prefix}operations/$name</Key><ETag>"e1"</ETag><Size>64</Size></Contents>
+                </ListBucketResult>
+            """.trimIndent()
+
+            // Case 1: Page cap reached while still truncated
+            server.enqueue(MockResponse().setResponseCode(200).setBody(xmlPage("b1.bin", true, "tok-2")))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(xmlPage("b2.bin", true, "tok-3")))
+            val capRes = s3.discoverChanges(TransportCursor(null))
+            assertFalse(capRes.fullRescanPerformed)
+            assertTrue(capRes.listingTruncated)
+            assertEquals(2, capRes.refs.size)
+
+            // Case 2: IsTruncated=true with missing NextContinuationToken
+            server.enqueue(MockResponse().setResponseCode(200).setBody(xmlPage("b3.bin", true, null)))
+            val missingTokRes = s3.discoverChanges(TransportCursor(null))
+            assertFalse(missingTokRes.fullRescanPerformed)
+            assertTrue(missingTokRes.listingTruncated)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

@@ -303,7 +303,11 @@ export interface PolicyValidationOptions {
   allowServeLoopback?: boolean
   /** Only for MarketIntelPolicy when fetching a user-subscribed custom public HTTPS RSS/Atom feed. */
   allowCustomPublicRss?: boolean
+  /** Default per-request AbortSignal timeout (ms) applied when caller omits `init.signal` (defaults to 30000 ms). */
+  defaultTimeoutMs?: number
 }
+
+export const DEFAULT_POLICY_FETCH_TIMEOUT_MS = 30_000
 
 export function assertPolicyOutboundUrl(
   policy: NetworkPolicyId,
@@ -638,11 +642,16 @@ export function createPolicyScopedFetch(
   options?: PolicyValidationOptions
 ): PolicyFetchFn {
   const spec = NETWORK_POLICY_SPECS[policy]
+  const timeoutMs = Math.max(
+    250,
+    Math.min(120_000, options?.defaultTimeoutMs ?? DEFAULT_POLICY_FETCH_TIMEOUT_MS)
+  )
   return async (input: string, init?: RequestInit): Promise<Response> => {
     assertPolicyOutboundUrl(policy, input, options)
     const enforcedInit: RequestInit = {
       ...init,
-      redirect: spec.allowRedirects ? (init?.redirect ?? 'follow') : 'manual'
+      redirect: spec.allowRedirects ? (init?.redirect ?? 'follow') : 'manual',
+      signal: init?.signal ?? AbortSignal.timeout(timeoutMs)
     }
     const response = await baseFetch(input, enforcedInit)
     if (!spec.allowRedirects && response.status >= 300 && response.status < 400) {

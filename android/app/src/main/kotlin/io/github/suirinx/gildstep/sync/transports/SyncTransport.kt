@@ -67,6 +67,7 @@ data class DiscoveredChanges(
     val refs: List<RemoteObjectRef>,
     val nextChangeToken: String?,
     val fullRescanPerformed: Boolean,
+    val listingTruncated: Boolean = false,
 )
 
 data class EncryptedSyncObject(

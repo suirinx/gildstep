@@ -469,6 +469,14 @@ export class SyncCoordinator implements ISyncCoordinator {
         knownVersionVector: this.operationStore.getVersionVector()
       })
 
+      if (discovered.listingTruncated) {
+        throw new SyncTransportError(
+          'SERVER_ERROR',
+          'Remote object listing was truncated before completion; refusing to prune or claim full sync success',
+          { retryable: true }
+        )
+      }
+
       // Download order: bootstrap epoch bundles -> checkpoints -> op_batches -> acks
       const uniqueRefs = new Map(discovered.refs.map((ref) => [ref.objectId, ref]))
       const toDownload = [...uniqueRefs.values()].filter(
@@ -705,7 +713,8 @@ export class SyncCoordinator implements ISyncCoordinator {
       // target contains a recoverable copy. Only prune objects listed on this target.
       const checkpointRef = latestCp && this.operationStore.getCheckpointRecord(latestCp.checkpointId)?.remoteObjectRef
       if (latestCp && isPrunableTransport(transport) && !this.isLocked() &&
-          discovered.fullRescanPerformed && checkpointRef && uniqueRefs.get(checkpointRef)?.kind === 'checkpoint') {
+          discovered.fullRescanPerformed && !discovered.listingTruncated &&
+          checkpointRef && uniqueRefs.get(checkpointRef)?.kind === 'checkpoint') {
         const pruneCheck = this.checkpointService.evaluatePrunableChunks(latestCp.checkpointId)
         if (pruneCheck.eligible && pruneCheck.prunableChunkRefs.length > 0) {
           const toDelete = pruneCheck.prunableChunkRefs.filter((id) => uniqueRefs.get(id)?.kind === 'op_batch')

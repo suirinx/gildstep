@@ -18,7 +18,7 @@ import {
 } from '@shared/types/domain'
 import {
   RECONCILIATION_DIFF_CATEGORY_LABELS,
-  getPreviousMonthEndDate
+  resolveDefaultReconciliationLockDate
 } from '@shared/engine/reconciliation'
 import { currencyMinorFactor, toMinorUnits } from '@shared/engine/money'
 import { formatDate } from '@shared/i18n/runtime'
@@ -99,10 +99,8 @@ export function ReconciliationLockPanel({ baseCurrency }: ReconciliationLockPane
   const pushToast = useAppStore((s) => s.pushToast)
 
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [lockedThroughDate, setLockedThroughDate] = useState<string>(
-    () =>
-      getPreviousMonthEndDate(new Date().toISOString().slice(0, 10)) ??
-      new Date().toISOString().slice(0, 10)
+  const [lockedThroughDate, setLockedThroughDate] = useState<string>(() =>
+    resolveDefaultReconciliationLockDate()
   )
   const [loadingDateExpected, setLoadingDateExpected] = useState(false)
   const [hasExpectedForDate, setHasExpectedForDate] = useState(false)
@@ -185,8 +183,7 @@ export function ReconciliationLockPanel({ baseCurrency }: ReconciliationLockPane
     const targetDate =
       reconciliationStatus?.recommendedNextLockDate ??
       latestLock?.lockedThroughDate ??
-      getPreviousMonthEndDate(new Date().toISOString().slice(0, 10)) ??
-      new Date().toISOString().slice(0, 10)
+      resolveDefaultReconciliationLockDate()
     setLockedThroughDate(targetDate)
     setExpectedStr('')
     setObservedStr('')

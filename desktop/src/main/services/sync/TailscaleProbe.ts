@@ -5,6 +5,8 @@
 //   and Mode B (strict confirmed Tailscale interface IP bind, ZERO 0.0.0.0 wildcards).
 
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import {
   assertPolicyListenerBindAddress,
   isTailscaleHostname,
@@ -12,6 +14,76 @@ import {
   isTailscaleIpv6
 } from './NetworkPolicies'
 import { SyncTransportError } from './SyncTransport'
+
+const MIN_CLI_TIMEOUT_MS = 250
+const MAX_CLI_TIMEOUT_MS = 30_000
+const WIN_SHIM_EXTENSIONS = new Set(['.cmd', '.bat', '.ps1'])
+
+/**
+ * Resolves the `tailscale` CLI strictly from absolute directories in PATH (never relative/CWD)
+ * plus standard Windows Program Files install locations so Windows CreateProcess CWD hijacking is impossible.
+ */
+export function resolveTrustedTailscaleExecutable(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  fileExists: (p: string) => boolean = (p) => {
+    try {
+      return fs.statSync(p).isFile()
+    } catch {
+      return false
+    }
+  }
+): string | null {
+  const isWin = platform === 'win32'
+  const rawPath = env.PATH ?? env.Path ?? env.path ?? ''
+  const sep = isWin ? ';' : ':'
+  const pathDirs = rawPath
+    .split(sep)
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
+    .filter((dir) => {
+      if (!dir || dir === '.' || dir === '..') return false
+      return isWin ? path.win32.isAbsolute(dir) : path.posix.isAbsolute(dir)
+    })
+
+  const joinPath = isWin ? path.win32.join : path.posix.join
+  const candidates: string[] = []
+  for (const dir of pathDirs) {
+    if (isWin) {
+      candidates.push(joinPath(dir, 'tailscale.exe'))
+      candidates.push(joinPath(dir, 'tailscale.cmd'))
+      candidates.push(joinPath(dir, 'tailscale.bat'))
+    } else {
+      candidates.push(joinPath(dir, 'tailscale'))
+    }
+  }
+
+  if (isWin) {
+    const programFiles = (env.ProgramFiles ?? env.PROGRAMFILES ?? '').trim()
+    if (programFiles && path.win32.isAbsolute(programFiles)) {
+      candidates.push(path.win32.join(programFiles, 'Tailscale', 'tailscale.exe'))
+    }
+    const programFilesX86 = (env['ProgramFiles(x86)'] ?? '').trim()
+    if (programFilesX86 && path.win32.isAbsolute(programFilesX86)) {
+      candidates.push(path.win32.join(programFilesX86, 'Tailscale', 'tailscale.exe'))
+    }
+  }
+
+  const ranked = isWin
+    ? [
+        ...candidates.filter((c) => path.win32.extname(c).toLowerCase() === '.exe'),
+        ...candidates.filter((c) => WIN_SHIM_EXTENSIONS.has(path.win32.extname(c).toLowerCase()))
+      ]
+    : candidates
+
+  const seen = new Set<string>()
+  for (const candidate of ranked) {
+    const key = isWin ? candidate.toLowerCase() : candidate
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (fileExists(candidate)) return candidate
+  }
+  return null
+}
 
 export const TAILSCALE_SERVE_CT_PRIVACY_WARNING =
   'Enabling Tailscale Serve HTTPS requests a TLS certificate for your *.ts.net MagicDNS name, which is recorded in public Certificate Transparency (CT) logs. Prefer Direct IP mode if you do not want your MagicDNS hostname published to CT logs.' as const
@@ -68,11 +140,25 @@ export function defaultExecCli(
   args: readonly string[],
   timeoutMs: number
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const safeTimeoutMs = Math.max(
+    MIN_CLI_TIMEOUT_MS,
+    Math.min(MAX_CLI_TIMEOUT_MS, Math.trunc(timeoutMs) || 3000)
+  )
+  let resolvedCommand = command
+  if (command === 'tailscale') {
+    const trusted = resolveTrustedTailscaleExecutable()
+    if (!trusted) {
+      const err = new Error('spawn tailscale ENOENT') as NodeJS.ErrnoException
+      err.code = 'ENOENT'
+      return Promise.reject(err)
+    }
+    resolvedCommand = trusted
+  }
   return new Promise((resolve, reject) => {
     execFile(
-      command,
+      resolvedCommand,
       [...args],
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+      { shell: false, timeout: safeTimeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
           const code = (err as NodeJS.ErrnoException).code

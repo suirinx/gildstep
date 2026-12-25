@@ -131,15 +131,18 @@ export function signAwsSigV4Request(input: AwsSigV4SignInput): AwsSigV4SignedReq
   const defaultPort = protocol === 'https:' ? '443' : '80'
   const portSuffix = parsed.port && parsed.port !== defaultPort ? `:${parsed.port}` : ''
 
+  const basePath = parsed.pathname.replace(/^\/+|\/+$/g, '')
   const cleanKey = input.objectKey.replace(/^\/+/, '')
   let hostHeader: string
   let rawPath: string
   if (input.addressingStyle === 'virtual_host') {
     hostHeader = `${input.bucket}.${baseHost}${portSuffix}`
-    rawPath = cleanKey.length > 0 ? `/${cleanKey}` : '/'
+    const joined = [basePath, cleanKey].filter((seg) => seg.length > 0).join('/')
+    rawPath = joined.length > 0 ? `/${joined}` : '/'
   } else {
     hostHeader = `${baseHost}${portSuffix}`
-    rawPath = cleanKey.length > 0 ? `/${input.bucket}/${cleanKey}` : `/${input.bucket}`
+    const joined = [basePath, input.bucket, cleanKey].filter((seg) => seg.length > 0).join('/')
+    rawPath = joined.length > 0 ? `/${joined}` : '/'
   }
 
   const canonicalUri = buildCanonicalUri(rawPath)

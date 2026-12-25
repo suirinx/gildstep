@@ -245,6 +245,13 @@ class SyncCoordinator(
             val feed = if (transport.capabilities.supportsIncrementalChangeFeed) TRANSPORT_FEED_ACTOR_ID + scope else TRANSPORT_FEED_ACTOR_ID
             val transportCursorRow = operationStore.getCursor(transport.id, feed, 1)
             val discovered = transport.discoverChanges(TransportCursor(transportCursorRow?.remoteChangeToken))
+            if (discovered.listingTruncated) {
+                throw SyncTransportException(
+                    SyncTransportErrorCode.SERVER_ERROR,
+                    "Remote object listing was truncated before completion; refusing to prune or claim full sync success",
+                    retryable = true,
+                )
+            }
 
             val unseenRefs = discovered.refs.distinctBy { it.objectId }.filter { ref ->
                 ref.kind == RemoteObjectKind.ACK || !operationStore.isInboxObjectAlreadySeen(transport.id, ref.objectId)
@@ -432,7 +439,7 @@ class SyncCoordinator(
             if (createCheckpointAndPruneIfEligible) {
                 val allRemoteOpRefs = discovered.refs.filter { it.kind == RemoteObjectKind.OP_BATCH }
                 val latestCp = operationStore.getLatestCheckpoint()
-                if (latestCp != null && discovered.fullRescanPerformed &&
+                if (latestCp != null && discovered.fullRescanPerformed && !discovered.listingTruncated &&
                     discovered.refs.any { it.kind == RemoteObjectKind.CHECKPOINT && it.objectId == latestCp.remoteObjectRef } &&
                     operationStore.isCheckpointAckedByAllActiveDevices(latestCp.checkpointId)
                 ) {

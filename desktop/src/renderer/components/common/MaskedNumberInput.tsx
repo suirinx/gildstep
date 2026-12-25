@@ -107,16 +107,20 @@ export function MaskedNumberInput({
           id={inputId}
           name={name}
           data-testid={dataTestId}
+          data-masked-value={shouldMask && value.trim().length > 0 ? 'hidden' : undefined}
           type={shouldMask ? 'password' : 'text'}
           inputMode="decimal"
           autoComplete="off"
           spellCheck={false}
           autoFocus={autoFocus}
           disabled={disabled}
+          readOnly={shouldMask}
           required={required}
-          value={value}
+          value={shouldMask ? '' : value}
           placeholder={shouldMask ? '••••••' : placeholder}
-          onChange={(e) => handleTextChange(e.target.value)}
+          onChange={(e) => {
+            if (!shouldMask) handleTextChange(e.target.value)
+          }}
           className="h-full w-full min-w-0 border-0 bg-transparent text-[13px] tabular-nums outline-none"
           style={{ color: 'var(--ink-primary)' }}
           aria-invalid={Boolean(error)}

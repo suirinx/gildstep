@@ -131,7 +131,19 @@ export function signAwsSigV4Request(input: AwsSigV4SignInput): AwsSigV4SignedReq
   const defaultPort = protocol === 'https:' ? '443' : '80'
   const portSuffix = parsed.port && parsed.port !== defaultPort ? `:${parsed.port}` : ''
 
-  const basePath = parsed.pathname.replace(/^\/+|\/+$/g, '')
+  const rawBasePath = parsed.pathname.replace(/^\/+|\/+$/g, '')
+  const basePath = rawBasePath
+    ? rawBasePath
+        .split('/')
+        .map((seg) => {
+          try {
+            return decodeURIComponent(seg)
+          } catch {
+            return seg
+          }
+        })
+        .join('/')
+    : ''
   const cleanKey = input.objectKey.replace(/^\/+/, '')
   let hostHeader: string
   let rawPath: string

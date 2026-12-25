@@ -186,7 +186,7 @@ object AwsSigV4Signer {
         val isDefaultPort = rawPort <= 0 || (scheme == "https" && rawPort == 443) || (scheme == "http" && rawPort == 80)
         val portSuffix = if (isDefaultPort) "" else ":$rawPort"
 
-        val basePath = (uri.rawPath ?: "").trim('/')
+        val basePath = (uri.path ?: "").trim('/')
         val cleanKey = req.objectKey.trimStart('/')
         val hostHeader: String
         val rawFullPath: String
@@ -476,11 +476,16 @@ class S3CompatibleSyncClient(
                 ),
             )
             val xml = executeSigned(signed, method = "GET", body = null).use { resp ->
-                if (resp.code == 404) return@withContext DiscoveredChanges(emptyList(), null, fullRescanPerformed = true, listingTruncated = false)
+                // P1-08: NEVER treat HTTP 404 (especially on continuation pages) as a healthy empty full rescan!
                 if (!resp.isSuccessful) throw mapS3Status(resp.code, "S3 ListObjectsV2 failed")
                 resp.body?.string().orEmpty()
             }
             val parsed = parseListObjectsV2Xml(xml)
+            // P1-08: Empty body, malformed XML, or missing explicit <IsTruncated> MUST fail closed!
+            if (!parsed.validXml || !parsed.hasIsTruncated) {
+                listingTruncated = true
+                break
+            }
             for (item in parsed.contents) {
                 if (!item.key.startsWith(prefix)) continue
                 val rel = item.key.removePrefix(prefix)
@@ -668,15 +673,19 @@ class S3CompatibleSyncClient(
     internal data class S3ListPage(
         val contents: List<S3ListItem>,
         val isTruncated: Boolean,
+        val hasIsTruncated: Boolean,
+        val validXml: Boolean,
         val nextContinuationToken: String?,
     )
 
     internal fun parseListObjectsV2Xml(xml: String): S3ListPage {
+        val validXml = Regex("<ListBucketResult\\b[^>]*>", RegexOption.IGNORE_CASE).containsMatchIn(xml) &&
+            Regex("</ListBucketResult>", RegexOption.IGNORE_CASE).containsMatchIn(xml)
         val contentsRe = Regex("<Contents\\b[^>]*>([\\s\\S]*?)</Contents>", RegexOption.IGNORE_CASE)
         val keyRe = Regex("<Key>([^<]+)</Key>", RegexOption.IGNORE_CASE)
         val etagRe = Regex("<ETag>([^<]+)</ETag>", RegexOption.IGNORE_CASE)
         val sizeRe = Regex("<Size>(\\d+)</Size>", RegexOption.IGNORE_CASE)
-        val truncRe = Regex("<IsTruncated>([^<]+)</IsTruncated>", RegexOption.IGNORE_CASE)
+        val truncRe = Regex("<IsTruncated>\\s*(true|false)\\s*</IsTruncated>", RegexOption.IGNORE_CASE)
         val tokenRe = Regex("<NextContinuationToken>([^<]+)</NextContinuationToken>", RegexOption.IGNORE_CASE)
 
         val items = contentsRe.findAll(xml).mapNotNull { m ->
@@ -688,9 +697,11 @@ class S3CompatibleSyncClient(
             S3ListItem(key, etag, size)
         }.toList()
 
-        val truncated = truncRe.find(xml)?.groupValues?.get(1)?.trim().equals("true", ignoreCase = true)
+        val truncMatch = truncRe.find(xml)
+        val hasIsTruncated = truncMatch != null
+        val truncated = truncMatch?.groupValues?.get(1)?.trim().equals("true", ignoreCase = true) == true
         val nextToken = tokenRe.find(xml)?.groupValues?.get(1)?.trim()?.let { decodeXmlEntities(it) }
-        return S3ListPage(items, truncated, nextToken)
+        return S3ListPage(items, truncated, hasIsTruncated, validXml, nextToken)
     }
 
     private fun decodeXmlEntities(raw: String): String {

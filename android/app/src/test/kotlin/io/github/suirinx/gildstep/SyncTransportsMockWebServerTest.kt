@@ -851,6 +851,44 @@ class SyncTransportsMockWebServerTest {
             val missingTokRes = s3.discoverChanges(TransportCursor(null))
             assertFalse(missingTokRes.fullRescanPerformed)
             assertTrue(missingTokRes.listingTruncated)
+
+            // Case 3 (P1-08): Empty HTTP 200 body, truncated XML, and missing <IsTruncated> ALL fail closed
+            for (badXml in listOf(
+                "",
+                "<ListBucketResult><Contents><Key>${prefix}operations/b4.bin</Key>",
+                "<ListBucketResult><Contents><Key>${prefix}operations/b4.bin</Key></Contents></ListBucketResult>",
+            )) {
+                server.enqueue(MockResponse().setResponseCode(200).setBody(badXml))
+                val badRes = s3.discoverChanges(TransportCursor(null))
+                assertFalse("Bad XML must never report fullRescanPerformed", badRes.fullRescanPerformed)
+                assertTrue("Bad XML must set listingTruncated=true", badRes.listingTruncated)
+            }
+
+            // Case 4 (P1-08): Continuation page HTTP 404 MUST fail closed (throw), NEVER return empty full rescan!
+            server.enqueue(MockResponse().setResponseCode(200).setBody(xmlPage("b5.bin", true, "tok-page2")))
+            server.enqueue(MockResponse().setResponseCode(404))
+            try {
+                s3.discoverChanges(TransportCursor(null))
+                fail("Continuation HTTP 404 must fail closed instead of returning empty full rescan")
+            } catch (e: SyncTransportException) {
+                assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
+            }
+
+            // P2: Percent-encoded & non-ASCII basePath segments match Desktop SigV4 single-encoding
+            val signedEncoded = io.github.suirinx.gildstep.sync.transports.AwsSigV4Signer.sign(
+                io.github.suirinx.gildstep.sync.transports.AwsSigV4SignRequest(
+                    addressingStyle = io.github.suirinx.gildstep.sync.transports.S3AddressingStyle.PATH,
+                    method = "GET",
+                    endpointUrl = "https://nas.example.com/s3/my%20proxy/%E6%B5%8B%E8%AF%95",
+                    bucket = "my-vault",
+                    objectKey = "op/b1.bin",
+                    region = "auto",
+                    accessKeyId = "AKIAEXAMPLE",
+                    secretAccessKey = "secret-key",
+                    amzDate = "20261226T000000Z",
+                ),
+            )
+            assertEquals("/s3/my%20proxy/%E6%B5%8B%E8%AF%95/my-vault/op/b1.bin", signedEncoded.canonicalUri)
         } finally {
             server.shutdown()
         }

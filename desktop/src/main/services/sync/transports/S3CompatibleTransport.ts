@@ -94,8 +94,12 @@ function decodeXmlEntities(raw: string): string {
 export function parseListObjectsV2Xml(xml: string): {
   contents: Array<{ key: string; etag: string | null; sizeBytes: number | null }>
   isTruncated: boolean
+  hasIsTruncated: boolean
+  validXml: boolean
   nextContinuationToken: string | null
 } {
+  const validXml =
+    /<ListBucketResult\b[^>]*>/i.test(xml) && /<\/ListBucketResult>/i.test(xml)
   const contents: Array<{ key: string; etag: string | null; sizeBytes: number | null }> = []
   const itemRe = /<Contents\b[^>]*>([\s\S]*?)<\/Contents>/gi
   let match: RegExpExecArray | null
@@ -117,6 +121,8 @@ export function parseListObjectsV2Xml(xml: string): {
   return {
     contents,
     isTruncated: truncMatch ? truncMatch[1].toLowerCase() === 'true' : false,
+    hasIsTruncated: Boolean(truncMatch),
+    validXml,
     nextContinuationToken: tokenMatch ? decodeXmlEntities(tokenMatch[1].trim()) : null
   }
 }
@@ -339,6 +345,12 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
       }
       const xml = await resp.text()
       const parsed = parseListObjectsV2Xml(xml)
+      // P1-08: Empty body, malformed/truncated XML, or missing explicit <IsTruncated> MUST fail closed
+      // so SyncCoordinator NEVER treats a corrupted page as a full rescan or triggers pruning.
+      if (!parsed.validXml || !parsed.hasIsTruncated) {
+        listingTruncated = true
+        break
+      }
       for (const item of parsed.contents) {
         if (!item.key.startsWith(this.vaultPrefix)) continue
         const rel = item.key.slice(this.vaultPrefix.length)

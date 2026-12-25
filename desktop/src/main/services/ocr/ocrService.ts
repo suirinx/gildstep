@@ -46,28 +46,51 @@ export function isValidTesseractLang(lang: string): boolean {
 
 /**
  * On Windows, Tesseract/Leptonica fails to open paths containing non-ASCII / CJK characters
- * under non-UTF-8 locales. Stages a temporary pure-ASCII copy and returns a cleanup callback.
+ * under non-UTF-8 locales. Stages into a restricted app-private or per-run ASCII temp subdir;
+ * if NO private pure-ASCII directory is available, falls back to streaming via Tesseract `stdin`
+ * so raw financial screenshots are NEVER written to a drive root or shared directory (P1-10).
  */
 export function prepareTesseractImagePath(
   resolvedPath: string,
   imageBuffer: Buffer,
   ext: string,
   platform: NodeJS.Platform = process.platform,
-  tempDir: string = os.tmpdir()
-): { targetPath: string; cleanup: () => void } {
+  tempDir: string = os.tmpdir(),
+  privateBaseDir?: string
+): { targetPath: string; stdinBuffer?: Buffer; cleanup: () => void } {
   const safeExt = ALLOWED_IMAGE_EXTENSIONS.has(ext.toLowerCase()) ? ext.toLowerCase() : '.png'
   const needsAsciiStage = platform === 'win32' && /[^\x20-\x7E]/.test(resolvedPath)
   if (!needsAsciiStage) {
     return { targetPath: resolvedPath, cleanup: () => {} }
   }
-  const stageDir = /[^\x20-\x7E]/.test(tempDir) ? path.parse(resolvedPath).root : tempDir
-  const tempPath = path.join(stageDir, `gs-ocr-${crypto.randomUUID()}${safeExt}`)
+
+  const asciiPrivateDir =
+    privateBaseDir && privateBaseDir.trim().length > 0 && !/[^\x20-\x7E]/.test(privateBaseDir)
+      ? privateBaseDir
+      : null
+  const asciiTempDir = tempDir && tempDir.trim().length > 0 && !/[^\x20-\x7E]/.test(tempDir) ? tempDir : null
+  const stageRoot = asciiPrivateDir ?? asciiTempDir
+
+  if (!stageRoot) {
+    // Both source path and all private/temp directories contain non-ASCII:
+    // stream via stdin directly — NEVER write sensitive screenshots to a drive root or shared root!
+    return { targetPath: 'stdin', stdinBuffer: imageBuffer, cleanup: () => {} }
+  }
+
+  fs.mkdirSync(stageRoot, { recursive: true, mode: 0o700 })
+  const stageSubdir = fs.mkdtempSync(path.join(stageRoot, 'gildstep-ocr-'))
+  try {
+    fs.chmodSync(stageSubdir, 0o700)
+  } catch {
+    // Windows ACLs govern directory ownership; chmod is best-effort.
+  }
+  const tempPath = path.join(stageSubdir, `img-${crypto.randomUUID()}${safeExt}`)
   fs.writeFileSync(tempPath, imageBuffer, { mode: 0o600 })
   return {
     targetPath: tempPath,
     cleanup: () => {
       try {
-        fs.unlinkSync(tempPath)
+        fs.rmSync(stageSubdir, { recursive: true, force: true })
       } catch {
         // best-effort temp cleanup
       }
@@ -176,6 +199,7 @@ export type ExecFileFn = (
     maxBuffer: number
     env: NodeJS.ProcessEnv
     signal?: AbortSignal
+    stdinBuffer?: Buffer
   }
 ) => Promise<{ stdout: string; stderr: string }>
 
@@ -379,16 +403,22 @@ function defaultExecFile(
     maxBuffer: number
     env: NodeJS.ProcessEnv
     signal?: AbortSignal
+    stdinBuffer?: Buffer
   }
 ): Promise<{ stdout: string; stderr: string }> {
+  const { stdinBuffer, ...execOpts } = options
   return new Promise((resolve, reject) => {
-    nodeExecFile(file, [...args], options, (err, stdout, stderr) => {
+    const child = nodeExecFile(file, [...args], execOpts, (err, stdout, stderr) => {
       if (err) {
         reject(err)
         return
       }
       resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
     })
+    if (stdinBuffer && child.stdin) {
+      child.stdin.on('error', () => undefined)
+      child.stdin.end(stdinBuffer)
+    }
   })
 }
 
@@ -1058,7 +1088,14 @@ export class OcrService {
       if (!isValidTesseractLang(lang)) {
         throw new OcrServiceError('VALIDATION_ERROR', `Invalid Tesseract language code: ${lang}`)
       }
-      const staged = prepareTesseractImagePath(path.resolve(input.filePath), img.buffer, img.ext)
+      const staged = prepareTesseractImagePath(
+        path.resolve(input.filePath),
+        img.buffer,
+        img.ext,
+        process.platform,
+        os.tmpdir(),
+        path.join(this.securityDir, '.ocr-staging')
+      )
       try {
         const { stdout } = await this.execFileImpl(
           bin,
@@ -1069,7 +1106,8 @@ export class OcrService {
             timeout: TESSERACT_TIMEOUT_MS,
             maxBuffer: 4 * 1024 * 1024,
             env: buildCleanOfflineTesseractEnv(),
-            signal: effectiveSignal
+            signal: effectiveSignal,
+            ...(staged.stdinBuffer ? { stdinBuffer: staged.stdinBuffer } : {})
           }
         )
         const parsed = parseOcrTextToCandidates(stdout, todayIso)

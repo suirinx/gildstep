@@ -104,6 +104,32 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
     expect(resBroken.fullRescanPerformed).toBe(false)
     expect(resBroken.listingTruncated).toBe(true)
     expect(resBroken.nextChangeToken).toBeNull()
+
+    // Case 3 (P1-08): HTTP 200 empty body, malformed XML, or missing <IsTruncated> MUST fail closed!
+    for (const badXml of [
+      '',
+      '<ListBucketResult><Contents><Key>partial</Key>',
+      `<ListBucketResult><Contents><Key>backups/${missingVaultId}/operations/b1.bin</Key></Contents></ListBucketResult>`
+    ]) {
+      const transportBadXml = new S3CompatibleTransport({
+        endpointUrl: 'https://r2.example.cloudflarestorage.com',
+        region: 'auto',
+        bucket: 'my-vault',
+        prefix: 'backups',
+        addressingStyle: 'path',
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'super-secret',
+        ledgerId: 'ledger-trunc-missing',
+        fetchFn: async () => new Response(badXml, { status: 200 })
+      })
+      const resBad = await transportBadXml.discoverChanges({
+        remoteChangeToken: null,
+        knownVersionVector: {}
+      })
+      expect(resBad.fullRescanPerformed).toBe(false)
+      expect(resBad.listingTruncated).toBe(true)
+      expect(resBad.nextChangeToken).toBeNull()
+    }
   })
 
   it('N07: SyncCoordinator fails closed and FORBIDS pruning or claiming full sync success when listing is truncated', async () => {
@@ -201,6 +227,20 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
     })
     await transport.connect()
     expect(requestedUrls[0]).toMatch(/^https:\/\/nas\.example\.com\/s3\/proxy\/my-vault\?/)
+
+    // P2: Percent-encoded & non-ASCII basePath segments are single-encoded consistently with Android
+    const signedEncoded = signAwsSigV4Request({
+      addressingStyle: 'path',
+      method: 'GET',
+      endpointUrl: 'https://nas.example.com/s3/my%20proxy/%E6%B5%8B%E8%AF%95',
+      bucket: 'my-vault',
+      objectKey: 'op/b1.bin',
+      region: 'auto',
+      accessKeyId: 'AKIAEXAMPLE',
+      secretAccessKey: 'secret-key',
+      amzDate: '20261226T000000Z'
+    })
+    expect(signedEncoded.canonicalUri).toBe('/s3/my%20proxy/%E6%B5%8B%E8%AF%95/my-vault/op/b1.bin')
   })
 
   it('Reconciliation default lock date respects local calendar date at UTC+8 Jan 1 00:30 (not UTC previous day)', () => {
@@ -263,6 +303,22 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
       ).toThrow(RedactedWebhookError)
     }
 
+    // P1-09: Signed currency amounts (e.g. "USD -42000.00", "+$5000", "¥-1,200") MUST be scrubbed (never sent plaintext)
+    const signedClean = sanitizeWebhookPayload({
+      title: 'Signed PnL Test',
+      asOfDate: '2026-12-26',
+      tickers: ['AAPL'],
+      marketTags: ['US'],
+      signalDirection: 'watch',
+      confidence: 'medium',
+      conclusion: 'Delta USD -42000.00 and +$5000 and ¥-1,200 and -5000 元 scrubbed cleanly.'
+    })
+    const signedSerialized = JSON.stringify(signedClean)
+    expect(signedSerialized).not.toContain('42000')
+    expect(signedSerialized).not.toContain('5000')
+    expect(signedSerialized).not.toContain('1,200')
+    expect(signedSerialized).not.toContain('USD')
+
     // Legitimate brief with 6-digit A-share ticker, 4-digit HK ticker, date, and ratios still succeeds
     const clean = sanitizeWebhookPayload({
       title: 'Weekly Review',
@@ -309,14 +365,36 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
     const ocr = new OcrService({ securityDir: secDir })
     expect(ocr.getSettings().tesseractLang).toBe('chi_sim+eng')
 
-    // CJK Windows path stages an ASCII temp file and cleans it up cleanly
+    // CJK Windows path stages inside private pure-ASCII subdir and cleans it up cleanly
     const tmpDir = makeTempDir('gs-ocr-stage-')
     const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    const staged = prepareTesseractImagePath('D:\\测试目录\\交易截图.png', fakePng, '.png', 'win32', tmpDir)
+    const staged = prepareTesseractImagePath(
+      'D:\\测试目录\\交易截图.png',
+      fakePng,
+      '.png',
+      'win32',
+      tmpDir,
+      path.join(tmpDir, 'private-sec')
+    )
+    expect(staged.stdinBuffer).toBeUndefined()
     expect(staged.targetPath).not.toContain('测试')
     expect(/^[\x20-\x7E]+$/.test(staged.targetPath)).toBe(true)
+    expect(staged.targetPath.startsWith(path.join(tmpDir, 'private-sec'))).toBe(true)
     expect(fs.existsSync(staged.targetPath)).toBe(true)
     staged.cleanup()
     expect(fs.existsSync(staged.targetPath)).toBe(false)
+
+    // P1-10: When BOTH source path AND temp/private dirs contain non-ASCII, stream via stdin (NEVER drive root!)
+    const stdinFallback = prepareTesseractImagePath(
+      'D:\\测试目录\\交易截图.png',
+      fakePng,
+      '.png',
+      'win32',
+      'C:\\Users\\张三\\AppData\\Local\\Temp',
+      'C:\\Users\\张三\\.gildstep\\security'
+    )
+    expect(stdinFallback.targetPath).toBe('stdin')
+    expect(stdinFallback.stdinBuffer).toEqual(fakePng)
+    stdinFallback.cleanup()
   })
 })

@@ -168,12 +168,12 @@ const FORBIDDEN_RAW_MONETARY_FIELD_PATTERNS: readonly RegExp[] = [
 
 const CURRENCY_SYMBOL_RE = /(?:HK\$|US\$|JP¥|S\$|[¥￥$€£₩])/g
 const CURRENCY_AMOUNT_RE =
-  /(?:(?:HK\$|US\$|JP¥|S\$|[¥￥$€£₩])\s*\d[\d,]*(?:\.\d+)?(?:\s*[万亿千百kKmMwW])?|\b(?:CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW)\s*\d[\d,]*(?:\.\d+)?(?:\s*[万亿千百kKmMwW])?|\b\d[\d,]*(?:\.\d+)?\s*(?:[万亿千百]\s*)?(?:人民币|美元|美金|港币|港元|欧元|日元|英镑|新币|韩元|元|块|CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW)\b|\d[\d,]*(?:\.\d+)?\s*(?:万元|亿元|千元|元|块|美元|美金|港币|港元|人民币|股|份|手|枚)|\b\d[\d,]*(?:\.\d+)?\s*(?:shares?|units?|coins?|lots?)\b)/gi
+  /(?:[+-]?\s*(?:HK\$|US\$|JP¥|S\$|[¥￥$€£₩])\s*[+-]?\s*\d[\d,]*(?:\.\d+)?(?:\s*[万亿千百kKmMwW])?|[+-]?\s*\b(?:CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW)\s*[+-]?\s*\d[\d,]*(?:\.\d+)?(?:\s*[万亿千百kKmMwW])?|[+-]?\s*\b\d[\d,]*(?:\.\d+)?\s*(?:[万亿千百]\s*)?(?:人民币|美元|美金|港币|港元|欧元|日元|英镑|新币|韩元|元|块|CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW)\b|[+-]?\s*\d[\d,]*(?:\.\d+)?\s*(?:万元|亿元|千元|元|块|美元|美金|港币|港元|人民币|股|份|手|枚)|[+-]?\s*\b\d[\d,]*(?:\.\d+)?\s*(?:shares?|units?|coins?|lots?)\b)/gi
 const PRIVACY_CANARY_RE = /(?:8\s*,?\s*362\s*,?\s*517|83\s*,?\s*625\.17|836\s*,?\s*251\.7)/
 const SUSPICIOUS_RAW_AMOUNT_RE =
   /(?:(?<!\d)\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|(?:总资产|净资产|净值|市值|余额|持仓金额|持仓市值|盈亏|成本|资金|可投现金|现金|收益|资产|net\s*worth|market\s*value|balance|equity|cash|pnl|profit|loss|cost\s*basis|total\s*assets?)\s*[:：=]?\s*[+-]?\d[\d,]*(?:\.\d+)?(?!\s*%)|(?<!\d)\d{7,}(?:\.\d+)?(?!\d))/i
 const RESIDUAL_LEAK_RE =
-  /(?:HK\$|US\$|JP¥|S\$|[¥￥$€£₩]|\b(?:CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW)\s*\d|\d[\d,]*(?:\.\d+)?\s*(?:CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW|元|块|万|亿|美元|美金|港币|港元|人民币|股|份|手|shares?|units?|coins?))/i
+  /(?:HK\$|US\$|JP¥|S\$|[¥￥$€£₩]|\b(?:CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW)\s*[+-]?\s*\d|[+-]?\s*\d[\d,]*(?:\.\d+)?\s*(?:CNY|RMB|USD|HKD|EUR|JPY|GBP|SGD|KRW|元|块|万|亿|美元|美金|港币|港元|人民币|股|份|手|shares?|units?|coins?))/i
 const SAFE_TICKER_RE = /^(?:[A-Z][A-Z0-9._-]{0,19}|\d{4,6}(?:\.[A-Z]{1,3})?)$/
 const SAFE_TAG_RE = /^[A-Za-z0-9_\u4e00-\u9fa5 -]{1,24}$/
 

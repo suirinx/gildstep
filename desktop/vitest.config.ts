@@ -11,10 +11,12 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    pool: 'threads',
     setupFiles: ['./tests/renderer/i18nTestSetup.ts'],
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     globals: false,
     testTimeout: process.env.CI ? 90_000 : 20_000,
-    ...(process.env.CI ? { maxWorkers: 2 } : {})
+    // Modern GitHub-hosted standard runners (windows-latest / macos-15-intel / ubuntu-latest) provide 4 vCPUs.
+    ...(process.env.CI ? { maxWorkers: 4 } : {})
   }
 })

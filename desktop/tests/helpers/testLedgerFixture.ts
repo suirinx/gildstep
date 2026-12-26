@@ -162,20 +162,22 @@ export function seedTestRealLedger(
       })),
       anchorDate
     )
-    for (let i = 35; i >= 0; i--) {
-      const dt = addUtcDays(anchorDate, -i)
-      for (const f of fxRates) {
-        engine.run(
-          `INSERT OR REPLACE INTO fx_history (pair, rate_date, rate_micros, source, observed_at, first_available_at, is_manual)
-           VALUES (?, ?, ?, 'fixture_fx', ?, ?, 0)`,
-          f.pair,
-          dt,
-          f.rateMicros,
-          `${dt}T08:00:00.000Z`,
-          `${dt}T08:00:00.000Z`
-        )
+    engine.transaction(() => {
+      for (let i = 35; i >= 0; i--) {
+        const dt = addUtcDays(anchorDate, -i)
+        for (const f of fxRates) {
+          engine.run(
+            `INSERT OR REPLACE INTO fx_history (pair, rate_date, rate_micros, source, observed_at, first_available_at, is_manual)
+             VALUES (?, ?, ?, 'fixture_fx', ?, ?, 0)`,
+            f.pair,
+            dt,
+            f.rateMicros,
+            `${dt}T08:00:00.000Z`,
+            `${dt}T08:00:00.000Z`
+          )
+        }
       }
-    }
+    })
 
     const startDate = addUtcDays(anchorDate, -45)
     const buyDate1 = addUtcDays(anchorDate, -40)
@@ -325,25 +327,27 @@ export function seedTestRealLedger(
       { asset: aapl, base: 215, step: 0.65 },
       { asset: tencent, base: 395, step: 0.9 }
     ]
-    for (let dayOffset = 34; dayOffset >= 0; dayOffset--) {
-      const dt = addUtcDays(anchorDate, -dayOffset)
-      const idx = 34 - dayOffset
-      for (const item of priceBases) {
-        const wave = Math.sin(idx / 3) * item.step * 2
-        const price = Number((item.base + idx * item.step + wave).toFixed(4))
-        repos.portfolio.recordPriceObservation({
-          instrumentId: item.asset.instrumentId!,
-          tradeDate: dt,
-          observedAt: `${dt}T08:00:00.000Z`,
-          firstAvailableAt: `${dt}T08:00:00.000Z`,
-          priceScaled: toScaledPrice(price),
-          currency: item.asset.currency,
-          priceUnit: item.asset.priceUnit,
-          priceType: 'close',
-          source: 'fixture_quote'
-        })
+    engine.transaction(() => {
+      for (let dayOffset = 34; dayOffset >= 0; dayOffset--) {
+        const dt = addUtcDays(anchorDate, -dayOffset)
+        const idx = 34 - dayOffset
+        for (const item of priceBases) {
+          const wave = Math.sin(idx / 3) * item.step * 2
+          const price = Number((item.base + idx * item.step + wave).toFixed(4))
+          repos.portfolio.recordPriceObservation({
+            instrumentId: item.asset.instrumentId!,
+            tradeDate: dt,
+            observedAt: `${dt}T08:00:00.000Z`,
+            firstAvailableAt: `${dt}T08:00:00.000Z`,
+            priceScaled: toScaledPrice(price),
+            currency: item.asset.currency,
+            priceUnit: item.asset.priceUnit,
+            priceType: 'close',
+            source: 'fixture_quote'
+          })
+        }
       }
-    }
+    })
 
     // Latest quotes cache
     repos.portfolio.saveQuotesBatch([
@@ -470,37 +474,39 @@ export function seedTestRealLedger(
 
     // 90 days of benchmark_points for all built-in + global-trend benchmarks (including CPI monthly)
     const benchmarks = repos.portfolio.listBenchmarks()
-    for (const bm of benchmarks) {
-      if (bm.id === 'bm-cpi-cn') {
-        for (const mOffset of [60, 30, 0]) {
-          const dt = addUtcDays(anchorDate, -mOffset)
+    engine.transaction(() => {
+      for (const bm of benchmarks) {
+        if (bm.id === 'bm-cpi-cn') {
+          for (const mOffset of [60, 30, 0]) {
+            const dt = addUtcDays(anchorDate, -mOffset)
+            engine.run(
+              `INSERT OR REPLACE INTO benchmark_points (benchmark_id, point_date, value_scaled, currency, source, is_manual, first_available_at)
+               VALUES (?, ?, ?, ?, 'fixture_bm', 0, ?)`,
+              bm.id,
+              dt,
+              toScaledPrice(100 + (60 - mOffset) * 0.02),
+              bm.currency ?? 'CNY',
+              `${dt}T08:00:00.000Z`
+            )
+          }
+          continue
+        }
+        for (let i = 89; i >= 0; i--) {
+          const dt = addUtcDays(anchorDate, -i)
+          const idx = 89 - i
+          const val = 3500 + idx * 4.5 + Math.sin(idx / 5) * 45
           engine.run(
             `INSERT OR REPLACE INTO benchmark_points (benchmark_id, point_date, value_scaled, currency, source, is_manual, first_available_at)
              VALUES (?, ?, ?, ?, 'fixture_bm', 0, ?)`,
             bm.id,
             dt,
-            toScaledPrice(100 + (60 - mOffset) * 0.02),
+            toScaledPrice(Number(val.toFixed(2))),
             bm.currency ?? 'CNY',
             `${dt}T08:00:00.000Z`
           )
         }
-        continue
       }
-      for (let i = 89; i >= 0; i--) {
-        const dt = addUtcDays(anchorDate, -i)
-        const idx = 89 - i
-        const val = 3500 + idx * 4.5 + Math.sin(idx / 5) * 45
-        engine.run(
-          `INSERT OR REPLACE INTO benchmark_points (benchmark_id, point_date, value_scaled, currency, source, is_manual, first_available_at)
-           VALUES (?, ?, ?, ?, 'fixture_bm', 0, ?)`,
-          bm.id,
-          dt,
-          toScaledPrice(Number(val.toFixed(2))),
-          bm.currency ?? 'CNY',
-          `${dt}T08:00:00.000Z`
-        )
-      }
-    }
+    })
 
     // 2 credit cards + partial statement (creates realistic liabilities for Sankey/Emergency Kit)
     const cardAcc1 = repos.portfolio.upsertAccount({
@@ -568,56 +574,58 @@ export function seedTestRealLedger(
     // 30 days of portfolio snapshots (both investment & net_worth) ending anchorDate
     let invNav = 1_000_000
     let nwNav = 1_000_000
-    for (let d = 29; d >= 0; d--) {
-      const snapDate = addUtcDays(anchorDate, -d)
-      const idx = 29 - d
-      const deltaBps = idx === 0 ? 0 : idx % 4 === 0 ? -45 : 35 + (idx % 3) * 15
-      invNav = Math.round(invNav * (1 + deltaBps / 10_000))
-      nwNav = Math.round(nwNav * (1 + Math.round(deltaBps * 0.4) / 10_000))
-      const invTotal = Math.round(700_000_00 * (invNav / 1_000_000))
-      const nwAssets = invTotal + 2_500_000_00
-      const nwLiab = 8_500_00
-      const priceFactor = invNav / 1_000_000
-      const auditJson = JSON.stringify({
-        assetPricesScaled: {
-          [hs300.id]: toScaledPrice(Number((4.0 * priceFactor).toFixed(4))),
-          [moutai.id]: toScaledPrice(Number((1520 * priceFactor).toFixed(2))),
-          [aapl.id]: toScaledPrice(Number((225 * priceFactor).toFixed(2))),
-          [tencent.id]: toScaledPrice(Number((410 * priceFactor).toFixed(2)))
-        }
-      })
-      engine.run(
-        `INSERT OR REPLACE INTO portfolio_snapshots (
-          id, scope, group_scope_key, snapshot_date, base_currency,
-          version, valuation_as_of, total_assets_minor, total_liabilities_minor,
-          net_worth_minor, bod_external_cashflow_minor, nav_unit_micros,
-          recalc_dirty, valuation_audit_json
-        ) VALUES (?, 'investment', 'ALL', ?, 'CNY', 1, ?, ?, 0, ?, 0, ?, 0, ?)`,
-        `snap-inv-${snapDate}`,
-        snapDate,
-        `${snapDate}T09:00:00.000Z`,
-        invTotal,
-        invTotal,
-        invNav,
-        auditJson
-      )
-      engine.run(
-        `INSERT OR REPLACE INTO portfolio_snapshots (
-          id, scope, group_scope_key, snapshot_date, base_currency,
-          version, valuation_as_of, total_assets_minor, total_liabilities_minor,
-          net_worth_minor, bod_external_cashflow_minor, nav_unit_micros,
-          recalc_dirty, valuation_audit_json
-        ) VALUES (?, 'net_worth', 'ALL', ?, 'CNY', 1, ?, ?, ?, ?, 0, ?, 0, ?)`,
-        `snap-nw-${snapDate}`,
-        snapDate,
-        `${snapDate}T09:00:00.000Z`,
-        nwAssets,
-        nwLiab,
-        nwAssets - nwLiab,
-        nwNav,
-        auditJson
-      )
-    }
+    engine.transaction(() => {
+      for (let d = 29; d >= 0; d--) {
+        const snapDate = addUtcDays(anchorDate, -d)
+        const idx = 29 - d
+        const deltaBps = idx === 0 ? 0 : idx % 4 === 0 ? -45 : 35 + (idx % 3) * 15
+        invNav = Math.round(invNav * (1 + deltaBps / 10_000))
+        nwNav = Math.round(nwNav * (1 + Math.round(deltaBps * 0.4) / 10_000))
+        const invTotal = Math.round(700_000_00 * (invNav / 1_000_000))
+        const nwAssets = invTotal + 2_500_000_00
+        const nwLiab = 8_500_00
+        const priceFactor = invNav / 1_000_000
+        const auditJson = JSON.stringify({
+          assetPricesScaled: {
+            [hs300.id]: toScaledPrice(Number((4.0 * priceFactor).toFixed(4))),
+            [moutai.id]: toScaledPrice(Number((1520 * priceFactor).toFixed(2))),
+            [aapl.id]: toScaledPrice(Number((225 * priceFactor).toFixed(2))),
+            [tencent.id]: toScaledPrice(Number((410 * priceFactor).toFixed(2)))
+          }
+        })
+        engine.run(
+          `INSERT OR REPLACE INTO portfolio_snapshots (
+            id, scope, group_scope_key, snapshot_date, base_currency,
+            version, valuation_as_of, total_assets_minor, total_liabilities_minor,
+            net_worth_minor, bod_external_cashflow_minor, nav_unit_micros,
+            recalc_dirty, valuation_audit_json
+          ) VALUES (?, 'investment', 'ALL', ?, 'CNY', 1, ?, ?, 0, ?, 0, ?, 0, ?)`,
+          `snap-inv-${snapDate}`,
+          snapDate,
+          `${snapDate}T09:00:00.000Z`,
+          invTotal,
+          invTotal,
+          invNav,
+          auditJson
+        )
+        engine.run(
+          `INSERT OR REPLACE INTO portfolio_snapshots (
+            id, scope, group_scope_key, snapshot_date, base_currency,
+            version, valuation_as_of, total_assets_minor, total_liabilities_minor,
+            net_worth_minor, bod_external_cashflow_minor, nav_unit_micros,
+            recalc_dirty, valuation_audit_json
+          ) VALUES (?, 'net_worth', 'ALL', ?, 'CNY', 1, ?, ?, ?, ?, 0, ?, 0, ?)`,
+          `snap-nw-${snapDate}`,
+          snapDate,
+          `${snapDate}T09:00:00.000Z`,
+          nwAssets,
+          nwLiab,
+          nwAssets - nwLiab,
+          nwNav,
+          auditJson
+        )
+      }
+    })
 
     // Intel cached items matching AAPL, 600519.SH, 510300.SH + 1 SEC 13F KOL portfolio
     const feeds = repos.portfolio.listIntelFeeds()

@@ -18,6 +18,7 @@ jobs:
   changes:
     name: Guards & Change Detection
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       run_desktop: ${{ steps.filter.outputs.run_desktop }}
 
@@ -85,6 +86,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
+    timeout-minutes: 25
     defaults:
       run:
         shell: pwsh
@@ -154,7 +156,10 @@ jobs:
     name: Gildstep macOS CI
     needs: [changes]
     if: needs.changes.outputs.run_desktop == 'true'
-    runs-on: macos-latest
+    # macos-14 retired Nov 2, 2026; macos-latest (macos-26-arm64) & macos-15 share the congested ARM64 pool.
+    # macos-15-intel is a free standard x64 runner (supported until Nov 2027) that packages & verifies both arm64 + x64 DMGs.
+    runs-on: macos-15-intel
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -175,9 +180,9 @@ jobs:
           path: |
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
-          key: ${{ runner.os }}-electron-builder-${{ hashFiles('desktop/package-lock.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-builder-${{ hashFiles('desktop/package-lock.json') }}
           restore-keys: |
-            ${{ runner.os }}-electron-builder-
+            ${{ runner.os }}-${{ runner.arch }}-electron-builder-
 
       - name: Read & Verify Package Version
         id: meta
@@ -313,6 +318,7 @@ jobs:
     needs: [changes, verify, verify-macos]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Evaluate CI gate results
         shell: bash

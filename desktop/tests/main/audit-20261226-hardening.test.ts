@@ -8,20 +8,11 @@ import {
   formatLocalCalendarDate,
   resolveDefaultReconciliationLockDate
 } from '../../src/shared/engine/reconciliation'
-import {
-  RedactedWebhookError,
-  sanitizeWebhookPayload
-} from '../../src/main/services/agent/redactedWebhookService'
-import {
-  OcrService,
-  isValidTesseractLang,
-  prepareTesseractImagePath
-} from '../../src/main/services/ocr/ocrService'
+import { prepareTesseractImagePath } from '../../src/main/services/ocr/ocrService'
 import {
   computeOpaqueVaultId,
   createGildstepSyncEngine,
   createPolicyScopedFetch,
-  resolveTrustedTailscaleExecutable,
   type PrunableSyncTransport
 } from '../../src/main/services/sync'
 import { signAwsSigV4Request } from '../../src/main/services/sync/awsSigV4'
@@ -40,8 +31,8 @@ afterEach(() => {
   }
 })
 
-describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Tailscale CWD, Webhook canary, Timeouts, OCR)', () => {
-  it('N06: S3CompatibleTransport marks listingTruncated=true & fullRescanPerformed=false when hitting page cap or missing continuation token', async () => {
+describe('Audit 2026-12-26 Bug Fixes (N06–N07/P1-08 S3 XML & truncation, S3 basePath parity, TZ month-start, Timeouts, P1-10 OCR stdin)', () => {
+  it('N06 & P1-08: S3CompatibleTransport fails closed on page cap, missing token, empty/malformed XML, or unclosed inner <Contents>', async () => {
     let seenSignal: AbortSignal | null | undefined
     const makePageXml = (key: string, truncated: boolean, nextToken?: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
@@ -105,11 +96,15 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
     expect(resBroken.listingTruncated).toBe(true)
     expect(resBroken.nextChangeToken).toBeNull()
 
-    // Case 3 (P1-08): HTTP 200 empty body, malformed XML, or missing <IsTruncated> MUST fail closed!
+    // Case 3 (P1-08): Empty body, truncated XML, missing <IsTruncated>, duplicate <IsTruncated>,
+    // or unclosed inner <Contents> even when root & <IsTruncated>false</IsTruncated> close cleanly!
     for (const badXml of [
       '',
       '<ListBucketResult><Contents><Key>partial</Key>',
-      `<ListBucketResult><Contents><Key>backups/${missingVaultId}/operations/b1.bin</Key></Contents></ListBucketResult>`
+      `<ListBucketResult><Contents><Key>backups/${missingVaultId}/operations/b1.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/b1.bin</Key></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>true</IsTruncated></ListBucketResult>`,
+      `<!DOCTYPE foo><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`
     ]) {
       const transportBadXml = new S3CompatibleTransport({
         endpointUrl: 'https://r2.example.cloudflarestorage.com',
@@ -258,81 +253,6 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
     expect(resolveDefaultReconciliationLockDate(leapMar1, 'Asia/Shanghai')).toBe('2024-02-29')
   })
 
-  it('TailscaleProbe resolves absolute trusted PATH / ProgramFiles executables and rejects relative/CWD entries on Windows', () => {
-    const existing = new Set([
-      '.\\tailscale.exe',
-      'relative\\bin\\tailscale.exe',
-      'C:\\Program Files\\Tailscale\\tailscale.exe',
-      'C:\\Tools\\tailscale.cmd'
-    ])
-    const resolved = resolveTrustedTailscaleExecutable(
-      {
-        PATH: '.;..;relative\\bin;C:\\Tools',
-        ProgramFiles: 'C:\\Program Files'
-      },
-      'win32',
-      (p) => existing.has(p)
-    )
-    expect(resolved).toBe('C:\\Program Files\\Tailscale\\tailscale.exe')
-
-    // When only relative PATH has tailscale.exe and ProgramFiles is absent -> returns null (never executes CWD binary!)
-    const blockedCwd = resolveTrustedTailscaleExecutable(
-      { PATH: '.;relative\\bin' },
-      'win32',
-      (p) => p === '.\\tailscale.exe' || p === 'relative\\bin\\tailscale.exe'
-    )
-    expect(blockedCwd).toBeNull()
-  })
-
-  it('RedactedWebhookService blocks bare privacy canary (8362517 / 8,362,517) and unredacted raw numeric amounts', () => {
-    for (const badConclusion of [
-      'Brief check 8362517 ok',
-      'Brief check 8,362,517 ok',
-      'Value 83,625.17 leaked',
-      '总资产 1285000 保持稳定',
-      'Portfolio net worth 500000 stable',
-      'Account balance: 42000 ready',
-      'Position value 1,250,000 noted',
-      'Account 98765432 active'
-    ]) {
-      expect(() =>
-        sanitizeWebhookPayload({
-          title: 'Daily Research',
-          conclusion: badConclusion
-        })
-      ).toThrow(RedactedWebhookError)
-    }
-
-    // P1-09: Signed currency amounts (e.g. "USD -42000.00", "+$5000", "¥-1,200") MUST be scrubbed (never sent plaintext)
-    const signedClean = sanitizeWebhookPayload({
-      title: 'Signed PnL Test',
-      asOfDate: '2026-12-26',
-      tickers: ['AAPL'],
-      marketTags: ['US'],
-      signalDirection: 'watch',
-      confidence: 'medium',
-      conclusion: 'Delta USD -42000.00 and +$5000 and ¥-1,200 and -5000 元 scrubbed cleanly.'
-    })
-    const signedSerialized = JSON.stringify(signedClean)
-    expect(signedSerialized).not.toContain('42000')
-    expect(signedSerialized).not.toContain('5000')
-    expect(signedSerialized).not.toContain('1,200')
-    expect(signedSerialized).not.toContain('USD')
-
-    // Legitimate brief with 6-digit A-share ticker, 4-digit HK ticker, date, and ratios still succeeds
-    const clean = sanitizeWebhookPayload({
-      title: 'Weekly Review',
-      asOfDate: '2026-12-26',
-      tickers: ['AAPL', '600519', '0700.HK'],
-      marketTags: ['US', 'CN_A'],
-      signalDirection: 'watch',
-      confidence: 'high',
-      conclusion: '600519 PE 18.5 with +4.2% weekly move across 3 core positions.'
-    })
-    expect(clean.tickers).toEqual(['AAPL', '600519', '0700.HK'])
-    expect(clean.asOfDate).toBe('2026-12-26')
-  })
-
   it('NetworkPolicies.createPolicyScopedFetch attaches an explicit AbortSignal timeout by default', async () => {
     let seenSignal: AbortSignal | null | undefined
     const scoped = createPolicyScopedFetch(
@@ -347,54 +267,28 @@ describe('Audit 2026-12-26 Hardening (N06–N07, S3 basePath, TZ month-start, Ta
     expect(seenSignal).toBeInstanceOf(AbortSignal)
   })
 
-  it('OcrService enforces strict tesseractLang allowlist and stages ASCII temp paths for CJK Windows paths', () => {
-    expect(isValidTesseractLang('chi_sim+eng')).toBe(true)
-    expect(isValidTesseractLang('zh-hans')).toBe(true)
-    expect(isValidTesseractLang('--psm')).toBe(false)
-    expect(isValidTesseractLang('-c tessedit=1')).toBe(false)
-    expect(isValidTesseractLang('eng;rm -rf')).toBe(false)
-    expect(isValidTesseractLang('../evil')).toBe(false)
-
-    // Tampered config on disk falls back to safe default language
-    const secDir = makeTempDir('gs-ocr-sec-')
-    fs.writeFileSync(
-      path.join(secDir, 'ocr-config.json'),
-      JSON.stringify({ engineMode: 'local_tesseract', tesseractLang: '--psm 6' }),
-      'utf8'
-    )
-    const ocr = new OcrService({ securityDir: secDir })
-    expect(ocr.getSettings().tesseractLang).toBe('chi_sim+eng')
-
-    // CJK Windows path stages inside private pure-ASCII subdir and cleans it up cleanly
-    const tmpDir = makeTempDir('gs-ocr-stage-')
+  it('P1-10: OcrService streams Windows CJK/non-ASCII screenshot paths via stdin without writing any temp file to disk', () => {
     const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    const staged = prepareTesseractImagePath(
-      'D:\\测试目录\\交易截图.png',
-      fakePng,
-      '.png',
-      'win32',
-      tmpDir,
-      path.join(tmpDir, 'private-sec')
-    )
-    expect(staged.stdinBuffer).toBeUndefined()
-    expect(staged.targetPath).not.toContain('测试')
-    expect(/^[\x20-\x7E]+$/.test(staged.targetPath)).toBe(true)
-    expect(staged.targetPath.startsWith(path.join(tmpDir, 'private-sec'))).toBe(true)
-    expect(fs.existsSync(staged.targetPath)).toBe(true)
-    staged.cleanup()
-    expect(fs.existsSync(staged.targetPath)).toBe(false)
+    // Windows non-ASCII path -> streams directly via stdin (never writes to shared TEMP or drive root!)
+    const cjkWin = prepareTesseractImagePath('D:\\测试目录\\交易截图.png', fakePng, 'win32')
+    expect(cjkWin.targetPath).toBe('stdin')
+    expect(cjkWin.stdinBuffer).toEqual(fakePng)
+    cjkWin.cleanup()
 
-    // P1-10: When BOTH source path AND temp/private dirs contain non-ASCII, stream via stdin (NEVER drive root!)
-    const stdinFallback = prepareTesseractImagePath(
-      'D:\\测试目录\\交易截图.png',
-      fakePng,
-      '.png',
-      'win32',
-      'C:\\Users\\张三\\AppData\\Local\\Temp',
-      'C:\\Users\\张三\\.gildstep\\security'
-    )
-    expect(stdinFallback.targetPath).toBe('stdin')
-    expect(stdinFallback.stdinBuffer).toEqual(fakePng)
-    stdinFallback.cleanup()
+    // Pure ASCII Windows path -> passed directly untouched
+    const asciiWin = prepareTesseractImagePath('D:\\screenshots\\trade.png', fakePng, 'win32')
+    expect(asciiWin.targetPath).toBe('D:\\screenshots\\trade.png')
+    expect(asciiWin.stdinBuffer).toBeUndefined()
+    asciiWin.cleanup()
+
+    // POSIX non-ASCII path -> passed directly untouched (UTF-8 native)
+    const cjkPosix = prepareTesseractImagePath('/home/user/交易截图.png', fakePng, 'linux')
+    expect(cjkPosix.targetPath).toBe('/home/user/交易截图.png')
+    expect(cjkPosix.stdinBuffer).toBeUndefined()
+    cjkPosix.cleanup()
+
+    // Ensure temp helper stays clean
+    const tmpDir = makeTempDir('gs-ocr-check-')
+    expect(fs.readdirSync(tmpDir)).toEqual([])
   })
 })

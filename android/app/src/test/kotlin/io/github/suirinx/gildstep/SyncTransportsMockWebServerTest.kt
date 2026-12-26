@@ -852,11 +852,15 @@ class SyncTransportsMockWebServerTest {
             assertFalse(missingTokRes.fullRescanPerformed)
             assertTrue(missingTokRes.listingTruncated)
 
-            // Case 3 (P1-08): Empty HTTP 200 body, truncated XML, and missing <IsTruncated> ALL fail closed
+            // Case 3 (P1-08): Empty HTTP 200 body, truncated XML, missing <IsTruncated>, duplicate <IsTruncated>,
+            // or unclosed inner <Contents> even when root & <IsTruncated>false</IsTruncated> close cleanly!
             for (badXml in listOf(
                 "",
                 "<ListBucketResult><Contents><Key>${prefix}operations/b4.bin</Key>",
                 "<ListBucketResult><Contents><Key>${prefix}operations/b4.bin</Key></Contents></ListBucketResult>",
+                "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${prefix}operations/b4.bin</Key></ListBucketResult>",
+                "<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>true</IsTruncated></ListBucketResult>",
+                "<!DOCTYPE foo><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
             )) {
                 server.enqueue(MockResponse().setResponseCode(200).setBody(badXml))
                 val badRes = s3.discoverChanges(TransportCursor(null))
@@ -864,7 +868,14 @@ class SyncTransportsMockWebServerTest {
                 assertTrue("Bad XML must set listingTruncated=true", badRes.listingTruncated)
             }
 
-            // Case 4 (P1-08): Continuation page HTTP 404 MUST fail closed (throw), NEVER return empty full rescan!
+            // Case 4a: First-sync empty bucket HTTP 404 on page 1 stays 100% compatible
+            server.enqueue(MockResponse().setResponseCode(404))
+            val emptyFirstSync = s3.discoverChanges(TransportCursor(null))
+            assertTrue(emptyFirstSync.refs.isEmpty())
+            assertTrue(emptyFirstSync.fullRescanPerformed)
+            assertFalse(emptyFirstSync.listingTruncated)
+
+            // Case 4b (P1-08): Continuation page HTTP 404 MUST fail closed (throw), NEVER return empty full rescan!
             server.enqueue(MockResponse().setResponseCode(200).setBody(xmlPage("b5.bin", true, "tok-page2")))
             server.enqueue(MockResponse().setResponseCode(404))
             try {

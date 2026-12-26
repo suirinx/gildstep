@@ -303,11 +303,11 @@ export interface PolicyValidationOptions {
   allowServeLoopback?: boolean
   /** Only for MarketIntelPolicy when fetching a user-subscribed custom public HTTPS RSS/Atom feed. */
   allowCustomPublicRss?: boolean
-  /** Default per-request AbortSignal timeout (ms) applied when caller omits `init.signal` (defaults to 30000 ms). */
+  /** Default per-request AbortSignal timeout (ms) applied when caller omits `init.signal` (defaults to 60000 ms). */
   defaultTimeoutMs?: number
 }
 
-export const DEFAULT_POLICY_FETCH_TIMEOUT_MS = 30_000
+export const DEFAULT_POLICY_FETCH_TIMEOUT_MS = 60_000
 
 export function assertPolicyOutboundUrl(
   policy: NetworkPolicyId,

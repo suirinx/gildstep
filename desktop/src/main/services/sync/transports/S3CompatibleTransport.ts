@@ -51,7 +51,7 @@ export interface S3CompatibleTransportOptions {
   maxListPages?: number
 }
 
-const DEFAULT_S3_REQUEST_TIMEOUT_MS = 30_000
+const DEFAULT_S3_REQUEST_TIMEOUT_MS = 60_000
 const DEFAULT_S3_MAX_LIST_PAGES = 100
 
 const FOLDER_TO_KIND: Readonly<Record<string, RemoteObjectRef['kind']>> = {
@@ -91,6 +91,170 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&apos;/g, "'")
 }
 
+interface ParsedXmlElement {
+  name: string
+  localName: string
+  text: string
+  children: ParsedXmlElement[]
+}
+
+function localXmlName(tagName: string): string {
+  const colonIdx = tagName.indexOf(':')
+  return colonIdx >= 0 ? tagName.slice(colonIdx + 1) : tagName
+}
+
+function parseStrictXmlDocument(rawXml: string): ParsedXmlElement | null {
+  let xml = rawXml
+  if (xml.startsWith('\uFEFF')) {
+    xml = xml.slice(1)
+  }
+  const len = xml.length
+  let pos = 0
+
+  const skipWs = (): void => {
+    while (pos < len && (xml[pos] === ' ' || xml[pos] === '\t' || xml[pos] === '\r' || xml[pos] === '\n')) {
+      pos += 1
+    }
+  }
+
+  const readName = (): string | null => {
+    const start = pos
+    if (pos >= len || !/[A-Za-z_]/.test(xml[pos])) return null
+    pos += 1
+    while (pos < len && /[A-Za-z0-9_.:-]/.test(xml[pos])) {
+      pos += 1
+    }
+    return xml.slice(start, pos)
+  }
+
+  skipWs()
+  if (xml.startsWith('<?xml', pos)) {
+    const endDecl = xml.indexOf('?>', pos + 5)
+    if (endDecl < 0) return null
+    pos = endDecl + 2
+  }
+
+  const stack: Array<{ name: string; localName: string; textParts: string[]; children: ParsedXmlElement[] }> = []
+  let root: ParsedXmlElement | null = null
+
+  while (pos < len) {
+    if (xml[pos] === '<') {
+      if (xml.startsWith('<!--', pos)) {
+        const endComment = xml.indexOf('-->', pos + 4)
+        if (endComment < 0) return null
+        if (xml.slice(pos + 4, endComment).includes('--')) return null
+        pos = endComment + 3
+        continue
+      }
+      if (xml.startsWith('<![CDATA[', pos)) {
+        if (stack.length === 0) return null
+        const endCdata = xml.indexOf(']]>', pos + 9)
+        if (endCdata < 0) return null
+        stack[stack.length - 1].textParts.push(xml.slice(pos + 9, endCdata))
+        pos = endCdata + 3
+        continue
+      }
+      if (xml.startsWith('<!', pos) || xml.startsWith('<?', pos)) {
+        // Reject DOCTYPE / ENTITY declarations and unexpected processing instructions
+        return null
+      }
+      if (xml.startsWith('</', pos)) {
+        pos += 2
+        const closeName = readName()
+        if (!closeName) return null
+        skipWs()
+        if (pos >= len || xml[pos] !== '>') return null
+        pos += 1
+        const top = stack.pop()
+        if (!top || top.name !== closeName) return null
+        const finished: ParsedXmlElement = {
+          name: top.name,
+          localName: top.localName,
+          text: top.textParts.join(''),
+          children: top.children
+        }
+        if (stack.length === 0) {
+          root = finished
+        } else {
+          stack[stack.length - 1].children.push(finished)
+        }
+        continue
+      }
+
+      // Opening or self-closing tag
+      if (stack.length === 0 && root !== null) {
+        return null
+      }
+      pos += 1
+      const openName = readName()
+      if (!openName) return null
+      let selfClosing = false
+      while (pos < len) {
+        const beforeWs = pos
+        skipWs()
+        if (pos >= len) return null
+        if (xml.startsWith('/>', pos)) {
+          selfClosing = true
+          pos += 2
+          break
+        }
+        if (xml[pos] === '>') {
+          pos += 1
+          break
+        }
+        if (pos === beforeWs) return null
+        const attrName = readName()
+        if (!attrName) return null
+        skipWs()
+        if (pos >= len || xml[pos] !== '=') return null
+        pos += 1
+        skipWs()
+        if (pos >= len || (xml[pos] !== '"' && xml[pos] !== "'")) return null
+        const quote = xml[pos]
+        pos += 1
+        const valEnd = xml.indexOf(quote, pos)
+        if (valEnd < 0) return null
+        if (xml.slice(pos, valEnd).includes('<')) return null
+        pos = valEnd + 1
+      }
+      if (!selfClosing) {
+        stack.push({
+          name: openName,
+          localName: localXmlName(openName),
+          textParts: [],
+          children: []
+        })
+      } else {
+        const node: ParsedXmlElement = {
+          name: openName,
+          localName: localXmlName(openName),
+          text: '',
+          children: []
+        }
+        if (stack.length === 0) {
+          root = node
+        } else {
+          stack[stack.length - 1].children.push(node)
+        }
+      }
+      continue
+    }
+
+    const nextLt = xml.indexOf('<', pos)
+    const rawText = nextLt < 0 ? xml.slice(pos) : xml.slice(pos, nextLt)
+    pos = nextLt < 0 ? len : nextLt
+    if (rawText.includes(']]>')) return null
+    if (stack.length === 0) {
+      if (rawText.trim().length > 0) return null
+    } else {
+      stack[stack.length - 1].textParts.push(decodeXmlEntities(rawText))
+    }
+  }
+
+  if (stack.length !== 0 || root === null) return null
+  return root
+}
+
 export function parseListObjectsV2Xml(xml: string): {
   contents: Array<{ key: string; etag: string | null; sizeBytes: number | null }>
   isTruncated: boolean
@@ -98,32 +262,61 @@ export function parseListObjectsV2Xml(xml: string): {
   validXml: boolean
   nextContinuationToken: string | null
 } {
-  const validXml =
-    /<ListBucketResult\b[^>]*>/i.test(xml) && /<\/ListBucketResult>/i.test(xml)
+  const invalid = {
+    contents: [],
+    isTruncated: false,
+    hasIsTruncated: false,
+    validXml: false,
+    nextContinuationToken: null
+  }
+  const root = parseStrictXmlDocument(xml)
+  if (!root || root.localName !== 'ListBucketResult') {
+    return invalid
+  }
+
+  const truncNodes = root.children.filter((c) => c.localName === 'IsTruncated')
+  if (truncNodes.length !== 1) {
+    return { ...invalid, validXml: true, hasIsTruncated: false }
+  }
+  const truncVal = truncNodes[0].text.trim().toLowerCase()
+  if (truncVal !== 'true' && truncVal !== 'false') {
+    return invalid
+  }
+
+  const tokenNodes = root.children.filter((c) => c.localName === 'NextContinuationToken')
+  if (tokenNodes.length > 1) {
+    return invalid
+  }
+  const nextContinuationToken =
+    tokenNodes.length === 1 ? tokenNodes[0].text.trim() || null : null
+
   const contents: Array<{ key: string; etag: string | null; sizeBytes: number | null }> = []
-  const itemRe = /<Contents\b[^>]*>([\s\S]*?)<\/Contents>/gi
-  let match: RegExpExecArray | null
-  while ((match = itemRe.exec(xml)) !== null) {
-    const block = match[1]
-    const keyMatch = /<Key>([\s\S]*?)<\/Key>/i.exec(block)
-    if (!keyMatch) continue
-    const etagMatch = /<ETag>([\s\S]*?)<\/ETag>/i.exec(block)
-    const sizeMatch = /<Size>(\d+)<\/Size>/i.exec(block)
+  for (const child of root.children) {
+    if (child.localName !== 'Contents') continue
+    const keyNode = child.children.find((c) => c.localName === 'Key')
+    const key = keyNode?.text.trim() ?? ''
+    if (!key) return invalid
+    const etagNode = child.children.find((c) => c.localName === 'ETag')
+    const sizeNode = child.children.find((c) => c.localName === 'Size')
+    let sizeBytes: number | null = null
+    if (sizeNode) {
+      const sizeStr = sizeNode.text.trim()
+      if (!/^\d+$/.test(sizeStr)) return invalid
+      sizeBytes = Number.parseInt(sizeStr, 10)
+    }
     contents.push({
-      key: decodeXmlEntities(keyMatch[1].trim()),
-      etag: etagMatch ? decodeXmlEntities(etagMatch[1].trim()).replace(/^"|"$/g, '') : null,
-      sizeBytes: sizeMatch ? Number.parseInt(sizeMatch[1], 10) : null
+      key,
+      etag: etagNode ? etagNode.text.trim().replace(/^"|"$/g, '') : null,
+      sizeBytes
     })
   }
 
-  const truncMatch = /<IsTruncated>\s*(true|false)\s*<\/IsTruncated>/i.exec(xml)
-  const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/i.exec(xml)
   return {
     contents,
-    isTruncated: truncMatch ? truncMatch[1].toLowerCase() === 'true' : false,
-    hasIsTruncated: Boolean(truncMatch),
-    validXml,
-    nextContinuationToken: tokenMatch ? decodeXmlEntities(tokenMatch[1].trim()) : null
+    isTruncated: truncVal === 'true',
+    hasIsTruncated: true,
+    validXml: true,
+    nextContinuationToken
   }
 }
 

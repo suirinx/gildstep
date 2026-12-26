@@ -73,11 +73,18 @@ jobs:
       - name: Run TypeScript typecheck
         run: npm run typecheck
 
-      - name: Run Cross-Platform Golden Vector Gate
-        run: npm run test:golden
-
-      - name: Run full Vitest suite
-        run: npm run test
+      - name: Run full Vitest suite (includes all 4 Cross-Platform Golden Vector suites)
+        run: |
+          $goldenSuites = @(
+            'tests/v14-golden-vectors.test.ts',
+            'tests/engine/golden-vectors.test.ts',
+            'tests/round5-golden-vectors-15.test.ts',
+            'tests/v171-financial-golden-suite.test.ts'
+          )
+          foreach ($suite in $goldenSuites) {
+            if (-not (Test-Path -LiteralPath $suite)) { throw "Missing required golden vector suite: $suite" }
+          }
+          npm run test
 
       - name: Build & Package Windows NSIS + Portable EXE
         run: npm run dist:win
@@ -195,13 +202,18 @@ jobs:
         working-directory: desktop
         run: npm run typecheck
 
-      - name: Run Cross-Platform Golden Vector Gate
+      - name: Run full Vitest suite (includes all 4 Cross-Platform Golden Vector suites)
         working-directory: desktop
-        run: npm run test:golden
-
-      - name: Run full Vitest suite
-        working-directory: desktop
-        run: npm run test
+        run: |
+          set -euo pipefail
+          for suite in \
+            tests/v14-golden-vectors.test.ts \
+            tests/engine/golden-vectors.test.ts \
+            tests/round5-golden-vectors-15.test.ts \
+            tests/v171-financial-golden-suite.test.ts; do
+            test -f "$suite"
+          done
+          npm run test
 
       - name: Build & Package macOS DMG (arm64 + x64)
         working-directory: desktop
@@ -359,19 +371,33 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Run Cross-Platform Golden Vector Gate (V14GoldenVectorTest)
+      - name: Run Android Lint, Unit Tests (incl. V14GoldenVectorTest) & Assemble Release APK
         working-directory: android
-        run: sh ./gradlew testDebugUnitTest --tests "io.github.suirinx.gildstep.V14GoldenVectorTest" --max-workers=4 --stacktrace
-
-      - name: Run Android Lint, Unit Tests & Assemble Release APK
-        working-directory: android
-        run: sh ./gradlew lintDebug testDebugUnitTest assembleRelease --max-workers=4 --stacktrace
-
-      - name: Verify 16 KB ELF alignment on Release APKs
         run: |
+          set -euo pipefail
+          sh ./gradlew lintDebug testDebugUnitTest assembleRelease --max-workers=4 --stacktrace
+          golden_xml="app/build/test-results/testDebugUnitTest/TEST-io.github.suirinx.gildstep.V14GoldenVectorTest.xml"
+          test -f "$golden_xml"
+          grep -Eq 'failures="0"' "$golden_xml"
+          grep -Eq 'errors="0"' "$golden_xml"
+
+      - name: Verify 16 KB ELF & ZIP alignment on Release APKs
+        run: |
+          set -euo pipefail
+          python3 scripts/check-apk-16kb.py --self-test
           python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
-          python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+          python3 scripts/check-apk-16kb.py --allow-32bit-only android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
           python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-universal-release.apk
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ZIPALIGN="$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name zipalign 2>/dev/null | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          test -x "$ZIPALIGN"
+          test -x "$APKSIGNER"
+          for apk in app-arm64-v8a-release.apk app-armeabi-v7a-release.apk app-universal-release.apk; do
+            "$ZIPALIGN" -c -P 16 -v 4 "android/app/build/outputs/apk/release/$apk"
+            "$APKSIGNER" verify --verbose --print-certs "android/app/build/outputs/apk/release/$apk"
+          done
 
       - name: Stage Android APKs and Generate SHA-256 Manifest
         id: package

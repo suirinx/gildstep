@@ -11,6 +11,7 @@ import io.github.suirinx.gildstep.sync.NetworkPolicyViolationException
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import java.io.IOException
+import java.io.StringReader
 import java.net.URI
 import java.security.MessageDigest
 import java.time.ZoneOffset
@@ -18,6 +19,12 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.ErrorHandler
+import org.xml.sax.InputSource
+import org.xml.sax.SAXParseException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -476,7 +483,11 @@ class S3CompatibleSyncClient(
                 ),
             )
             val xml = executeSigned(signed, method = "GET", body = null).use { resp ->
-                // P1-08: NEVER treat HTTP 404 (especially on continuation pages) as a healthy empty full rescan!
+                // Preserve normal empty-bucket first-sync on page 1 (HTTP 404),
+                // while failing closed if a continuation page returns 404 mid-pagination!
+                if (resp.code == 404 && pageCount == 1) {
+                    return@withContext DiscoveredChanges(emptyList(), null, true, false)
+                }
                 if (!resp.isSuccessful) throw mapS3Status(resp.code, "S3 ListObjectsV2 failed")
                 resp.body?.string().orEmpty()
             }
@@ -679,46 +690,88 @@ class S3CompatibleSyncClient(
     )
 
     internal fun parseListObjectsV2Xml(xml: String): S3ListPage {
-        val validXml = Regex("<ListBucketResult\\b[^>]*>", RegexOption.IGNORE_CASE).containsMatchIn(xml) &&
-            Regex("</ListBucketResult>", RegexOption.IGNORE_CASE).containsMatchIn(xml)
-        val contentsRe = Regex("<Contents\\b[^>]*>([\\s\\S]*?)</Contents>", RegexOption.IGNORE_CASE)
-        val keyRe = Regex("<Key>([^<]+)</Key>", RegexOption.IGNORE_CASE)
-        val etagRe = Regex("<ETag>([^<]+)</ETag>", RegexOption.IGNORE_CASE)
-        val sizeRe = Regex("<Size>(\\d+)</Size>", RegexOption.IGNORE_CASE)
-        val truncRe = Regex("<IsTruncated>\\s*(true|false)\\s*</IsTruncated>", RegexOption.IGNORE_CASE)
-        val tokenRe = Regex("<NextContinuationToken>([^<]+)</NextContinuationToken>", RegexOption.IGNORE_CASE)
-
-        val items = contentsRe.findAll(xml).mapNotNull { m ->
-            val block = m.groupValues[1]
-            val key = decodeXmlEntities(keyRe.find(block)?.groupValues?.get(1)?.trim().orEmpty())
-            if (key.isEmpty()) return@mapNotNull null
-            val etag = etagRe.find(block)?.groupValues?.get(1)?.trim()?.let { decodeXmlEntities(it) }
-            val size = sizeRe.find(block)?.groupValues?.get(1)?.toLongOrNull()
-            S3ListItem(key, etag, size)
-        }.toList()
-
-        val truncMatch = truncRe.find(xml)
-        val hasIsTruncated = truncMatch != null
-        val truncated = truncMatch?.groupValues?.get(1)?.trim().equals("true", ignoreCase = true) == true
-        val nextToken = tokenRe.find(xml)?.groupValues?.get(1)?.trim()?.let { decodeXmlEntities(it) }
-        return S3ListPage(items, truncated, hasIsTruncated, validXml, nextToken)
-    }
-
-    private fun decodeXmlEntities(raw: String): String {
-        val decodedHex = Regex("&#x([0-9a-fA-F]+);").replace(raw) { m ->
-            val cp = m.groupValues[1].toIntOrNull(16)
-            if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+        val invalid = S3ListPage(emptyList(), isTruncated = false, hasIsTruncated = false, validXml = false, nextContinuationToken = null)
+        if (xml.isBlank()) return invalid
+        if (xml.contains("<!DOCTYPE", ignoreCase = true) || xml.contains("<!ENTITY", ignoreCase = true)) {
+            return invalid
         }
-        val decodedDec = Regex("&#(\\d+);").replace(decodedHex) { m ->
-            val cp = m.groupValues[1].toIntOrNull(10)
-            if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+        val doc = try {
+            val dbf = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = true
+                isExpandEntityReferences = false
+                isXIncludeAware = false
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+            }
+            val builder = dbf.newDocumentBuilder()
+            builder.setErrorHandler(object : ErrorHandler {
+                override fun warning(exception: SAXParseException) { throw exception }
+                override fun error(exception: SAXParseException) { throw exception }
+                override fun fatalError(exception: SAXParseException) { throw exception }
+            })
+            builder.parse(InputSource(StringReader(xml.removePrefix("\uFEFF"))))
+        } catch (_: Exception) {
+            return invalid
         }
-        return decodedDec
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
+
+        val root = doc.documentElement ?: return invalid
+        val rootLocal = root.localName ?: root.tagName.substringAfter(':')
+        if (rootLocal != "ListBucketResult") return invalid
+
+        val directChildren = buildList {
+            val nodes = root.childNodes
+            for (i in 0 until nodes.length) {
+                val n = nodes.item(i)
+                if (n.nodeType == Node.ELEMENT_NODE && n is Element) {
+                    add(n)
+                }
+            }
+        }
+        fun Element.elemLocalName(): String = localName ?: tagName.substringAfter(':')
+
+        val truncElements = directChildren.filter { it.elemLocalName() == "IsTruncated" }
+        if (truncElements.size != 1) {
+            return S3ListPage(emptyList(), isTruncated = false, hasIsTruncated = false, validXml = true, nextContinuationToken = null)
+        }
+        val truncText = truncElements[0].textContent.trim().lowercase()
+        if (truncText != "true" && truncText != "false") return invalid
+
+        val tokenElements = directChildren.filter { it.elemLocalName() == "NextContinuationToken" }
+        if (tokenElements.size > 1) return invalid
+        val nextToken = tokenElements.firstOrNull()?.textContent?.trim()?.takeIf { it.isNotEmpty() }
+
+        val items = mutableListOf<S3ListItem>()
+        for (child in directChildren) {
+            if (child.elemLocalName() != "Contents") continue
+            var key: String? = null
+            var etag: String? = null
+            var sizeBytes: Long? = null
+            val subNodes = child.childNodes
+            for (j in 0 until subNodes.length) {
+                val sub = subNodes.item(j)
+                if (sub.nodeType != Node.ELEMENT_NODE || sub !is Element) continue
+                when (sub.elemLocalName()) {
+                    "Key" -> key = sub.textContent.trim()
+                    "ETag" -> etag = sub.textContent.trim()
+                    "Size" -> {
+                        val sizeText = sub.textContent.trim()
+                        sizeBytes = sizeText.toLongOrNull() ?: return invalid
+                    }
+                }
+            }
+            if (key.isNullOrEmpty()) return invalid
+            items += S3ListItem(key, etag, sizeBytes)
+        }
+
+        return S3ListPage(
+            contents = items,
+            isTruncated = truncText == "true",
+            hasIsTruncated = true,
+            validXml = true,
+            nextContinuationToken = nextToken,
+        )
     }
 
     companion object {

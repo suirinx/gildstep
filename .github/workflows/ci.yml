@@ -5,16 +5,6 @@ on:
     branches:
       - main
   pull_request:
-    paths:
-      - 'desktop/**'
-      - 'scripts/**'
-      - 'docs/test-vectors/**'
-      - 'docs/*golden-vectors.json'
-      - 'docs/assets/**'
-      - 'plugin/**'
-      - '.agents/**'
-      - '.github/actions/**'
-      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,8 +15,60 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    name: Guards & Change Detection
+    runs-on: ubuntu-latest
+    outputs:
+      run_desktop: ${{ steps.filter.outputs.run_desktop }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run hygiene, clean-room & icon guards
+        uses: ./.github/actions/gildstep-guards
+
+      - name: Detect Desktop-relevant changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "workflow_dispatch -> run_desktop=true"
+            exit 0
+          fi
+
+          BASE="$PUSH_BEFORE_SHA"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BASE="$PR_BASE_SHA"
+          fi
+
+          if [[ -z "$BASE" || "$BASE" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "Missing/initial base commit -> run_desktop=true"
+            exit 0
+          fi
+
+          if git diff --name-only "$BASE" HEAD | grep -Eq '^(desktop/|scripts/|docs/test-vectors/|docs/[^/]*golden-vectors\.json$|docs/assets/|plugin/|\.agents/|\.github/actions/|\.github/workflows/ci\.yml$)'; then
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "Desktop-relevant files changed -> run_desktop=true"
+          else
+            echo "run_desktop=false" >> "$GITHUB_OUTPUT"
+            echo "No desktop-relevant files changed -> run_desktop=false"
+          fi
+
   verify:
     name: Gildstep Windows CI
+    needs: [changes]
+    if: needs.changes.outputs.run_desktop == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -37,9 +79,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Run hygiene, clean-room & icon guards
-        uses: ./.github/actions/gildstep-guards
 
       - name: Setup Node.js 24 (matches Electron 45 runtime)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -66,13 +105,19 @@ jobs:
         working-directory: desktop
         run: npm run typecheck
 
-      - name: Run Cross-Platform Golden Vector Gate
+      - name: Run full Vitest suite (includes all 4 Cross-Platform Golden Vector suites)
         working-directory: desktop
-        run: npm run test:golden
-
-      - name: Run full Vitest suite
-        working-directory: desktop
-        run: npm run test
+        run: |
+          $goldenSuites = @(
+            'tests/v14-golden-vectors.test.ts',
+            'tests/engine/golden-vectors.test.ts',
+            'tests/round5-golden-vectors-15.test.ts',
+            'tests/v171-financial-golden-suite.test.ts'
+          )
+          foreach ($suite in $goldenSuites) {
+            if (-not (Test-Path -LiteralPath $suite)) { throw "Missing required golden vector suite: $suite" }
+          }
+          npm run test
 
       - name: Build & Package Unpacked Windows Electron App (with Fuses & Locale Prune)
         working-directory: desktop
@@ -92,6 +137,8 @@ jobs:
 
   verify-macos:
     name: Gildstep macOS CI
+    needs: [changes]
+    if: needs.changes.outputs.run_desktop == 'true'
     runs-on: macos-latest
 
     steps:
@@ -99,9 +146,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Run hygiene, clean-room & icon guards
-        uses: ./.github/actions/gildstep-guards
 
       - name: Setup Node.js 24 (matches Electron 45 runtime)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -141,13 +185,18 @@ jobs:
         working-directory: desktop
         run: npm run typecheck
 
-      - name: Run Cross-Platform Golden Vector Gate
+      - name: Run full Vitest suite (includes all 4 Cross-Platform Golden Vector suites)
         working-directory: desktop
-        run: npm run test:golden
-
-      - name: Run full Vitest suite
-        working-directory: desktop
-        run: npm run test
+        run: |
+          set -euo pipefail
+          for suite in \
+            tests/v14-golden-vectors.test.ts \
+            tests/engine/golden-vectors.test.ts \
+            tests/round5-golden-vectors-15.test.ts \
+            tests/v171-financial-golden-suite.test.ts; do
+            test -f "$suite"
+          done
+          npm run test
 
       - name: Build & Package macOS DMG (arm64 + x64)
         working-directory: desktop
@@ -243,3 +292,35 @@ jobs:
             desktop/release/Gildstep-${{ steps.meta.outputs.version }}-mac-arm64.dmg
             desktop/release/Gildstep-${{ steps.meta.outputs.version }}-mac-x64.dmg
             desktop/release/MACOS-SHA256SUMS.txt
+
+  ci-summary:
+    name: Gildstep Desktop CI Gate
+    needs: [changes, verify, verify-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate CI gate results
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN_DESKTOP: ${{ needs.changes.outputs.run_desktop }}
+          WIN_RESULT: ${{ needs.verify.result }}
+          MAC_RESULT: ${{ needs.verify-macos.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Guards/change detection failed ($CHANGES_RESULT)." >&2
+            exit 1
+          fi
+          if [[ "$RUN_DESKTOP" == "true" ]]; then
+            if [[ "$WIN_RESULT" != "success" || "$MAC_RESULT" != "success" ]]; then
+              echo "Desktop CI failed (win=$WIN_RESULT, mac=$MAC_RESULT)." >&2
+              exit 1
+            fi
+          else
+            if [[ "$WIN_RESULT" == "failure" || "$WIN_RESULT" == "cancelled" || "$MAC_RESULT" == "failure" || "$MAC_RESULT" == "cancelled" ]]; then
+              echo "Unexpected downstream failure (win=$WIN_RESULT, mac=$MAC_RESULT)." >&2
+              exit 1
+            fi
+          fi
+          echo "Gildstep Desktop CI Gate PASS (run_desktop=$RUN_DESKTOP, win=$WIN_RESULT, mac=$MAC_RESULT)."

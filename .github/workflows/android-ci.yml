@@ -4,23 +4,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'android/**'
-      - 'docs/test-vectors/**'
-      - 'docs/*golden-vectors.json'
-      - 'docs/assets/**'
-      - 'scripts/**'
-      - '.github/actions/**'
-      - '.github/workflows/android-ci.yml'
   pull_request:
-    paths:
-      - 'android/**'
-      - 'docs/test-vectors/**'
-      - 'docs/*golden-vectors.json'
-      - 'docs/assets/**'
-      - 'scripts/**'
-      - '.github/actions/**'
-      - '.github/workflows/android-ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -31,8 +15,60 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    name: Guards & Change Detection
+    runs-on: ubuntu-latest
+    outputs:
+      run_android: ${{ steps.filter.outputs.run_android }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run hygiene, clean-room & icon guards
+        uses: ./.github/actions/gildstep-guards
+
+      - name: Detect Android-relevant changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
+            echo "workflow_dispatch -> run_android=true"
+            exit 0
+          fi
+
+          BASE="$PUSH_BEFORE_SHA"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BASE="$PR_BASE_SHA"
+          fi
+
+          if [[ -z "$BASE" || "$BASE" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
+            echo "Missing/initial base commit -> run_android=true"
+            exit 0
+          fi
+
+          if git diff --name-only "$BASE" HEAD | grep -Eq '^(android/|docs/test-vectors/|docs/[^/]*golden-vectors\.json$|docs/assets/|scripts/|\.github/actions/|\.github/workflows/android-ci\.yml$)'; then
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
+            echo "Android-relevant files changed -> run_android=true"
+          else
+            echo "run_android=false" >> "$GITHUB_OUTPUT"
+            echo "No Android-relevant files changed -> run_android=false"
+          fi
+
   verify:
     name: Clean-Room, Golden Vectors, Lint, Unit Tests, 16KB ELF & APKs
+    needs: [changes]
+    if: needs.changes.outputs.run_android == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -40,9 +76,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Run hygiene, clean-room & icon guards
-        uses: ./.github/actions/gildstep-guards
 
       - name: Setup Temurin JDK 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -53,19 +86,33 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Run Cross-Platform Golden Vector Gate (V14GoldenVectorTest)
+      - name: Run Android Lint, Unit Tests (incl. V14GoldenVectorTest) & Assemble Release / AndroidTest APKs
         working-directory: android
-        run: sh ./gradlew testDebugUnitTest --tests "io.github.suirinx.gildstep.V14GoldenVectorTest" --max-workers=4 --stacktrace
-
-      - name: Run Android Lint, Unit Tests & Assemble Release / AndroidTest APKs
-        working-directory: android
-        run: sh ./gradlew lintDebug testDebugUnitTest assembleRelease assembleDebugAndroidTest --max-workers=4 --stacktrace
-
-      - name: Verify 16 KB ELF alignment on Release APKs
         run: |
+          set -euo pipefail
+          sh ./gradlew lintDebug testDebugUnitTest assembleRelease assembleDebugAndroidTest --max-workers=4 --stacktrace
+          golden_xml="app/build/test-results/testDebugUnitTest/TEST-io.github.suirinx.gildstep.V14GoldenVectorTest.xml"
+          test -f "$golden_xml"
+          grep -Eq 'failures="0"' "$golden_xml"
+          grep -Eq 'errors="0"' "$golden_xml"
+
+      - name: Verify 16 KB ELF & ZIP alignment + APK signatures on Release APKs
+        run: |
+          set -euo pipefail
+          python3 scripts/check-apk-16kb.py --self-test
           python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
-          python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+          python3 scripts/check-apk-16kb.py --allow-32bit-only android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
           python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-universal-release.apk
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ZIPALIGN="$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name zipalign 2>/dev/null | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          test -x "$ZIPALIGN"
+          test -x "$APKSIGNER"
+          for apk in app-arm64-v8a-release.apk app-armeabi-v7a-release.apk app-universal-release.apk; do
+            "$ZIPALIGN" -c -P 16 -v 4 "android/app/build/outputs/apk/release/$apk"
+            "$APKSIGNER" verify --verbose --print-certs "android/app/build/outputs/apk/release/$apk"
+          done
 
       - name: Upload Android CI Artifacts & Lint Report
         if: always()
@@ -81,3 +128,34 @@ jobs:
             android/app/build/outputs/apk/release/app-universal-release.apk
             android/app/build/reports/lint-results-debug.html
             android/app/build/reports/lint-results-debug.xml
+
+  android-ci-summary:
+    name: Gildstep Android CI Gate
+    needs: [changes, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate Android CI gate results
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN_ANDROID: ${{ needs.changes.outputs.run_android }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Guards/change detection failed ($CHANGES_RESULT)." >&2
+            exit 1
+          fi
+          if [[ "$RUN_ANDROID" == "true" ]]; then
+            if [[ "$VERIFY_RESULT" != "success" ]]; then
+              echo "Android CI failed (verify=$VERIFY_RESULT)." >&2
+              exit 1
+            fi
+          else
+            if [[ "$VERIFY_RESULT" == "failure" || "$VERIFY_RESULT" == "cancelled" ]]; then
+              echo "Unexpected downstream failure (verify=$VERIFY_RESULT)." >&2
+              exit 1
+            fi
+          fi
+          echo "Gildstep Android CI Gate PASS (run_android=$RUN_ANDROID, verify=$VERIFY_RESULT)."

@@ -16,7 +16,10 @@ import {
   type PrunableSyncTransport
 } from '../../src/main/services/sync'
 import { signAwsSigV4Request } from '../../src/main/services/sync/awsSigV4'
-import { S3CompatibleTransport } from '../../src/main/services/sync/transports/S3CompatibleTransport'
+import {
+  S3CompatibleTransport,
+  parseListObjectsV2Xml
+} from '../../src/main/services/sync/transports/S3CompatibleTransport'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -96,15 +99,19 @@ describe('Audit 2026-12-26 Bug Fixes (N06–N07/P1-08 S3 XML & truncation, S3 ba
     expect(resBroken.listingTruncated).toBe(true)
     expect(resBroken.nextChangeToken).toBeNull()
 
-    // Case 3 (P1-08): Empty body, truncated XML, missing <IsTruncated>, duplicate <IsTruncated>,
-    // or unclosed inner <Contents> even when root & <IsTruncated>false</IsTruncated> close cleanly!
+    // Case 3 (P1-08 & P1-3): Empty body, truncated XML, missing/duplicate <IsTruncated>,
+    // unclosed inner <Contents>, DOCTYPE, undeclared XML entities (&bad;), bare &, and invalid numeric refs ALL fail closed!
     for (const badXml of [
       '',
       '<ListBucketResult><Contents><Key>partial</Key>',
       `<ListBucketResult><Contents><Key>backups/${missingVaultId}/operations/b1.bin</Key></Contents></ListBucketResult>`,
       `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/b1.bin</Key></ListBucketResult>`,
       `<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>true</IsTruncated></ListBucketResult>`,
-      `<!DOCTYPE foo><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`
+      `<!DOCTYPE foo><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&bad;b.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&b.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&#0;b.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult xmlns="http://example.com/a&bad;b"><IsTruncated>false</IsTruncated></ListBucketResult>`
     ]) {
       const transportBadXml = new S3CompatibleTransport({
         endpointUrl: 'https://r2.example.cloudflarestorage.com',
@@ -125,6 +132,96 @@ describe('Audit 2026-12-26 Bug Fixes (N06–N07/P1-08 S3 XML & truncation, S3 ba
       expect(resBad.listingTruncated).toBe(true)
       expect(resBad.nextChangeToken).toBeNull()
     }
+
+    // Valid standard XML 1.0 predefined & numeric entities still decode cleanly
+    const validEntityParsed = parseListObjectsV2Xml(
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>k&amp;&lt;&gt;&quot;&apos;&#38;&#x26;.bin</Key></Contents></ListBucketResult>`
+    )
+    expect(validEntityParsed.validXml).toBe(true)
+    expect(validEntityParsed.hasIsTruncated).toBe(true)
+    expect(validEntityParsed.contents[0]?.key).toBe(`k&<>"'&&.bin`)
+  })
+
+  it('P1-2: S3CompatibleTransport unifies connect() & page-1 empty-prefix 404 with Android while failing closed on NoSuchBucket and continuation 404', async () => {
+    // 1. Empty-prefix HTTP 404 (non-NoSuchBucket) succeeds on connect(), page-1 discoverChanges(), and full SyncCoordinator.syncNow()
+    const engine = new SqliteEngine(':memory:')
+    initializeFreshDatabase(engine, { profile: 'real' })
+    try {
+      const peer = createGildstepSyncEngine({ engine })
+      const ledgerId = peer.deviceRegistry.initializeOrLoadLocalIdentity().identity.ledgerId
+      const transport404 = new S3CompatibleTransport({
+        endpointUrl: 'https://r2.example.cloudflarestorage.com',
+        region: 'auto',
+        bucket: 'my-vault',
+        prefix: 'backups',
+        addressingStyle: 'path',
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'super-secret',
+        ledgerId,
+        fetchFn: async (_url, init) => {
+          if (init?.method === 'PUT') return new Response('', { status: 200, headers: { etag: '"e1"' } })
+          return new Response('', { status: 404 })
+        }
+      })
+      await expect(transport404.connect()).resolves.toBeUndefined()
+      const firstPage = await transport404.discoverChanges({ remoteChangeToken: null, knownVersionVector: {} })
+      expect(firstPage.refs).toEqual([])
+      expect(firstPage.fullRescanPerformed).toBe(true)
+      expect(firstPage.listingTruncated).toBe(false)
+
+      peer.coordinator.registerTransport(transport404)
+      const summaries = await peer.coordinator.syncNow()
+      expect(summaries).toHaveLength(1)
+      expect(summaries[0]?.transportId).toBe('s3_compatible')
+      expect(summaries[0]?.completedAtUtc).toBeTruthy()
+    } finally {
+      engine.close()
+    }
+
+    // 2. Explicit <Code>NoSuchBucket</Code> 404 MUST fail cleanly on both connect() and discoverChanges()
+    const noBucketXml = '<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>'
+    const transportNoBucket = new S3CompatibleTransport({
+      endpointUrl: 'https://r2.example.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'missing-vault',
+      prefix: 'backups',
+      addressingStyle: 'path',
+      accessKeyId: 'AKIAEXAMPLE',
+      secretAccessKey: 'super-secret',
+      ledgerId: 'ledger-no-bucket',
+      fetchFn: async () => new Response(noBucketXml, { status: 404 })
+    })
+    await expect(transportNoBucket.connect()).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    await expect(
+      transportNoBucket.discoverChanges({ remoteChangeToken: null, knownVersionVector: {} })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+
+    // 3. Continuation page (page 2) HTTP 404 MUST ALWAYS fail closed (throw NOT_FOUND)
+    const vaultId = computeOpaqueVaultId('ledger-cont-404', 'gildstep-s3-vault')
+    let call = 0
+    const transportCont404 = new S3CompatibleTransport({
+      endpointUrl: 'https://r2.example.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'my-vault',
+      prefix: 'backups',
+      addressingStyle: 'path',
+      accessKeyId: 'AKIAEXAMPLE',
+      secretAccessKey: 'super-secret',
+      ledgerId: 'ledger-cont-404',
+      fetchFn: async () => {
+        call += 1
+        if (call === 1) {
+          return new Response(
+            `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-2</NextContinuationToken><Contents><Key>backups/${vaultId}/operations/b1.bin</Key></Contents></ListBucketResult>`,
+            { status: 200 }
+          )
+        }
+        return new Response('', { status: 404 })
+      }
+    })
+    await expect(
+      transportCont404.discoverChanges({ remoteChangeToken: null, knownVersionVector: {} })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
 
   it('N07: SyncCoordinator fails closed and FORBIDS pruning or claiming full sync success when listing is truncated', async () => {

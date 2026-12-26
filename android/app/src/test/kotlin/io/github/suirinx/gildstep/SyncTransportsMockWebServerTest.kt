@@ -852,8 +852,8 @@ class SyncTransportsMockWebServerTest {
             assertFalse(missingTokRes.fullRescanPerformed)
             assertTrue(missingTokRes.listingTruncated)
 
-            // Case 3 (P1-08): Empty HTTP 200 body, truncated XML, missing <IsTruncated>, duplicate <IsTruncated>,
-            // or unclosed inner <Contents> even when root & <IsTruncated>false</IsTruncated> close cleanly!
+            // Case 3 (P1-08 & P1-3): Empty HTTP 200 body, truncated XML, missing/duplicate <IsTruncated>,
+            // unclosed inner <Contents>, DOCTYPE, undeclared entities (&bad;), and bare & ALL fail closed!
             for (badXml in listOf(
                 "",
                 "<ListBucketResult><Contents><Key>${prefix}operations/b4.bin</Key>",
@@ -861,6 +861,8 @@ class SyncTransportsMockWebServerTest {
                 "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${prefix}operations/b4.bin</Key></ListBucketResult>",
                 "<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>true</IsTruncated></ListBucketResult>",
                 "<!DOCTYPE foo><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+                "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${prefix}operations/a&bad;b.bin</Key></Contents></ListBucketResult>",
+                "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${prefix}operations/a&b.bin</Key></Contents></ListBucketResult>",
             )) {
                 server.enqueue(MockResponse().setResponseCode(200).setBody(badXml))
                 val badRes = s3.discoverChanges(TransportCursor(null))
@@ -868,14 +870,33 @@ class SyncTransportsMockWebServerTest {
                 assertTrue("Bad XML must set listingTruncated=true", badRes.listingTruncated)
             }
 
-            // Case 4a: First-sync empty bucket HTTP 404 on page 1 stays 100% compatible
-            server.enqueue(MockResponse().setResponseCode(404))
+            // Case 4a (P1-2): First-sync empty-prefix HTTP 404 succeeds across BOTH connect() and page-1 discoverChanges()
+            server.enqueue(MockResponse().setResponseCode(404).setBody(""))
+            s3.connect()
+            server.enqueue(MockResponse().setResponseCode(404).setBody(""))
             val emptyFirstSync = s3.discoverChanges(TransportCursor(null))
             assertTrue(emptyFirstSync.refs.isEmpty())
             assertTrue(emptyFirstSync.fullRescanPerformed)
             assertFalse(emptyFirstSync.listingTruncated)
 
-            // Case 4b (P1-08): Continuation page HTTP 404 MUST fail closed (throw), NEVER return empty full rescan!
+            // Case 4b (P1-2): Explicit <Code>NoSuchBucket</Code> 404 MUST fail cleanly on both connect() and page-1 discoverChanges()
+            val noBucketXml = "<Error><Code>NoSuchBucket</Code><Message>Bucket does not exist</Message></Error>"
+            server.enqueue(MockResponse().setResponseCode(404).setBody(noBucketXml))
+            try {
+                s3.connect()
+                fail("NoSuchBucket 404 must fail connect()")
+            } catch (e: SyncTransportException) {
+                assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
+            }
+            server.enqueue(MockResponse().setResponseCode(404).setBody(noBucketXml))
+            try {
+                s3.discoverChanges(TransportCursor(null))
+                fail("NoSuchBucket 404 must fail discoverChanges()")
+            } catch (e: SyncTransportException) {
+                assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
+            }
+
+            // Case 4c (P1-08 & P1-2): Continuation page HTTP 404 MUST fail closed (throw), NEVER return empty full rescan!
             server.enqueue(MockResponse().setResponseCode(200).setBody(xmlPage("b5.bin", true, "tok-page2")))
             server.enqueue(MockResponse().setResponseCode(404))
             try {

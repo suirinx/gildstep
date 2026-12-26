@@ -57,7 +57,22 @@ jobs:
             exit 0
           fi
 
-          if git diff --name-only "$BASE" HEAD | grep -Eq '^(desktop/|scripts/|docs/test-vectors/|docs/[^/]*golden-vectors\.json$|docs/assets/|plugin/|\.agents/|\.github/actions/|\.github/workflows/ci\.yml$)'; then
+          if ! CHANGED=$(git diff --no-renames --name-only "$BASE" HEAD -- \
+            'desktop/' \
+            'scripts/' \
+            'docs/test-vectors/' \
+            ':(glob)docs/*golden-vectors.json' \
+            'docs/assets/' \
+            'plugin/' \
+            '.agents/' \
+            '.github/actions/' \
+            '.github/workflows/ci.yml'); then
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "git diff failed -> fail-safe run_desktop=true"
+            exit 0
+          fi
+
+          if [[ -n "$CHANGED" ]]; then
             echo "run_desktop=true" >> "$GITHUB_OUTPUT"
             echo "Desktop-relevant files changed -> run_desktop=true"
           else

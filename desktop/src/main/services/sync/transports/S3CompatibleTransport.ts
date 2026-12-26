@@ -74,21 +74,68 @@ export function normalizeS3Prefix(rawPrefix?: string): string {
   return `${cleaned}/`
 }
 
-function decodeXmlEntities(raw: string): string {
-  return raw
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+const PREDEFINED_XML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'"
+}
+
+function isValidXml10CodePoint(cp: number): boolean {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  )
+}
+
+/**
+ * Strictly decodes XML 1.0 text/attribute content, rejecting any bare `&`,
+ * undeclared named entity (e.g. `&bad;`), or invalid character reference (P1-3).
+ */
+function decodeStrictXmlEntities(raw: string): string | null {
+  if (!raw.includes('&')) return raw
+  let out = ''
+  let i = 0
+  while (i < raw.length) {
+    const amp = raw.indexOf('&', i)
+    if (amp < 0) {
+      out += raw.slice(i)
+      break
+    }
+    out += raw.slice(i, amp)
+    const semi = raw.indexOf(';', amp + 1)
+    if (semi < 0) return null
+    const ref = raw.slice(amp + 1, semi)
+    if (!ref) return null
+    if (ref.startsWith('#x')) {
+      const hex = ref.slice(2)
+      if (!/^[0-9a-fA-F]+$/.test(hex)) return null
       const cp = Number.parseInt(hex, 16)
-      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m
-    })
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      if (!Number.isFinite(cp) || !isValidXml10CodePoint(cp)) return null
+      out += String.fromCodePoint(cp)
+    } else if (ref.startsWith('#')) {
+      const dec = ref.slice(1)
+      if (!/^\d+$/.test(dec)) return null
       const cp = Number.parseInt(dec, 10)
-      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m
-    })
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
+      if (!Number.isFinite(cp) || !isValidXml10CodePoint(cp)) return null
+      out += String.fromCodePoint(cp)
+    } else {
+      const decoded = PREDEFINED_XML_ENTITIES[ref]
+      if (decoded === undefined) return null
+      out += decoded
+    }
+    i = semi + 1
+  }
+  return out
+}
+
+function isNoSuchBucket404Body(body: string): boolean {
+  return /<Code>\s*NoSuchBucket\s*<\/Code>/i.test(body)
 }
 
 interface ParsedXmlElement {
@@ -189,6 +236,7 @@ function parseStrictXmlDocument(rawXml: string): ParsedXmlElement | null {
       const openName = readName()
       if (!openName) return null
       let selfClosing = false
+      const seenAttrs = new Set<string>()
       while (pos < len) {
         const beforeWs = pos
         skipWs()
@@ -204,7 +252,8 @@ function parseStrictXmlDocument(rawXml: string): ParsedXmlElement | null {
         }
         if (pos === beforeWs) return null
         const attrName = readName()
-        if (!attrName) return null
+        if (!attrName || seenAttrs.has(attrName)) return null
+        seenAttrs.add(attrName)
         skipWs()
         if (pos >= len || xml[pos] !== '=') return null
         pos += 1
@@ -214,7 +263,8 @@ function parseStrictXmlDocument(rawXml: string): ParsedXmlElement | null {
         pos += 1
         const valEnd = xml.indexOf(quote, pos)
         if (valEnd < 0) return null
-        if (xml.slice(pos, valEnd).includes('<')) return null
+        const attrRaw = xml.slice(pos, valEnd)
+        if (attrRaw.includes('<') || decodeStrictXmlEntities(attrRaw) === null) return null
         pos = valEnd + 1
       }
       if (!selfClosing) {
@@ -247,7 +297,9 @@ function parseStrictXmlDocument(rawXml: string): ParsedXmlElement | null {
     if (stack.length === 0) {
       if (rawText.trim().length > 0) return null
     } else {
-      stack[stack.length - 1].textParts.push(decodeXmlEntities(rawText))
+      const decodedText = decodeStrictXmlEntities(rawText)
+      if (decodedText === null) return null
+      stack[stack.length - 1].textParts.push(decodedText)
     }
   }
 
@@ -502,6 +554,14 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
         ['prefix', this.vaultPrefix]
       ]
     })
+    if (resp.status === 404) {
+      const body = await resp.text().catch(() => '')
+      // Unified first-sync empty-prefix 404 compatibility (matches Android S3CompatibleSyncClient);
+      // explicit NoSuchBucket 404 still fails cleanly as NOT_FOUND.
+      if (!isNoSuchBucket404Body(body)) {
+        return
+      }
+    }
     if (!resp.ok) {
       throw mapS3HttpError(resp.status, 'connect')
     }
@@ -533,6 +593,19 @@ export class S3CompatibleTransport implements SyncTransport, PrunableSyncTranspo
         objectKey: '',
         queryParams: query
       })
+      if (resp.status === 404 && pages === 1) {
+        const body = await resp.text().catch(() => '')
+        // Unified first-sync empty-prefix 404 compatibility on page 1 (matches Android);
+        // explicit NoSuchBucket and continuation-page (pages > 1) 404 always fail closed.
+        if (!isNoSuchBucket404Body(body)) {
+          return {
+            refs: [],
+            nextChangeToken: null,
+            fullRescanPerformed: true,
+            listingTruncated: false
+          }
+        }
+      }
       if (!resp.ok) {
         throw mapS3HttpError(resp.status, 'discoverChanges')
       }

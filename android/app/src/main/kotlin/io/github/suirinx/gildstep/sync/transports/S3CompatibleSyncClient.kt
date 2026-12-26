@@ -441,6 +441,14 @@ class S3CompatibleSyncClient(
             ),
         )
         executeSigned(signed, method = "GET", body = null).use { resp ->
+            if (resp.code == 404) {
+                val errBody = resp.body?.string().orEmpty()
+                // Unified first-sync empty-prefix 404 compatibility (matches Desktop S3CompatibleTransport);
+                // explicit NoSuchBucket 404 still fails cleanly as NOT_FOUND.
+                if (!isNoSuchBucket404Body(errBody)) {
+                    return@withContext
+                }
+            }
             if (!resp.isSuccessful) {
                 throw mapS3Status(resp.code, "S3 bucket probe failed")
             }
@@ -483,10 +491,13 @@ class S3CompatibleSyncClient(
                 ),
             )
             val xml = executeSigned(signed, method = "GET", body = null).use { resp ->
-                // Preserve normal empty-bucket first-sync on page 1 (HTTP 404),
-                // while failing closed if a continuation page returns 404 mid-pagination!
+                // Unified first-sync empty-prefix 404 compatibility on page 1 (matches Desktop);
+                // explicit NoSuchBucket and continuation-page (pageCount > 1) 404 always fail closed.
                 if (resp.code == 404 && pageCount == 1) {
-                    return@withContext DiscoveredChanges(emptyList(), null, true, false)
+                    val errBody = resp.body?.string().orEmpty()
+                    if (!isNoSuchBucket404Body(errBody)) {
+                        return@withContext DiscoveredChanges(emptyList(), null, true, false)
+                    }
                 }
                 if (!resp.isSuccessful) throw mapS3Status(resp.code, "S3 ListObjectsV2 failed")
                 resp.body?.string().orEmpty()
@@ -774,7 +785,11 @@ class S3CompatibleSyncClient(
         )
     }
 
+    private fun isNoSuchBucket404Body(body: String): Boolean =
+        NO_SUCH_BUCKET_RE.containsMatchIn(body)
+
     companion object {
         private const val MAX_LIST_PAGES = 100
+        private val NO_SUCH_BUCKET_RE = Regex("<Code>\\s*NoSuchBucket\\s*</Code>", RegexOption.IGNORE_CASE)
     }
 }

@@ -879,21 +879,27 @@ class SyncTransportsMockWebServerTest {
             assertTrue(emptyFirstSync.fullRescanPerformed)
             assertFalse(emptyFirstSync.listingTruncated)
 
-            // Case 4b (P1-2): Explicit <Code>NoSuchBucket</Code> 404 MUST fail cleanly on both connect() and page-1 discoverChanges()
-            val noBucketXml = "<Error><Code>NoSuchBucket</Code><Message>Bucket does not exist</Message></Error>"
-            server.enqueue(MockResponse().setResponseCode(404).setBody(noBucketXml))
-            try {
-                s3.connect()
-                fail("NoSuchBucket 404 must fail connect()")
-            } catch (e: SyncTransportException) {
-                assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
-            }
-            server.enqueue(MockResponse().setResponseCode(404).setBody(noBucketXml))
-            try {
-                s3.discoverChanges(TransportCursor(null))
-                fail("NoSuchBucket 404 must fail discoverChanges()")
-            } catch (e: SyncTransportException) {
-                assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
+            // Case 4b (P1-2): Explicit NoSuchBucket 404 (including <Code > whitespace and <s3:Code> namespace) MUST fail cleanly
+            for (noBucketXml in listOf(
+                "<Error><Code>NoSuchBucket</Code><Message>Bucket does not exist</Message></Error>",
+                "<Error><Code >NoSuchBucket</Code></Error>",
+                "<s3:Error xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\"><s3:Code>NoSuchBucket</s3:Code></s3:Error>",
+                "<Error><s3:Code>NoSuchBucket</s3:Code></Error>",
+            )) {
+                server.enqueue(MockResponse().setResponseCode(404).setBody(noBucketXml))
+                try {
+                    s3.connect()
+                    fail("NoSuchBucket 404 must fail connect() for $noBucketXml")
+                } catch (e: SyncTransportException) {
+                    assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
+                }
+                server.enqueue(MockResponse().setResponseCode(404).setBody(noBucketXml))
+                try {
+                    s3.discoverChanges(TransportCursor(null))
+                    fail("NoSuchBucket 404 must fail discoverChanges() for $noBucketXml")
+                } catch (e: SyncTransportException) {
+                    assertEquals(SyncTransportErrorCode.NOT_FOUND, e.code)
+                }
             }
 
             // Case 4c (P1-08 & P1-2): Continuation page HTTP 404 MUST fail closed (throw), NEVER return empty full rescan!

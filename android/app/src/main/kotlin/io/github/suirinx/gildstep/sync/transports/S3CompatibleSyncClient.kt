@@ -785,11 +785,58 @@ class S3CompatibleSyncClient(
         )
     }
 
-    private fun isNoSuchBucket404Body(body: String): Boolean =
-        NO_SUCH_BUCKET_RE.containsMatchIn(body)
+    private fun parseSecureXml(xml: String, namespaceAware: Boolean): org.w3c.dom.Document? {
+        if (xml.isBlank()) return null
+        if (xml.contains("<!DOCTYPE", ignoreCase = true) || xml.contains("<!ENTITY", ignoreCase = true)) {
+            return null
+        }
+        return try {
+            val dbf = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = namespaceAware
+                isExpandEntityReferences = false
+                isXIncludeAware = false
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+            }
+            val builder = dbf.newDocumentBuilder()
+            builder.setErrorHandler(object : ErrorHandler {
+                override fun warning(exception: SAXParseException) { throw exception }
+                override fun error(exception: SAXParseException) { throw exception }
+                override fun fatalError(exception: SAXParseException) { throw exception }
+            })
+            builder.parse(InputSource(StringReader(xml.removePrefix("\uFEFF"))))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun elementHasCodeValue(element: Element, expectedCode: String): Boolean {
+        val local = element.localName ?: element.tagName.substringAfter(':')
+        if (local.equals("Code", ignoreCase = true) && element.textContent.trim().equals(expectedCode, ignoreCase = true)) {
+            return true
+        }
+        val children = element.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i)
+            if (child.nodeType == Node.ELEMENT_NODE && child is Element) {
+                if (elementHasCodeValue(child, expectedCode)) return true
+            }
+        }
+        return false
+    }
+
+    private fun isNoSuchBucket404Body(body: String): Boolean {
+        if (body.isBlank()) return false
+        val doc = parseSecureXml(body, namespaceAware = true)
+            ?: parseSecureXml(body, namespaceAware = false)
+            ?: return false
+        val root = doc.documentElement ?: return false
+        return elementHasCodeValue(root, "NoSuchBucket")
+    }
 
     companion object {
         private const val MAX_LIST_PAGES = 100
-        private val NO_SUCH_BUCKET_RE = Regex("<Code>\\s*NoSuchBucket\\s*</Code>", RegexOption.IGNORE_CASE)
     }
 }

@@ -109,6 +109,9 @@ describe('Audit 2026-12-26 Bug Fixes (N06–N07/P1-08 S3 XML & truncation, S3 ba
       `<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>true</IsTruncated></ListBucketResult>`,
       `<!DOCTYPE foo><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`,
       `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&bad;b.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&constructor;b.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&toString;b.bin</Key></Contents></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&__proto__;b.bin</Key></Contents></ListBucketResult>`,
       `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&b.bin</Key></Contents></ListBucketResult>`,
       `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>backups/${missingVaultId}/operations/a&#0;b.bin</Key></Contents></ListBucketResult>`,
       `<ListBucketResult xmlns="http://example.com/a&bad;b"><IsTruncated>false</IsTruncated></ListBucketResult>`
@@ -178,23 +181,28 @@ describe('Audit 2026-12-26 Bug Fixes (N06–N07/P1-08 S3 XML & truncation, S3 ba
       engine.close()
     }
 
-    // 2. Explicit <Code>NoSuchBucket</Code> 404 MUST fail cleanly on both connect() and discoverChanges()
-    const noBucketXml = '<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>'
-    const transportNoBucket = new S3CompatibleTransport({
-      endpointUrl: 'https://r2.example.cloudflarestorage.com',
-      region: 'auto',
-      bucket: 'missing-vault',
-      prefix: 'backups',
-      addressingStyle: 'path',
-      accessKeyId: 'AKIAEXAMPLE',
-      secretAccessKey: 'super-secret',
-      ledgerId: 'ledger-no-bucket',
-      fetchFn: async () => new Response(noBucketXml, { status: 404 })
-    })
-    await expect(transportNoBucket.connect()).rejects.toMatchObject({ code: 'NOT_FOUND' })
-    await expect(
-      transportNoBucket.discoverChanges({ remoteChangeToken: null, knownVersionVector: {} })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    // 2. Explicit NoSuchBucket 404 (including <Code > whitespace and namespace-prefixed <s3:Code>) MUST fail cleanly on both connect() and discoverChanges()
+    for (const noBucketXml of [
+      '<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>',
+      '<Error><Code >NoSuchBucket</Code></Error>',
+      '<s3:Error xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><s3:Code>NoSuchBucket</s3:Code></s3:Error>'
+    ]) {
+      const transportNoBucket = new S3CompatibleTransport({
+        endpointUrl: 'https://r2.example.cloudflarestorage.com',
+        region: 'auto',
+        bucket: 'missing-vault',
+        prefix: 'backups',
+        addressingStyle: 'path',
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'super-secret',
+        ledgerId: 'ledger-no-bucket',
+        fetchFn: async () => new Response(noBucketXml, { status: 404 })
+      })
+      await expect(transportNoBucket.connect()).rejects.toMatchObject({ code: 'NOT_FOUND' })
+      await expect(
+        transportNoBucket.discoverChanges({ remoteChangeToken: null, knownVersionVector: {} })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    }
 
     // 3. Continuation page (page 2) HTTP 404 MUST ALWAYS fail closed (throw NOT_FOUND)
     const vaultId = computeOpaqueVaultId('ledger-cont-404', 'gildstep-s3-vault')

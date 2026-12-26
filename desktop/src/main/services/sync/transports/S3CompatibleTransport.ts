@@ -74,13 +74,15 @@ export function normalizeS3Prefix(rawPrefix?: string): string {
   return `${cleaned}/`
 }
 
-const PREDEFINED_XML_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'"
-}
+const PREDEFINED_XML_ENTITIES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'"
+  })
+)
 
 function isValidXml10CodePoint(cp: number): boolean {
   return (
@@ -125,17 +127,29 @@ function decodeStrictXmlEntities(raw: string): string | null {
       if (!Number.isFinite(cp) || !isValidXml10CodePoint(cp)) return null
       out += String.fromCodePoint(cp)
     } else {
-      const decoded = PREDEFINED_XML_ENTITIES[ref]
-      if (decoded === undefined) return null
-      out += decoded
+      if (!Object.hasOwn(PREDEFINED_XML_ENTITIES, ref)) return null
+      out += PREDEFINED_XML_ENTITIES[ref]
     }
     i = semi + 1
   }
   return out
 }
 
+function hasXmlElementCode(node: ParsedXmlElement, expectedCodeLower: string): boolean {
+  if (node.localName.toLowerCase() === 'code' && node.text.trim().toLowerCase() === expectedCodeLower) {
+    return true
+  }
+  for (const child of node.children) {
+    if (hasXmlElementCode(child, expectedCodeLower)) return true
+  }
+  return false
+}
+
 function isNoSuchBucket404Body(body: string): boolean {
-  return /<Code>\s*NoSuchBucket\s*<\/Code>/i.test(body)
+  if (!body.trim()) return false
+  const root = parseStrictXmlDocument(body)
+  if (!root) return false
+  return hasXmlElementCode(root, 'nosuchbucket')
 }
 
 interface ParsedXmlElement {
